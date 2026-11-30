@@ -10,6 +10,7 @@ import {
   updateJson,
 } from '@nx/devkit';
 import type { Containers } from '../containers.js';
+import { hostArch } from '../host-arch.js';
 import type { Iac } from '../iac.js';
 import { addArtifactProjectToTargets } from '../nx.js';
 import {
@@ -45,7 +46,7 @@ export type ContainerArchitecture = 'ARM64' | 'X86_64';
 
 /** The CPU architecture of the machine the generator is running on. */
 export const hostArchitecture = (): ContainerArchitecture =>
-  process.arch === 'arm64' ? 'ARM64' : 'X86_64';
+  hostArch() === 'arm64' ? 'ARM64' : 'X86_64';
 
 /** The container build `--platform` value for `architecture`. */
 export const containerBuildPlatform = (
