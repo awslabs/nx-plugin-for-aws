@@ -1,5 +1,7 @@
+#
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
+#
 """Drives the generated FastAPI container entry point and reports what it published.
 
 Powertools writes each metric set to stdout as one embedded-metric-format

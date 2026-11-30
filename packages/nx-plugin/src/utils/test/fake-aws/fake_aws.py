@@ -1,7 +1,7 @@
-# 
+#
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
-# 
+#
 """Local stand-in for AppConfigData and Bedrock Runtime, so tests of generated
 agent code send real SDK requests without AWS. Standard library only.
 
