@@ -667,6 +667,37 @@ describe('http-ecs API construct synth', () => {
     });
   });
 
+  it('should create and delete the VPC links of two APIs in one stack one at a time', async () => {
+    const api = await loadApi('iam');
+    const { Construct } = await import('constructs');
+    const app = new cdkLib.App({
+      outdir: join(TMP_DIR, `cdk.out-${appCount++}`),
+    });
+    const stack = new cdkLib.Stack(app, 'Test');
+    const vpc = new ec2.Vpc(stack, 'Vpc', { maxAzs: 2 });
+    for (const id of ['First', 'Second', 'Third']) {
+      const scope = new Construct(stack, id);
+      const integrations = api.TestApi.defaultIntegrations(scope, {
+        vpc,
+        service: { image: { directory: IMAGE_DIR } },
+      }).build();
+      new api.TestApi(scope, 'TestApi', { integrations });
+    }
+    const resources = assertions.Template.fromStack(stack).toJSON()
+      .Resources as Record<string, CfnResourceJson & { DependsOn?: string[] }>;
+    const vpcLinks = Object.keys(resources).filter(
+      (id) => resources[id].Type === 'AWS::ApiGatewayV2::VpcLink',
+    );
+    expect(vpcLinks).toHaveLength(3);
+    // Each VPC link waits on every one before it, so no two are in flight.
+    const waitsOn = vpcLinks.map(
+      (id) =>
+        (resources[id].DependsOn ?? []).filter((d) => vpcLinks.includes(d))
+          .length,
+    );
+    expect(waitsOn.sort()).toEqual([0, 1, 2]);
+  }, 180_000);
+
   describe.each<[TsTrpcApiGeneratorSchema['auth'], string]>([
     ['cognito', 'JWT'],
     ['custom', 'CUSTOM'],
