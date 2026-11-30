@@ -17,6 +17,7 @@ import {
 } from '../utils';
 import { renderIdpPlaceholders, SAMPLE_IDP } from '../utils/idp-placeholders';
 import { runGeneratorMatrix } from './generator-matrix';
+import { serialiseContainerBuilds } from './serial-container-builds';
 
 export const runSmokeTest = async (
   dir: string,
@@ -24,6 +25,7 @@ export const runSmokeTest = async (
   onProjectCreate?: (projectRoot: string) => void,
   beforeBuild?: (projectRoot: string) => void | Promise<void>,
   module?: 'esm' | 'cjs',
+  serialContainerBuilds?: boolean,
 ) => {
   const projectRoot = await createTestWorkspace(
     pkgMgr,
@@ -113,6 +115,12 @@ export const runSmokeTest = async (
   // manager accepts and resolves what sync wrote.
   await runInstall(opts);
 
+  // Last thing before the build, so nothing the generators, sync or the
+  // installs write can undo it.
+  if (serialContainerBuilds) {
+    serialiseContainerBuilds(projectRoot);
+  }
+
   await runCLI(
     `run-many --target build --all --output-style=stream --skip-nx-cache --verbose`,
     opts,
@@ -140,6 +148,13 @@ export interface SmokeTestOptions {
    * to exercise the full CommonJS generator matrix.
    */
   module?: 'esm' | 'cjs';
+  /**
+   * Build the workspace's container images one at a time rather than up to
+   * `parallel` of them at once, leaving the rest of the build parallel. Only
+   * the finch lane sets this — see `serial-container-builds.ts` for the
+   * BuildKit export race it avoids.
+   */
+  serialContainerBuilds?: boolean;
 }
 
 export const smokeTest = (
@@ -171,6 +186,7 @@ export const smokeTest = (
         options.onProjectCreate,
         undefined,
         options.module,
+        options.serialContainerBuilds,
       );
     });
   });
