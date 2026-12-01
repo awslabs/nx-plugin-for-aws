@@ -449,11 +449,20 @@ export const noVpc = (stack: Stack, props: Omit<VerifiedAccessProps, 'vpc'>) =>
     new module.WebApi(plainStack, 'WebApi', {
       integrations: module.WebApi.defaultIntegrations(plainStack).build(),
     });
+    const plain = Template.fromStack(plainStack);
+    const behindDoor = doorIn('Private', (scope) => ({
+      vpc: isolatedVpc(scope),
+    }));
+    // The door changes only the API itself, not its methods or resources
+    for (const type of [
+      'AWS::ApiGateway::Method',
+      'AWS::ApiGateway::Resource',
+    ]) {
+      expect(behindDoor.findResources(type)).toEqual(plain.findResources(type));
+    }
     const deploymentIds = (t: Template) =>
       Object.keys(t.findResources('AWS::ApiGateway::Deployment'));
-    expect(deploymentIds(template)).not.toEqual(
-      deploymentIds(Template.fromStack(plainStack)),
-    );
+    expect(deploymentIds(behindDoor)).not.toEqual(deploymentIds(plain));
   });
 
   const doorIn = (
