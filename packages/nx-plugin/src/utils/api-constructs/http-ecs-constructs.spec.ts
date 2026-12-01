@@ -667,7 +667,7 @@ describe('http-ecs API construct synth', () => {
     });
   });
 
-  it('should create and delete the VPC links of two APIs in one stack one at a time', async () => {
+  it('should create and delete the VPC links of three APIs in one stack one at a time', async () => {
     const api = await loadApi('iam');
     const { Construct } = await import('constructs');
     const app = new cdkLib.App({
@@ -695,7 +695,7 @@ describe('http-ecs API construct synth', () => {
         (resources[id].DependsOn ?? []).filter((d) => vpcLinks.includes(d))
           .length,
     );
-    expect(waitsOn.sort()).toEqual([0, 1, 2]);
+    expect(waitsOn.sort((a, b) => a - b)).toEqual([0, 1, 2]);
   }, 180_000);
 
   describe.each<[TsTrpcApiGeneratorSchema['auth'], string]>([
