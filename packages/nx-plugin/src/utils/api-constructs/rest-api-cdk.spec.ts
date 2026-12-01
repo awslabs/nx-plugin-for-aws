@@ -5,7 +5,7 @@
 // @vitest-environment node
 import { rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { App, CfnParameter, Stack } from 'aws-cdk-lib';
+import { App, Aspects, CfnParameter, Stack } from 'aws-cdk-lib';
 import { Template } from 'aws-cdk-lib/assertions';
 import { EndpointType } from 'aws-cdk-lib/aws-apigateway';
 import {
@@ -206,22 +206,41 @@ export type Operations = keyof typeof OPERATION_DETAILS;`;
     });
   });
 
-  it('should redeploy the stage when the resource policy changes', () => {
-    const deploymentId = (stack: Stack) =>
-      Object.keys(
-        Template.fromStack(stack).findResources('AWS::ApiGateway::Deployment'),
-      );
-    const before = newApi();
-    const after = newApi();
-    after.api.api.addToResourcePolicy(
-      new PolicyStatement({
-        principals: [new AnyPrincipal()],
-        actions: ['execute-api:Invoke'],
-        resources: ['execute-api:/*/GET/extra'],
-      }),
-    );
-    expect(deploymentId(after.stack)).not.toEqual(deploymentId(before.stack));
-  });
+  it.each([
+    ['as it is built', false],
+    // As the website adds its routes' policy
+    ['in an aspect', true],
+  ])(
+    'should redeploy the stage when the resource policy changes %s',
+    (_, atSynth) => {
+      const deploymentId = (stack: Stack) =>
+        Object.keys(
+          Template.fromStack(stack).findResources(
+            'AWS::ApiGateway::Deployment',
+          ),
+        );
+      const before = newApi();
+      const after = newApi();
+      const addPolicy = () =>
+        after.api.api.addToResourcePolicy(
+          new PolicyStatement({
+            principals: [new AnyPrincipal()],
+            actions: ['execute-api:Invoke'],
+            resources: ['execute-api:/*/GET/extra'],
+          }),
+        );
+      if (atSynth) {
+        Aspects.of(after.api).add({
+          visit: (node) => {
+            if (node === after.api.api) addPolicy();
+          },
+        });
+      } else {
+        addPolicy();
+      }
+      expect(deploymentId(after.stack)).not.toEqual(deploymentId(before.stack));
+    },
+  );
 
   it('should also allow a principal in another account in the resource policy', () => {
     const { stack, api } = newApi();
