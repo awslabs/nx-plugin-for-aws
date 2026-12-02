@@ -940,13 +940,14 @@ aws cloudformation describe-stack-resources --stack-name <stack-name> \
 
 Sau đó xóa chúng bằng `aws logs delete-log-group --log-group-name <log-group-name>` và `aws kms schedule-key-deletion --key-id <key-id> --pending-window-in-days 7`, bảy ngày là cửa sổ ngắn nhất mà KMS chấp nhận.
 
-Các VPC link của các API `http-ecs` trong cùng một stack được tạo và xóa từng cái một, vì API Gateway thất bại khi xóa VPC link chồng chéo với một hoạt động VPC link khác. Các link trong các stack khác nhau không được sắp xếp, và một nested stack được tính là một stack khác ở đây. Vì vậy, việc dỡ bỏ hai stack mà mỗi stack chứa một API `http-ecs` cùng một lúc, hoặc một parent stack cùng với một nested stack chứa một API, có thể thất bại với `InternalFailure` trên một VPC link. Thử lại việc xóa stack khi điều đó xảy ra.
+API Gateway chấp nhận một lần xóa VPC link mỗi 30 giây cho mỗi tài khoản, và hạn ngạch đó không thể tăng. Mọi API `http-ecs` trong một stack sử dụng cùng một VPC chia sẻ một VPC link, vì vậy một stack xóa một link duy nhất bất kể có bao nhiêu API này. Không có gì được chia sẻ qua ranh giới stack, và một nested stack được tính là stack riêng của nó, vì vậy các stack bị dỡ bỏ cùng lúc trong một tài khoản vẫn có thể xung đột. Nếu một stack kết thúc ở `DELETE_FAILED` trên một VPC link, đợi 30 giây và xóa stack lại.
 
 ### Giới hạn
 
 - **Integration timeout.** API Gateway HTTP API giới hạn một integration ở khoảng 30 giây. Một hoạt động mất nhiều thời gian hơn thế sẽ thất bại tại gateway dù container tiếp tục làm việc bao lâu.
 - **Không có streaming.** Các hoạt động streaming cần hạ tầng `rest-lambda`. Một HTTP API không thể stream một response.
 - **Payload size.** Request và response tuân theo giới hạn 10 MB của API Gateway.
+- **VPC link trên mỗi Region.** API Gateway cho phép mười VPC link cho mỗi tài khoản trên mỗi Region, có thể tăng thông qua Service Quotas. Các API chia sẻ một stack và một VPC chia sẻ một link, vì vậy những gì được tính vào hạn ngạch là các stack và VPC thay vì các API.
 - **Một service cho mọi hoạt động.** `integrationPattern` là `shared`: có một container service, và mọi route được định tuyến đến nó. Tùy chọn luôn resolve thành `shared` cho hạ tầng này, và `isolated` bị bỏ qua với một cảnh báo.
 
 ### Chi phí

@@ -1058,13 +1058,14 @@ aws cloudformation describe-stack-resources --stack-name <stack-name> \
 
 Ensuite, supprimez-les avec `aws logs delete-log-group --log-group-name <log-group-name>` et `aws kms schedule-key-deletion --key-id <key-id> --pending-window-in-days 7`, sept jours étant la fenêtre la plus courte que KMS accepte.
 
-Les liens VPC des API `http-ecs` dans la même stack sont créés et supprimés un à la fois, car API Gateway échoue une suppression de lien VPC qui chevauche une autre opération de lien VPC. Les liens dans différentes stacks ne sont pas ordonnés, et une stack imbriquée compte comme une stack différente ici. Donc démonter deux stacks qui contiennent chacune une API `http-ecs` en même temps, ou une stack parente avec une stack imbriquée qui en contient une, peut échouer avec `InternalFailure` sur un lien VPC. Réessayez la suppression de la stack lorsque cela se produit.
+API Gateway accepte une suppression de lien VPC toutes les 30 secondes par compte, et ce quota ne peut pas être augmenté. Chaque API `http-ecs` dans une stack qui utilise le même VPC partage un lien VPC, donc une stack supprime un seul lien quel que soit le nombre de ces API qu'elle contient. Rien n'est partagé au-delà d'une limite de stack, et une stack imbriquée compte comme sa propre stack, donc les stacks démontées en même temps dans un même compte peuvent toujours entrer en conflit. Si une stack se termine en `DELETE_FAILED` sur un lien VPC, attendez 30 secondes et supprimez à nouveau la stack.
 
 ### Limites
 
 - **Délai d'intégration.** Les API Gateway HTTP plafonnent une intégration à environ 30 secondes. Une procédure qui prend plus de temps que cela échoue à la passerelle, peu importe combien de temps le conteneur continue de travailler.
 - **Pas de streaming.** Les subscriptions tRPC nécessitent l'infrastructure `rest-lambda`. Une API HTTP ne peut pas diffuser une réponse.
 - **Taille de charge utile.** Les requêtes et les réponses suivent la limite de 10 Mo d'API Gateway.
+- **Liens VPC par région.** API Gateway autorise dix liens VPC par compte par région, augmentable via Service Quotas. Les API partageant une stack et un VPC partagent un lien, donc ce qui compte contre le quota est les stacks et les VPC plutôt que les API.
 - **Un service pour chaque opération.** `integrationPattern` est `shared` : il y a un service de conteneur, et chaque route y est routée. L'option se résout toujours à `shared` pour cette infrastructure, et `isolated` est ignoré avec un avertissement.
 
 ### Coût

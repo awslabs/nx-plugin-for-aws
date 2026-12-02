@@ -1058,13 +1058,14 @@ aws cloudformation describe-stack-resources --stack-name <stack-name> \
 
 그런 다음 `aws logs delete-log-group --log-group-name <log-group-name>` 및 `aws kms schedule-key-deletion --key-id <key-id> --pending-window-in-days 7`로 제거하세요. 7일은 KMS가 허용하는 가장 짧은 기간입니다.
 
-동일한 스택의 `http-ecs` API의 VPC 링크는 한 번에 하나씩 생성 및 삭제됩니다. API Gateway는 다른 VPC 링크 작업과 겹치는 VPC 링크 삭제를 실패시키기 때문입니다. 다른 스택의 링크는 순서가 지정되지 않으며, 중첩된 스택은 여기서 다른 스택으로 간주됩니다. 따라서 각각 `http-ecs` API를 보유한 두 스택을 동시에 해체하거나, 부모 스택과 하나를 보유한 중첩된 스택을 함께 해체하면 VPC 링크에서 `InternalFailure`로 실패할 수 있습니다. 이런 경우 스택 삭제를 재시도하세요.
+API Gateway는 계정당 30초마다 하나의 VPC 링크 삭제를 허용하며, 이 할당량은 늘릴 수 없습니다. 동일한 VPC를 사용하는 스택의 모든 `http-ecs` API는 하나의 VPC 링크를 공유하므로 스택은 보유한 API 수에 관계없이 단일 링크를 삭제합니다. 스택 경계를 넘어 공유되는 것은 없으며, 중첩된 스택은 자체 스택으로 간주되므로 한 계정에서 동시에 해체되는 스택은 여전히 충돌할 수 있습니다. VPC 링크에서 스택이 `DELETE_FAILED`로 끝나면 30초 기다렸다가 스택을 다시 삭제하세요.
 
 ### 제한 사항
 
 - **통합 타임아웃.** API Gateway HTTP API는 통합을 약 30초로 제한합니다. 컨테이너가 계속 작동하더라도 그보다 오래 걸리는 프로시저는 게이트웨이에서 실패합니다.
 - **스트리밍 없음.** tRPC 구독에는 `rest-lambda` 인프라가 필요합니다. HTTP API는 응답을 스트리밍할 수 없습니다.
 - **페이로드 크기.** 요청 및 응답은 API Gateway의 10 MB 제한을 따릅니다.
+- **리전당 VPC 링크.** API Gateway는 리전당 계정당 10개의 VPC 링크를 허용하며, Service Quotas를 통해 늘릴 수 있습니다. 스택과 VPC를 공유하는 API는 하나의 링크를 공유하므로 할당량에 대해 계산되는 것은 API가 아닌 스택과 VPC입니다.
 - **모든 작업에 대한 하나의 서비스.** `integrationPattern`은 `shared`입니다: 하나의 컨테이너 서비스가 있고 모든 라우트가 그것으로 라우팅됩니다. 이 인프라의 경우 옵션은 항상 `shared`로 해결되며 `isolated`는 경고와 함께 무시됩니다.
 
 ### 비용

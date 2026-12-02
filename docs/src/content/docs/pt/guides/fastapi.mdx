@@ -940,13 +940,14 @@ aws cloudformation describe-stack-resources --stack-name <stack-name> \
 
 Em seguida, remova-os com `aws logs delete-log-group --log-group-name <log-group-name>` e `aws kms schedule-key-deletion --key-id <key-id> --pending-window-in-days 7`, sendo sete dias a janela mais curta que o KMS aceita.
 
-Os VPC links de APIs `http-ecs` na mesma stack são criados e excluídos um de cada vez, já que o API Gateway falha uma exclusão de VPC link que se sobrepõe a outra operação de VPC link. Links em stacks diferentes não são ordenados, e uma nested stack conta como uma stack diferente aqui. Então desmontar duas stacks que cada uma contém uma API `http-ecs` ao mesmo tempo, ou uma stack pai junto com uma nested stack que contém uma, pode falhar com `InternalFailure` em um VPC link. Tente novamente a exclusão da stack quando isso acontecer.
+O API Gateway aceita uma exclusão de VPC link a cada 30 segundos por conta, e essa cota não pode ser aumentada. Cada API `http-ecs` em uma stack que usa a mesma VPC compartilha um VPC link, então uma stack exclui um único link independentemente de quantas dessas APIs ela contém. Nada é compartilhado através de um limite de stack, e uma nested stack conta como sua própria stack, então stacks desmontadas ao mesmo tempo em uma conta ainda podem entrar em conflito. Se uma stack terminar em `DELETE_FAILED` em um VPC link, aguarde 30 segundos e exclua a stack novamente.
 
 ### Limites
 
 - **Timeout de integração.** APIs HTTP do API Gateway limitam uma integração a cerca de 30 segundos. Uma operação que leva mais tempo do que isso falha no gateway, não importa quanto tempo o contêiner continue trabalhando.
 - **Sem streaming.** Operações de streaming precisam da infraestrutura `rest-lambda`. Uma HTTP API não pode transmitir uma resposta.
 - **Tamanho do payload.** Solicitações e respostas seguem o limite de 10 MB do API Gateway.
+- **VPC links por Região.** O API Gateway permite dez VPC links por conta por Região, aumentável através de Service Quotas. APIs compartilhando uma stack e uma VPC compartilham um link, então o que conta contra a cota são stacks e VPCs em vez de APIs.
 - **Um serviço para cada operação.** `integrationPattern` é `shared`: há um serviço de contêiner, e cada rota é roteada para ele. A opção sempre resolve para `shared` para esta infraestrutura, e `isolated` é ignorado com um aviso.
 
 ### Custo
