@@ -18,4 +18,7 @@ smokeTest('pnpm', {
     return undefined;
   },
   onProjectCreate: setFinchAsContainerEngine,
+  // Finch's BuildKit races on the image export when two builds export a shared
+  // layer at once; the other lanes build with the runner's Docker.
+  serialContainerBuilds: true,
 });

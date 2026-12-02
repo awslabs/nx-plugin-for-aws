@@ -1479,6 +1479,7 @@ import {
   LambdaIntegration,
   ResponseTransferMode,
   CognitoUserPoolsAuthorizer,
+  RestApiProps as ApiGatewayRestApiProps,
 } from 'aws-cdk-lib/aws-apigateway';
 import { Aspects, Duration } from 'aws-cdk-lib';
 import {
@@ -1525,6 +1526,17 @@ export interface TestApiProps<
    * @default true
    */
   enableWaf?: boolean;
+  /**
+   * The API's endpoint type, for example PRIVATE with the VPC endpoints that may reach it.
+   *
+   * @default a regional endpoint
+   */
+  endpointConfiguration?: ApiGatewayRestApiProps['endpointConfiguration'];
+  /**
+   * A resource policy that replaces the default one, for example to admit only calls
+   * through a VPC endpoint.
+   */
+  policy?: ApiGatewayRestApiProps['policy'];
 }
 
 /**
@@ -1914,6 +1926,7 @@ import {
   LambdaIntegration,
   ResponseTransferMode,
   TokenAuthorizer,
+  RestApiProps as ApiGatewayRestApiProps,
 } from 'aws-cdk-lib/aws-apigateway';
 import { Aspects, Duration } from 'aws-cdk-lib';
 import {
@@ -1953,6 +1966,17 @@ export interface TestApiProps<
    * @default true
    */
   enableWaf?: boolean;
+  /**
+   * The API's endpoint type, for example PRIVATE with the VPC endpoints that may reach it.
+   *
+   * @default a regional endpoint
+   */
+  endpointConfiguration?: ApiGatewayRestApiProps['endpointConfiguration'];
+  /**
+   * A resource policy that replaces the default one, for example to admit only calls
+   * through a VPC endpoint.
+   */
+  policy?: ApiGatewayRestApiProps['policy'];
 }
 
 /**
@@ -3595,8 +3619,9 @@ import {
   AuthorizationType,
   LambdaIntegration,
   ResponseTransferMode,
+  RestApiProps as ApiGatewayRestApiProps,
 } from 'aws-cdk-lib/aws-apigateway';
-import { Aspects, Duration } from 'aws-cdk-lib';
+import { Aspects, Duration, Stack, Token, TokenComparison } from 'aws-cdk-lib';
 import {
   PolicyDocument,
   PolicyStatement,
@@ -3636,6 +3661,17 @@ export interface TestApiProps<
    * @default true
    */
   enableWaf?: boolean;
+  /**
+   * The API's endpoint type, for example PRIVATE with the VPC endpoints that may reach it.
+   *
+   * @default a regional endpoint
+   */
+  endpointConfiguration?: ApiGatewayRestApiProps['endpointConfiguration'];
+  /**
+   * A resource policy that replaces the default one, for example to admit only calls
+   * through a VPC endpoint.
+   */
+  policy?: ApiGatewayRestApiProps['policy'];
 }
 
 /**
@@ -3771,20 +3807,33 @@ export class TestApi<
     // Here we grant grantee permission to call the api.
     // Machine to machine fine-grained access can be defined here using more specific principals (eg roles or
     // users) and resources (eg which api paths may be invoked by which principal) if required.
-    this.api.addToResourcePolicy(
-      new PolicyStatement({
-        effect: Effect.ALLOW,
-        principals: [grantee.grantPrincipal],
-        actions: ['execute-api:Invoke'],
-        resources: ['execute-api:/*'],
-      }),
-    );
-
-    Grant.addToPrincipal({
+    const grant = Grant.addToPrincipal({
       grantee,
       actions: ['execute-api:Invoke'],
       resourceArns: [this.api.arnForExecuteApi('*', '/*', '*')],
     });
+
+    // The principal's own policy is enough when it is known to be in this account: the
+    // same account, or the same unresolved account token as this stack's. A principal whose
+    // policy cannot be changed, or whose account may differ (another token, say from a
+    // parameter), also needs the resource policy.
+    const { principalAccount } = grantee.grantPrincipal;
+    const stackAccount = Stack.of(this).account;
+    const sameAccount =
+      !!principalAccount &&
+      (principalAccount === stackAccount ||
+        Token.compareStrings(principalAccount, stackAccount) ===
+          TokenComparison.SAME);
+    if (!grant.success || !sameAccount) {
+      this.api.addToResourcePolicy(
+        new PolicyStatement({
+          effect: Effect.ALLOW,
+          principals: [grantee.grantPrincipal],
+          actions: ['execute-api:Invoke'],
+          resources: ['execute-api:/*'],
+        }),
+      );
+    }
   }
 }
 "
@@ -4336,7 +4385,7 @@ terraform {
   required_providers {
     aws = {
       source  = "hashicorp/aws"
-      version = "6.73.0"
+      version = "6.74.0"
     }
   }
 }
@@ -4587,7 +4636,7 @@ output "api_log_group_arn" {
     }
     aws = {
       source  = "hashicorp/aws"
-      version = "6.73.0"
+      version = "6.74.0"
     }
     random = {
       source  = "hashicorp/random"
@@ -5213,7 +5262,7 @@ terraform {
   required_providers {
     aws = {
       source  = "hashicorp/aws"
-      version = "6.73.0"
+      version = "6.74.0"
     }
   }
 }
@@ -5464,7 +5513,7 @@ output "api_log_group_arn" {
     }
     aws = {
       source  = "hashicorp/aws"
-      version = "6.73.0"
+      version = "6.74.0"
     }
     random = {
       source  = "hashicorp/random"
@@ -6163,7 +6212,7 @@ terraform {
   required_providers {
     aws = {
       source  = "hashicorp/aws"
-      version = "6.73.0"
+      version = "6.74.0"
     }
   }
 }
@@ -6414,7 +6463,7 @@ output "api_log_group_arn" {
     }
     aws = {
       source  = "hashicorp/aws"
-      version = "6.73.0"
+      version = "6.74.0"
     }
     random = {
       source  = "hashicorp/random"
@@ -7017,7 +7066,7 @@ terraform {
   required_providers {
     aws = {
       source  = "hashicorp/aws"
-      version = "6.73.0"
+      version = "6.74.0"
     }
     random = {
       source  = "hashicorp/random"
@@ -7330,7 +7379,7 @@ output "waf_web_acl_arn" {
     }
     aws = {
       source  = "hashicorp/aws"
-      version = "6.73.0"
+      version = "6.74.0"
     }
     random = {
       source  = "hashicorp/random"
@@ -8393,7 +8442,7 @@ terraform {
   required_providers {
     aws = {
       source  = "hashicorp/aws"
-      version = "6.73.0"
+      version = "6.74.0"
     }
     random = {
       source  = "hashicorp/random"
@@ -8706,7 +8755,7 @@ output "waf_web_acl_arn" {
     }
     aws = {
       source  = "hashicorp/aws"
-      version = "6.73.0"
+      version = "6.74.0"
     }
     random = {
       source  = "hashicorp/random"
@@ -9758,7 +9807,7 @@ terraform {
   required_providers {
     aws = {
       source  = "hashicorp/aws"
-      version = "6.73.0"
+      version = "6.74.0"
     }
     random = {
       source  = "hashicorp/random"
@@ -10071,7 +10120,7 @@ output "waf_web_acl_arn" {
     }
     aws = {
       source  = "hashicorp/aws"
-      version = "6.73.0"
+      version = "6.74.0"
     }
     random = {
       source  = "hashicorp/random"
