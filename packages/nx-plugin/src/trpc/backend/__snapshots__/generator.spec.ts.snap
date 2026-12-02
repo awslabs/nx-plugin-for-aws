@@ -119,6 +119,18 @@ export class EcsHttpEndpoint extends Construct {
       subnets: vpcSubnets,
       securityGroups: [vpcLinkSecurityGroup],
     });
+    // API Gateway fails a VPC link deletion that overlaps another VPC link
+    // operation, so each link waits on the links defined before it in the same
+    // stack.
+    for (const other of Stack.of(this).node.findAll()) {
+      if (
+        other instanceof EcsHttpEndpoint &&
+        other !== this &&
+        Stack.of(other) === Stack.of(this)
+      ) {
+        this.vpcLink.node.addDependency(other.vpcLink);
+      }
+    }
 
     // Bucket holding the load balancer's access logs. They name the target that
     // served each request and its status code, which is what the HTTP API's own
