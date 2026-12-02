@@ -6,7 +6,6 @@ import { HttpRouteIntegration, VpcLink } from 'aws-cdk-lib/aws-apigatewayv2';
 import { HttpAlbIntegration } from 'aws-cdk-lib/aws-apigatewayv2-integrations';
 import {
   IVpc,
-  Port,
   SecurityGroup,
   SubnetSelection,
   SubnetType,
@@ -42,7 +41,8 @@ export interface EcsHttpEndpointProps {
   readonly vpc: IVpc;
   /**
    * Subnets for the load balancer and the VPC link. They must be private:
-   * nothing here is reachable from the internet.
+   * nothing here is reachable from the internet. The VPC link is shared, so it
+   * sits in the subnets given to the first endpoint built for this VPC.
    *
    * @default { subnetType: SubnetType.PRIVATE_WITH_EGRESS }
    */
@@ -75,6 +75,13 @@ export interface EcsHttpEndpointProps {
  * load balancer nor the tasks are reachable from the internet, and no rule
  * names an address range.
  *
+ * The VPC link and its security group are shared by every endpoint in the
+ * stack that uses the same VPC, so that stack holds one link however many of
+ * these APIs it has. A nested stack counts as its own stack and gets its own
+ * link. The link belongs to the first endpoint built for the VPC, so removing
+ * or reordering that API replaces the link and its security group: one create
+ * and one delete on the next deploy.
+ *
  * The load balancer writes its access logs to a bucket this construct creates,
  * so a request can be traced to the task that served it.
  */
@@ -85,7 +92,11 @@ export class EcsHttpEndpoint extends Construct {
   public readonly listener: ApplicationListener;
   /** The target group holding the service's tasks. */
   public readonly targetGroup: ApplicationTargetGroup;
-  /** API Gateway's path into the VPC. */
+  /**
+   * API Gateway's path into the VPC, shared across the stack. It is the first
+   * endpoint's child, so tags and aspects scoped to a later API do not reach
+   * it.
+   */
   public readonly vpcLink: VpcLink;
   /** The integration an HTTP API route uses to reach the service. */
   public readonly integration: HttpRouteIntegration;
@@ -94,43 +105,50 @@ export class EcsHttpEndpoint extends Construct {
    * here if you want the logs expired or moved to a cheaper storage class.
    */
   public readonly accessLogsBucket: Bucket;
+  /** The VPC the request path runs in, whose id the shared link is keyed on. */
+  private readonly vpc: IVpc;
+  /** The shared link's security group, which reaches the load balancers it serves. */
+  private readonly vpcLinkSecurityGroup: SecurityGroup;
 
   constructor(scope: Construct, id: string, props: EcsHttpEndpointProps) {
     super(scope, id);
+    this.vpc = props.vpc;
     const vpcSubnets = props.vpcSubnets ?? {
       subnetType: SubnetType.PRIVATE_WITH_EGRESS,
     };
 
-    // Named so the load balancer's only inbound rule can reference it.
-    const vpcLinkSecurityGroup = new SecurityGroup(
-      this,
-      'VpcLinkSecurityGroup',
-      {
+    // One VPC link per VPC in a stack: API Gateway accepts one VPC link
+    // deletion every 30 seconds per account, and allows ten links per Region,
+    // so an endpoint reuses the link the first endpoint for its VPC created.
+    // The key is the VPC id, so two imports of one VPC also share a link.
+    const owner = Stack.of(this)
+      .node.findAll()
+      .find(
+        (other): other is EcsHttpEndpoint =>
+          other instanceof EcsHttpEndpoint &&
+          other !== this &&
+          Stack.of(other) === Stack.of(this) &&
+          other.vpc.vpcId === props.vpc.vpcId,
+      );
+    // Named so each load balancer's only inbound rule can reference it.
+    const vpcLinkSecurityGroup =
+      owner?.vpcLinkSecurityGroup ??
+      new SecurityGroup(this, 'VpcLinkSecurityGroup', {
         vpc: props.vpc,
         description:
           'API Gateway VPC link. Reaches the internal load balancer only.',
-        // The load balancer's listener is the only thing the VPC link talks to,
-        // so the one egress rule below is written by hand instead.
+        // The listeners it serves are the only things the VPC link talks to,
+        // so each endpoint's listener adds the one egress rule it needs.
         allowAllOutbound: false,
-      },
-    );
-    this.vpcLink = new VpcLink(this, 'VpcLink', {
-      vpc: props.vpc,
-      subnets: vpcSubnets,
-      securityGroups: [vpcLinkSecurityGroup],
-    });
-    // API Gateway fails a VPC link deletion that overlaps another VPC link
-    // operation, so each link waits on the links defined before it in the same
-    // stack.
-    for (const other of Stack.of(this).node.findAll()) {
-      if (
-        other instanceof EcsHttpEndpoint &&
-        other !== this &&
-        Stack.of(other) === Stack.of(this)
-      ) {
-        this.vpcLink.node.addDependency(other.vpcLink);
-      }
-    }
+      });
+    this.vpcLinkSecurityGroup = vpcLinkSecurityGroup;
+    this.vpcLink =
+      owner?.vpcLink ??
+      new VpcLink(this, 'VpcLink', {
+        vpc: props.vpc,
+        subnets: vpcSubnets,
+        securityGroups: [vpcLinkSecurityGroup],
+      });
 
     // Bucket holding the load balancer's access logs. They name the target that
     // served each request and its status code, which is what the HTTP API's own
@@ -228,14 +246,9 @@ export class EcsHttpEndpoint extends Construct {
       vpcLinkSecurityGroup,
       'API Gateway VPC link to the load balancer',
     );
-    // \`allowDefaultPortFrom\` writes the load balancer's inbound rule only, so
-    // the VPC link's matching egress rule is added here. It is the group's only
-    // egress rule.
-    vpcLinkSecurityGroup.connections.allowTo(
-      this.loadBalancer,
-      Port.tcp(LISTENER_PORT),
-      'API Gateway VPC link to the load balancer',
-    );
+    // \`allowDefaultPortFrom\` writes both rules: the load balancer's ingress
+    // from the link's security group, and that group's matching egress to the
+    // load balancer. One rule each per endpoint.
     suppressRules(
       this.listener,
       ['CKV_AWS_2', 'CKV_AWS_103'],

@@ -1058,13 +1058,16 @@ aws cloudformation describe-stack-resources --stack-name <stack-name> \
 
 Em seguida, remova-os com `aws logs delete-log-group --log-group-name <log-group-name>` e `aws kms schedule-key-deletion --key-id <key-id> --pending-window-in-days 7`, sendo sete dias a janela mais curta que o KMS aceita.
 
-Os VPC links de APIs `http-ecs` na mesma pilha são criados e excluídos um de cada vez, já que o API Gateway falha uma exclusão de VPC link que se sobrepõe a outra operação de VPC link. Links em pilhas diferentes não são ordenados, e uma pilha aninhada conta como uma pilha diferente aqui. Então, desmontar duas pilhas que cada uma contém uma API `http-ecs` ao mesmo tempo, ou uma pilha pai junto com uma pilha aninhada que contém uma, pode falhar com `InternalFailure` em um VPC link. Tente novamente a exclusão da pilha quando isso acontecer.
+O API Gateway aceita uma exclusão de VPC link a cada 30 segundos por conta, e essa cota não pode ser aumentada. Cada API `http-ecs` em uma pilha que usa a mesma VPC compartilha um VPC link, então uma pilha exclui um único link, não importa quantas dessas APIs ela contém. Nada é compartilhado através de um limite de pilha, e uma pilha aninhada conta como sua própria pilha, então pilhas desmontadas ao mesmo tempo em uma conta ainda podem entrar em conflito. Se uma pilha terminar em `DELETE_FAILED` em um VPC link, aguarde 30 segundos e exclua a pilha novamente.
+
+Atualizar de uma versão que deu a cada API seu próprio link precisa de uma verificação, se a pilha já implantou três ou mais dessas APIs em uma VPC. A próxima implantação mantém o link da primeira API e exclui os outros em uma única fase de limpeza, então a segunda exclusão sai segundos após a primeira e o API Gateway a limita. Os eventos da pilha então mostram `DELETE_FAILED` em um VPC link e em seu grupo de segurança, que não pode ser excluído enquanto o link ainda o usa, e a atualização leva cerca de 20 minutos a mais enquanto o CloudFormation tenta novamente ambos na mesma limpeza. Ele os exclui em uma tentativa posterior e a atualização termina `UPDATE_COMPLETE`. Uma vez concluída, verifique os eventos da pilha, ou a lista de VPC links no console do API Gateway, para um link ainda em `DELETE_FAILED`. Aguarde 30 segundos e exclua qualquer link nesse estado, depois seu grupo de segurança. Um link deixado para trás conta contra a cota de dez por Região até que seja removido; seu grupo de segurança não.
 
 ### Limites
 
 - **Tempo limite de integração.** APIs Gateway HTTP limitam uma integração em cerca de 30 segundos. Um procedimento que leva mais tempo do que isso falha no gateway, não importa quanto tempo o contêiner continue trabalhando.
 - **Sem streaming.** Assinaturas tRPC precisam da infraestrutura `rest-lambda`. Uma API HTTP não pode transmitir uma resposta.
 - **Tamanho do payload.** Solicitações e respostas seguem o limite de 10 MB do API Gateway.
+- **VPC links por Região.** O API Gateway permite dez VPC links por conta por Região, aumentável através de Service Quotas. APIs que compartilham uma pilha e uma VPC compartilham um link, então o que conta contra a cota são pilhas e VPCs em vez de APIs.
 - **Um serviço para cada operação.** `integrationPattern` é `shared`: há um serviço de contêiner, e cada rota é roteada para ele. A opção sempre resolve para `shared` para esta infraestrutura, e `isolated` é ignorado com um aviso.
 
 ### Custo

@@ -1058,13 +1058,16 @@ aws cloudformation describe-stack-resources --stack-name <stack-name> \
 
 Sau đó xóa chúng bằng `aws logs delete-log-group --log-group-name <log-group-name>` và `aws kms schedule-key-deletion --key-id <key-id> --pending-window-in-days 7`, bảy ngày là khoảng thời gian ngắn nhất mà KMS chấp nhận.
 
-Các VPC link của các API `http-ecs` trong cùng một stack được tạo và xóa từng cái một, vì API Gateway thất bại khi xóa VPC link trùng lặp với một thao tác VPC link khác. Các link trong các stack khác nhau không được sắp xếp, và một nested stack được tính là một stack khác nhau ở đây. Vì vậy, việc tear down hai stack mà mỗi stack chứa một API `http-ecs` cùng một lúc, hoặc một parent stack cùng với một nested stack chứa một API, có thể thất bại với `InternalFailure` trên một VPC link. Thử lại việc xóa stack khi điều đó xảy ra.
+API Gateway chấp nhận một VPC link deletion mỗi 30 giây cho mỗi tài khoản, và hạn ngạch đó không thể tăng. Mọi API `http-ecs` trong một stack sử dụng cùng một VPC chia sẻ một VPC link, vì vậy một stack xóa một link duy nhất bất kể nó chứa bao nhiêu API này. Không có gì được chia sẻ qua ranh giới stack, và một nested stack được tính là stack riêng của nó, vì vậy các stack bị tear down cùng một lúc trong một tài khoản vẫn có thể xung đột. Nếu một stack kết thúc ở `DELETE_FAILED` trên một VPC link, đợi 30 giây và xóa stack lại.
+
+Nâng cấp từ một bản phát hành đã cung cấp cho mỗi API link riêng của nó cần một kiểm tra, nếu stack đã triển khai ba hoặc nhiều API này trên một VPC. Lần triển khai tiếp theo giữ link của API đầu tiên và xóa các link khác trong một giai đoạn dọn dẹp duy nhất, vì vậy việc xóa thứ hai được gửi đi vài giây sau lần đầu tiên và API Gateway throttle nó. Các stack event sau đó hiển thị `DELETE_FAILED` trên một VPC link và trên security group của nó, không thể bị xóa trong khi link vẫn sử dụng nó, và bản cập nhật mất khoảng 20 phút lâu hơn trong khi CloudFormation thử lại cả hai trong cùng một lần dọn dẹp. Nó xóa chúng trong một lần thử sau đó và bản cập nhật kết thúc `UPDATE_COMPLETE`. Sau khi nó hoàn thành, kiểm tra các stack event, hoặc danh sách VPC link trong bảng điều khiển API Gateway, để tìm một link vẫn ở trạng thái `DELETE_FAILED`. Đợi 30 giây và xóa bất kỳ link nào ở trạng thái đó, sau đó xóa security group của nó. Một link bị bỏ lại tính vào hạn ngạch mười-mỗi-Region cho đến khi nó biến mất; security group của nó thì không.
 
 ### Limits
 
 - **Integration timeout.** API Gateway HTTP API giới hạn một integration ở khoảng 30 giây. Một procedure mất nhiều thời gian hơn thế sẽ thất bại tại gateway dù container tiếp tục hoạt động bao lâu.
 - **No streaming.** tRPC subscription cần cơ sở hạ tầng `rest-lambda`. Một HTTP API không thể stream một response.
 - **Payload size.** Request và response tuân theo giới hạn 10 MB của API Gateway.
+- **VPC links per Region.** API Gateway cho phép mười VPC link cho mỗi tài khoản mỗi Region, có thể tăng thông qua Service Quotas. Các API chia sẻ một stack và một VPC chia sẻ một link, vì vậy những gì tính vào hạn ngạch là các stack và VPC thay vì các API.
 - **One service for every operation.** `integrationPattern` là `shared`: có một container service, và mọi route được định tuyến đến nó. Tùy chọn luôn giải quyết thành `shared` cho cơ sở hạ tầng này, và `isolated` bị bỏ qua với một cảnh báo.
 
 ### Cost

@@ -940,13 +940,16 @@ aws cloudformation describe-stack-resources --stack-name <stack-name> \
 
 然后使用 `aws logs delete-log-group --log-group-name <log-group-name>` 和 `aws kms schedule-key-deletion --key-id <key-id> --pending-window-in-days 7` 删除它们，七天是 KMS 接受的最短窗口。
 
-同一堆栈中 `http-ecs` API 的 VPC 链接一次创建和删除一个，因为 API Gateway 会使与另一个 VPC 链接操作重叠的 VPC 链接删除失败。不同堆栈中的链接不排序，嵌套堆栈在这里算作不同的堆栈。因此，同时拆除两个各自持有 `http-ecs` API 的堆栈，或者父堆栈与持有一个的嵌套堆栈一起拆除，可能会在 VPC 链接上失败并显示 `InternalFailure`。发生这种情况时重试堆栈删除。
+API Gateway 每个账户每 30 秒接受一次 VPC 链接删除，并且该配额无法提高。使用同一 VPC 的堆栈中的每个 `http-ecs` API 共享一个 VPC 链接，因此无论堆栈包含多少个这些 API，堆栈都会删除单个链接。堆栈边界之间不共享任何内容，嵌套堆栈算作自己的堆栈，因此在一个账户中同时拆除的堆栈仍然可能发生冲突。如果堆栈在 VPC 链接上以 `DELETE_FAILED` 结束，请等待 30 秒并再次删除堆栈。
+
+从为每个 API 提供自己链接的版本升级需要一次检查，如果堆栈已经在一个 VPC 上部署了三个或更多这些 API。下一次部署会保留第一个 API 的链接并在单个清理阶段删除其他链接，因此第二次删除会在第一次删除后几秒钟发出，API Gateway 会限制它。然后堆栈事件会在 VPC 链接及其安全组上显示 `DELETE_FAILED`，在链接仍在使用时无法删除安全组，更新会花费大约 20 分钟更长的时间，而 CloudFormation 在同一清理中重试两者。它会在稍后的尝试中删除它们，更新以 `UPDATE_COMPLETE` 结束。完成后，检查堆栈事件或 API Gateway 控制台中的 VPC 链接列表，查找仍处于 `DELETE_FAILED` 状态的链接。等待 30 秒并删除处于该状态的任何链接，然后删除其安全组。留下的链接会计入每个区域十个的配额，直到它消失；其安全组则不会。
 
 ### 限制
 
 - **集成超时。** API Gateway HTTP API 将集成限制在大约 30 秒。无论容器工作多长时间，超过该时间的操作都会在网关处失败。
 - **无流式传输。** 流式操作需要 `rest-lambda` 基础设施。HTTP API 无法流式传输响应。
 - **有效负载大小。** 请求和响应遵循 API Gateway 的 10 MB 限制。
+- **每个区域的 VPC 链接。** API Gateway 每个账户每个区域允许十个 VPC 链接，可通过 Service Quotas 提高。共享堆栈和 VPC 的 API 共享一个链接，因此计入配额的是堆栈和 VPC 而不是 API。
 - **每个操作一个服务。** `integrationPattern` 是 `shared`：有一个容器服务，每个路由都路由到它。该选项始终解析为此基础设施的 `shared`，`isolated` 会被忽略并发出警告。
 
 ### 成本

@@ -940,13 +940,16 @@ aws cloudformation describe-stack-resources --stack-name <stack-name> \
 
 Quindi rimuovili con `aws logs delete-log-group --log-group-name <log-group-name>` e `aws kms schedule-key-deletion --key-id <key-id> --pending-window-in-days 7`, sette giorni essendo la finestra più breve che KMS accetta.
 
-I VPC link delle API `http-ecs` nello stesso stack vengono creati ed eliminati uno alla volta, poiché API Gateway fallisce un'eliminazione di VPC link che si sovrappone a un'altra operazione di VPC link. I link in stack diversi non sono ordinati, e uno stack nidificato conta come uno stack diverso qui. Quindi smantellare due stack che contengono ciascuno un'API `http-ecs` contemporaneamente, o uno stack padre insieme a uno stack nidificato che ne contiene uno, può fallire con `InternalFailure` su un VPC link. Riprova l'eliminazione dello stack quando ciò accade.
+API Gateway accetta un'eliminazione di VPC link ogni 30 secondi per account, e questa quota non può essere aumentata. Ogni API `http-ecs` in uno stack che utilizza lo stesso VPC condivide un VPC link, quindi uno stack elimina un singolo link indipendentemente da quante di queste API contiene. Nulla è condiviso oltre il confine di uno stack, e uno stack nidificato conta come uno stack a sé stante, quindi gli stack smantellati contemporaneamente in un account possono ancora entrare in conflitto. Se uno stack termina in `DELETE_FAILED` su un VPC link, attendi 30 secondi ed elimina nuovamente lo stack.
+
+L'aggiornamento da una release che dava a ogni API il proprio link richiede un controllo, se lo stack ha già distribuito tre o più di queste API su un VPC. Il prossimo deploy mantiene il link della prima API ed elimina gli altri in un'unica fase di pulizia, quindi la seconda eliminazione viene inviata secondi dopo la prima e API Gateway la limita. Gli eventi dello stack mostrano quindi `DELETE_FAILED` su un VPC link e sul suo security group, che non può essere eliminato mentre il link lo utilizza ancora, e l'aggiornamento richiede circa 20 minuti in più mentre CloudFormation riprova entrambi nella stessa pulizia. Li elimina in un tentativo successivo e l'aggiornamento termina con `UPDATE_COMPLETE`. Una volta completato, controlla gli eventi dello stack, o l'elenco dei VPC link nella console API Gateway, per un link ancora in `DELETE_FAILED`. Attendi 30 secondi ed elimina qualsiasi link in quello stato, quindi il suo security group. Un link lasciato indietro conta contro la quota di dieci per Region fino a quando non viene eliminato; il suo security group no.
 
 ### Limiti
 
 - **Timeout di integrazione.** Le API Gateway HTTP API limitano un'integrazione a circa 30 secondi. Un'operazione che impiega più tempo fallisce al gateway per quanto tempo il container continui a lavorare.
 - **Nessuno streaming.** Le operazioni di streaming richiedono l'infrastruttura `rest-lambda`. Un'HTTP API non può trasmettere una risposta in streaming.
 - **Dimensione del payload.** Richieste e risposte seguono il limite di 10 MB di API Gateway.
+- **VPC link per Region.** API Gateway consente dieci VPC link per account per Region, aumentabili tramite Service Quotas. Le API che condividono uno stack e un VPC condividono un link, quindi ciò che conta contro la quota sono gli stack e i VPC piuttosto che le API.
 - **Un servizio per ogni operazione.** `integrationPattern` è `shared`: c'è un servizio container e ogni route viene instradata ad esso. L'opzione si risolve sempre in `shared` per questa infrastruttura, e `isolated` viene ignorato con un avviso.
 
 ### Costo
