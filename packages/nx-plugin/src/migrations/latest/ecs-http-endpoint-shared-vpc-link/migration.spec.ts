@@ -3,7 +3,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 import { join } from 'node:path';
-import { generateFiles, joinPathFragments, type Tree } from '@nx/devkit';
+import {
+  generateFiles,
+  joinPathFragments,
+  type Tree,
+  updateJson,
+} from '@nx/devkit';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { addEcsHttpEndpointConstruct } from '../../../utils/api-constructs/api-constructs.js';
 import { declareDependencies } from '../../../utils/declared-dependencies.js';
@@ -27,7 +32,7 @@ const CORE_API = joinPathFragments(
 );
 
 /** The lookup only the shared construct has. */
-const SHARED_LOOKUP = 'other.vpc === props.vpc';
+const SHARED_LOOKUP = 'other.vpc.vpcId === props.vpc.vpcId';
 
 const read = (tree: Tree, path: string): string =>
   tree.read(path, 'utf-8') ?? '';
@@ -65,8 +70,11 @@ describe('ecs-http-endpoint-shared-vpc-link migration', () => {
   };
 
   /** The construct a workspace generated today holds. */
-  const generatedConstruct = async (): Promise<string> => {
+  const generatedConstruct = async (
+    prepare: (target: Tree) => void = () => undefined,
+  ): Promise<string> => {
     const fresh = createTreeUsingTsSolutionSetup();
+    prepare(fresh);
     await withSharedConstructs(fresh);
     addEcsHttpEndpointConstruct(fresh);
     await formatFilesInSubtree(fresh);
@@ -103,23 +111,53 @@ describe('ecs-http-endpoint-shared-vpc-link migration', () => {
       ' * The VPC link and its security group are shared by every endpoint in the',
     );
     expect(migrated).toContain(
-      "/** API Gateway's path into the VPC, shared across the stack. */",
+      "   * API Gateway's path into the VPC, shared across the stack. It is the first",
     );
     expect(migrated).toContain(
       '   * sits in the subnets given to the first endpoint built for this VPC.',
+    );
+    // The dead egress call goes, and with it the only use of `Port`.
+    expect(shipped).toContain('vpcLinkSecurityGroup.connections.allowTo(');
+    expect(shipped).toContain('  Port,\n');
+    expect(migrated).not.toContain('connections.allowTo(');
+    expect(migrated).not.toContain('Port.tcp(');
+    expect(migrated).not.toContain('  Port,\n');
+    expect(migrated).toContain(
+      "// `allowDefaultPortFrom` writes both rules: the load balancer's ingress",
     );
     expect(nextSteps).toEqual([]);
   });
 
   // The migration's contract: an upgraded workspace ends up with the file a
-  // freshly generated one gets, byte for byte.
-  it('should converge on what the generator writes today', async () => {
-    await givenShippedConstruct();
+  // freshly generated one gets, byte for byte. A CommonJS workspace vends the
+  // same construct but for its extensionless relative import, so it converges
+  // too.
+  describe.each<['esm' | 'cjs']>([['esm'], ['cjs']])(
+    'in a %s workspace',
+    (format) => {
+      it('should converge on what the generator writes today', async () => {
+        const asCjs = (target: Tree) => {
+          if (format === 'cjs') {
+            updateJson(target, 'package.json', (pkg) => ({
+              ...pkg,
+              type: 'commonjs',
+            }));
+          }
+        };
+        asCjs(tree);
+        await givenShippedConstruct();
+        expect(read(tree, ECS_HTTP_ENDPOINT)).toContain(
+          format === 'cjs' ? "from '../checkov'" : "from '../checkov.js'",
+        );
 
-    await migration(tree);
+        await migration(tree);
 
-    expect(read(tree, ECS_HTTP_ENDPOINT)).toEqual(await generatedConstruct());
-  });
+        expect(read(tree, ECS_HTTP_ENDPOINT)).toEqual(
+          await generatedConstruct(asCjs),
+        );
+      });
+    },
+  );
 
   it('should be idempotent', async () => {
     await givenShippedConstruct();
@@ -177,6 +215,14 @@ describe('ecs-http-endpoint-shared-vpc-link migration', () => {
         shipped.replace(
           /import \{([^}]*)\bStack,?([^}]*)\} from 'aws-cdk-lib';/,
           "import {$1$2} from 'aws-cdk-lib';",
+        ),
+    ],
+    [
+      'whose class was renamed',
+      (shipped) =>
+        shipped.replace(
+          'export class EcsHttpEndpoint extends Construct',
+          'export class EcsHttpEndpointV2 extends Construct',
         ),
     ],
   ])('a construct %s', (_name, edit) => {

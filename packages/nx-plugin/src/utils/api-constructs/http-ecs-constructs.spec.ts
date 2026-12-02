@@ -12,6 +12,7 @@ import { tsTrpcApiGenerator } from '../../trpc/backend/generator.js';
 import type { TsTrpcApiGeneratorSchema } from '../../trpc/backend/schema';
 import { esmVars } from '../module-format.js';
 import { createTreeUsingTsSolutionSetup } from '../test.js';
+import { migrationDir } from '../test-migration.js';
 
 const CONSTRUCTS_SRC = 'packages/common/constructs/src';
 
@@ -258,15 +259,12 @@ describe('http-ecs API construct synth', () => {
     if (variant === 'v1.11.0') {
       // The endpoint construct as v1.11.0 vended it, one VPC link per API, so
       // the stack a released workspace deploys can be compared with today's.
+      // The folder is resolved rather than spelled out: `update-versions`
+      // moves it out of `latest/` once the release that ships it is known.
       generateFiles(
         tree,
         join(
-          import.meta.dirname,
-          '..',
-          '..',
-          'migrations',
-          'latest',
-          'ecs-http-endpoint-shared-vpc-link',
+          migrationDir('ecs-http-endpoint-shared-vpc-link'),
           'files',
           'v1.11.0',
         ),
@@ -834,6 +832,46 @@ describe('http-ecs API construct synth', () => {
         );
         expect(JSON.stringify(ingress)).not.toContain('0.0.0.0/0');
       }
+
+      // Nothing reaches the link's own network interfaces: the group the link
+      // sits behind admits no traffic at all, in any direction.
+      expect(rulesOf(resources, linkSecurityGroupIds[0], 'Ingress')).toEqual(
+        [],
+      );
+    }, 180_000);
+
+    it('should give two imports of one VPC a single VPC link', async () => {
+      const api = await loadApi('iam');
+      const app = newApp();
+      const stack = newStack(app, 'Test');
+      // `EcsHttpEndpointProps.vpc` takes an `IVpc`, so two APIs in one stack
+      // can name the same VPC through two imports. They are different objects,
+      // so the link has to be keyed on the VPC id to be shared here.
+      const attributes = {
+        vpcId: 'vpc-12345678',
+        availabilityZones: ['us-west-2a', 'us-west-2b'],
+        privateSubnetIds: ['subnet-11111111', 'subnet-22222222'],
+      };
+      await addApi(
+        api,
+        stack,
+        'First',
+        ec2.Vpc.fromVpcAttributes(stack, 'FirstImport', attributes),
+      );
+      await addApi(
+        api,
+        stack,
+        'Second',
+        ec2.Vpc.fromVpcAttributes(stack, 'SecondImport', attributes),
+      );
+      const resources = resourcesOf(stack);
+
+      expect(idsOfType(resources, 'AWS::ApiGatewayV2::VpcLink')).toHaveLength(
+        1,
+      );
+      expect(
+        securityGroupIdsMatching(resources, 'VpcLinkSecurityGroup'),
+      ).toHaveLength(1);
     }, 180_000);
 
     it('should give each VPC in a stack its own VPC link', async () => {

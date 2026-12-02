@@ -942,6 +942,8 @@ Then remove them with `aws logs delete-log-group --log-group-name <log-group-nam
 
 API Gateway accepts one VPC link deletion every 30 seconds per account, and that quota cannot be raised. Every `http-ecs` API in a stack that uses the same VPC shares one VPC link, so a stack deletes a single link however many of these APIs it holds. Nothing is shared across a stack boundary, and a nested stack counts as its own stack, so stacks torn down at the same time in one account can still clash. If a stack ends in `DELETE_FAILED` on a VPC link, wait 30 seconds and delete the stack again.
 
+Upgrading from a release that gave each API its own link needs one check, if the stack already deployed three or more of these APIs on one VPC. The next deploy keeps the first API's link and deletes the others in a single cleanup phase, so the second deletion is throttled. CloudFormation gives up after three attempts and [removes that link from the stack without deleting it](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/troubleshooting.html#troubleshooting-errors-resource-removed-not-deleted): the update still reports `UPDATE_COMPLETE`, with a `StatusReason` saying a resource could not be deleted, and the link and its security group are left behind counting against the ten-per-Region quota. After that deploy, check the stack events, or the VPC links list in the API Gateway console, for a link in `DELETE_FAILED`. Wait 30 seconds, delete that link, then delete its security group.
+
 ### Limits
 
 - **Integration timeout.** API Gateway HTTP APIs cap an integration at about 30 seconds. An operation that takes longer than that fails at the gateway however long the container keeps working.
