@@ -940,13 +940,14 @@ aws cloudformation describe-stack-resources --stack-name <stack-name> \
 
 Then remove them with `aws logs delete-log-group --log-group-name <log-group-name>` and `aws kms schedule-key-deletion --key-id <key-id> --pending-window-in-days 7`, seven days being the shortest window KMS accepts.
 
-The VPC links of `http-ecs` APIs in the same stack are created and deleted one at a time, since API Gateway fails a VPC link deletion that overlaps another VPC link operation. Links in different stacks are not ordered, and a nested stack counts as a different stack here. So tearing down two stacks that each hold an `http-ecs` API at the same time, or a parent stack together with a nested stack that holds one, can fail with `InternalFailure` on a VPC link. Retry the stack deletion when that happens.
+API Gateway accepts one VPC link deletion every 30 seconds per account, and that quota cannot be raised. Every `http-ecs` API in a stack that uses the same VPC shares one VPC link, so a stack deletes a single link however many of these APIs it holds. Nothing is shared across a stack boundary, and a nested stack counts as its own stack, so stacks torn down at the same time in one account can still clash. If a stack ends in `DELETE_FAILED` on a VPC link, wait 30 seconds and delete the stack again.
 
 ### Limits
 
 - **Integration timeout.** API Gateway HTTP APIs cap an integration at about 30 seconds. An operation that takes longer than that fails at the gateway however long the container keeps working.
 - **No streaming.** Streaming operations need the `rest-lambda` infrastructure. An HTTP API cannot stream a response.
 - **Payload size.** Requests and responses follow API Gateway's 10 MB limit.
+- **VPC links per Region.** API Gateway allows ten VPC links per account per Region, raisable through Service Quotas. APIs sharing a stack and a VPC share one link, so what counts against the quota is stacks and VPCs rather than APIs.
 - **One service for every operation.** `integrationPattern` is `shared`: there is one container service, and every route is routed to it. The option always resolves to `shared` for this infrastructure, and `isolated` is ignored with a warning.
 
 ### Cost

@@ -26,6 +26,9 @@ const CORE_API = joinPathFragments(
   'api',
 );
 
+/** The lookup only the shared construct has. */
+const SHARED_LOOKUP = 'other.vpc === props.vpc';
+
 const read = (tree: Tree, path: string): string =>
   tree.read(path, 'utf-8') ?? '';
 
@@ -37,7 +40,7 @@ const withSharedConstructs = async (tree: Tree): Promise<void> => {
   );
 };
 
-describe('ecs-http-endpoint-serial-vpc-links migration', () => {
+describe('ecs-http-endpoint-shared-vpc-link migration', () => {
   let tree: Tree;
 
   beforeEach(() => {
@@ -47,8 +50,8 @@ describe('ecs-http-endpoint-serial-vpc-links migration', () => {
   /**
    * A workspace holding the construct v1.11.0 vended (unchanged since
    * v1.10.0), rendered and formatted the way the generator left it, so the
-   * migration is matched against the file a workspace holds rather than the
-   * raw template.
+   * anchors are matched against the file a workspace holds rather than the raw
+   * template.
    */
   const givenShippedConstruct = async (): Promise<void> => {
     await withSharedConstructs(tree);
@@ -70,22 +73,40 @@ describe('ecs-http-endpoint-serial-vpc-links migration', () => {
     return read(fresh, ECS_HTTP_ENDPOINT);
   };
 
-  it('should order the VPC links of the shipped construct', async () => {
+  it('should share one VPC link per VPC across the stack', async () => {
     await givenShippedConstruct();
-    expect(read(tree, ECS_HTTP_ENDPOINT)).not.toContain('addDependency');
+    const shipped = read(tree, ECS_HTTP_ENDPOINT);
+    expect(shipped).not.toContain(SHARED_LOOKUP);
+    expect(shipped).toContain(
+      "new SecurityGroup(\n      this,\n      'VpcLinkSecurityGroup',",
+    );
 
     const { nextSteps } = await migration(tree);
 
     const migrated = read(tree, ECS_HTTP_ENDPOINT);
+    // The link and its security group now come from the endpoint that built
+    // them, and are created only when no endpoint has.
+    expect(migrated).toContain(SHARED_LOOKUP);
+    expect(migrated).toContain('owner?.vpcLinkSecurityGroup ??');
+    expect(migrated).toContain('owner?.vpcLink ??');
+    expect(migrated).toContain('private readonly vpc: IVpc;');
     expect(migrated).toContain(
-      'this.vpcLink.node.addDependency(other.vpcLink);',
+      'private readonly vpcLinkSecurityGroup: SecurityGroup;',
     );
-    // Right after the assignment, before the access log bucket.
-    expect(migrated.indexOf('addDependency')).toBeGreaterThan(
-      migrated.indexOf("this.vpcLink = new VpcLink(this, 'VpcLink'"),
+    expect(migrated).toContain('this.vpc = props.vpc;');
+    // The lookup has to run before the group it may replace.
+    expect(migrated.indexOf('const owner = Stack.of(this)')).toBeLessThan(
+      migrated.indexOf('owner?.vpcLinkSecurityGroup ??'),
     );
-    expect(migrated.indexOf('addDependency')).toBeLessThan(
-      migrated.indexOf("new Bucket(this, 'AccessLogsBucket'"),
+    // The doc comments say what is shared.
+    expect(migrated).toContain(
+      ' * The VPC link and its security group are shared by every endpoint in the',
+    );
+    expect(migrated).toContain(
+      "/** API Gateway's path into the VPC, shared across the stack. */",
+    );
+    expect(migrated).toContain(
+      '   * sits in the subnets given to the first endpoint built for this VPC.',
     );
     expect(nextSteps).toEqual([]);
   });
@@ -94,6 +115,7 @@ describe('ecs-http-endpoint-serial-vpc-links migration', () => {
   // freshly generated one gets, byte for byte.
   it('should converge on what the generator writes today', async () => {
     await givenShippedConstruct();
+
     await migration(tree);
 
     expect(read(tree, ECS_HTTP_ENDPOINT)).toEqual(await generatedConstruct());
@@ -122,40 +144,56 @@ describe('ecs-http-endpoint-serial-vpc-links migration', () => {
     expect(nextSteps).toEqual([]);
   });
 
-  it('should report and leave alone a construct whose VPC link was changed', async () => {
-    await givenShippedConstruct();
-    const edited = read(tree, ECS_HTTP_ENDPOINT).replace(
-      "new VpcLink(this, 'VpcLink',",
-      "new VpcLink(this, 'Link',",
-    );
-    expect(edited).toContain("new VpcLink(this, 'Link',");
-    tree.write(ECS_HTTP_ENDPOINT, edited);
+  describe.each<[string, (shipped: string) => string]>([
+    [
+      'whose VPC link was renamed',
+      (shipped) =>
+        shipped.replace(
+          "new VpcLink(this, 'VpcLink',",
+          "new VpcLink(this, 'Link',",
+        ),
+    ],
+    [
+      'whose link security group props were changed',
+      (shipped) =>
+        shipped.replace('allowAllOutbound: false', 'allowAllOutbound: true'),
+    ],
+    [
+      "whose VPC link's subnets were changed",
+      (shipped) =>
+        shipped.replace('subnets: vpcSubnets', 'subnets: props.vpcSubnets'),
+    ],
+    [
+      'whose class doc was reworded',
+      (shipped) =>
+        shipped.replace(
+          ' * Exactly two connections are allowed',
+          ' * Only two connections are allowed',
+        ),
+    ],
+    [
+      'that no longer imports Stack',
+      (shipped) =>
+        shipped.replace(
+          /import \{([^}]*)\bStack,?([^}]*)\} from 'aws-cdk-lib';/,
+          "import {$1$2} from 'aws-cdk-lib';",
+        ),
+    ],
+  ])('a construct %s', (_name, edit) => {
+    it('should be reported and left exactly as it was', async () => {
+      await givenShippedConstruct();
+      const edited = edit(read(tree, ECS_HTTP_ENDPOINT));
+      expect(edited).not.toEqual(read(tree, ECS_HTTP_ENDPOINT));
+      tree.write(ECS_HTTP_ENDPOINT, edited);
 
-    const { nextSteps } = await migration(tree);
+      const { nextSteps } = await migration(tree);
 
-    expect(read(tree, ECS_HTTP_ENDPOINT)).toEqual(edited);
-    expect(nextSteps).toHaveLength(1);
-    expect(nextSteps[0]).toContain(ECS_HTTP_ENDPOINT);
-    expect(nextSteps[0]).toContain(
-      'this.vpcLink.node.addDependency(other.vpcLink);',
-    );
-  });
-
-  it('should report and leave alone a construct that no longer imports Stack', async () => {
-    await givenShippedConstruct();
-    const shipped = read(tree, ECS_HTTP_ENDPOINT);
-    const edited = shipped.replace(
-      /import \{([^}]*)\bStack,?([^}]*)\} from 'aws-cdk-lib';/,
-      "import {$1$2} from 'aws-cdk-lib';",
-    );
-    expect(edited).not.toEqual(shipped);
-    tree.write(ECS_HTTP_ENDPOINT, edited);
-
-    const { nextSteps } = await migration(tree);
-
-    expect(read(tree, ECS_HTTP_ENDPOINT)).toEqual(edited);
-    expect(nextSteps).toHaveLength(1);
-    expect(nextSteps[0]).toContain(ECS_HTTP_ENDPOINT);
+      // Migrated whole or not at all: no half-applied edit is left behind.
+      expect(read(tree, ECS_HTTP_ENDPOINT)).toEqual(edited);
+      expect(nextSteps).toHaveLength(1);
+      expect(nextSteps[0]).toContain(ECS_HTTP_ENDPOINT);
+      expect(nextSteps[0]).toContain('Stack.of(this).node.findAll()');
+    });
   });
 
   it('should do nothing in a workspace without the construct', async () => {
