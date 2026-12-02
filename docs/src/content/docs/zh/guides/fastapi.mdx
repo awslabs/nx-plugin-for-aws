@@ -942,6 +942,8 @@ aws cloudformation describe-stack-resources --stack-name <stack-name> \
 
 API Gateway 每个账户每 30 秒接受一次 VPC 链接删除，并且该配额无法提高。使用同一 VPC 的堆栈中的每个 `http-ecs` API 共享一个 VPC 链接，因此无论堆栈包含多少个这些 API，堆栈都会删除单个链接。堆栈边界之间不共享任何内容，嵌套堆栈算作自己的堆栈，因此在一个账户中同时拆除的堆栈仍然可能发生冲突。如果堆栈在 VPC 链接上以 `DELETE_FAILED` 结束，请等待 30 秒并再次删除堆栈。
 
+从为每个 API 提供自己链接的版本升级需要一次检查，如果堆栈已经在一个 VPC 上部署了三个或更多这些 API。下一次部署会保留第一个 API 的链接并在单个清理阶段删除其他链接，因此第二次删除会被限制。CloudFormation 在三次尝试后放弃并[从堆栈中删除该链接而不删除它](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/troubleshooting.html#troubleshooting-errors-resource-removed-not-deleted)：更新仍然报告 `UPDATE_COMPLETE`，并带有一个 `StatusReason` 说明无法删除资源，链接及其安全组被留下，计入每个区域十个的配额。在该部署之后，检查堆栈事件或 API Gateway 控制台中的 VPC 链接列表，查找处于 `DELETE_FAILED` 状态的链接。等待 30 秒，删除该链接，然后删除其安全组。
+
 ### 限制
 
 - **集成超时。** API Gateway HTTP API 将集成限制在大约 30 秒。无论容器工作多长时间，超过该时间的操作都会在网关处失败。
