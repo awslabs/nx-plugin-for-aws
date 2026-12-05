@@ -18,6 +18,7 @@ const OKTA_SECRET_REFERENCE =
 const realRequire = createRequire(import.meta.url);
 const cdk = realRequire('aws-cdk-lib');
 const { Template } = realRequire('aws-cdk-lib/assertions');
+const { Construct } = realRequire('constructs');
 
 /**
  * Load a generated TypeScript module from the tree: transpile it to CommonJS
@@ -465,6 +466,57 @@ export function Main() {
       ).toThrow(
         'UserIdentity: oidcIdentityProviders[0]: name must be a literal string, not a token',
       );
+    });
+  });
+
+  describe('user pool domain', () => {
+    const ACCOUNT = '111111111111';
+
+    /** Synthesise a UserIdentity in an `Application` stack of the given stage. */
+    const synthDomain = (
+      stageId: string,
+      identityId = 'Identity',
+      parentId?: string,
+    ) => {
+      const stage = new cdk.Stage(new cdk.App({ outdir }), stageId, {
+        env: { account: ACCOUNT, region: 'ap-southeast-2' },
+      });
+      const stack = new cdk.Stack(stage, 'Application');
+      new UserIdentity(
+        parentId ? new Construct(stack, parentId) : stack,
+        identityId,
+      );
+      const [[, domain]] = resourcesOfType(
+        Template.fromStack(stack),
+        'AWS::Cognito::UserPoolDomain',
+      );
+      return { domain: domain.Properties.Domain, addr: stack.node.addr };
+    };
+
+    it('should give each stage in one account and region its own valid domain', () => {
+      const stages = ['sandbox', 'beta'].map((stageId) => synthDomain(stageId));
+
+      expect(new Set(stages.map(({ domain }) => domain)).size).toBe(2);
+      for (const { domain, addr } of stages) {
+        expect(domain).toMatch(/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/);
+        expect(domain.length).toBeLessThanOrEqual(63);
+        expect(domain).toBe(`test-${ACCOUNT}-${addr.slice(-8)}`);
+      }
+    });
+
+    it('should keep the domain when the UserIdentity construct is renamed', () => {
+      const [before, after] = ['Identity', 'UserIdentity'].map(
+        (identityId) => synthDomain('sandbox', identityId).domain,
+      );
+
+      expect(after).toBe(before);
+    });
+
+    it('should keep the domain when the UserIdentity construct is moved within its stack', () => {
+      const direct = synthDomain('sandbox').domain;
+      const nested = synthDomain('sandbox', 'Identity', 'Auth').domain;
+
+      expect(nested).toBe(direct);
     });
   });
 });

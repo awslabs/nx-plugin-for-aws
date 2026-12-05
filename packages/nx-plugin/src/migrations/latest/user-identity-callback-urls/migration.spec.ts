@@ -47,7 +47,11 @@ describe('user-identity-callback-urls', () => {
     const formatted = createTreeUsingTsSolutionSetup();
     formatted.write(PATH, generated);
     await formatFilesInSubtree(formatted);
-    generated = formatted.read(PATH, 'utf-8') ?? '';
+    // Existing workspaces keep their Cognito domain prefix
+    generated = (formatted.read(PATH, 'utf-8') ?? '').replace(
+      '-${Stack.of(this).node.addr.slice(-8)}`',
+      '`',
+    );
   });
 
   it('should leave the construct as the generator writes it now', async () => {
