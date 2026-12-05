@@ -1703,4 +1703,55 @@ describe('ts#agent generator', () => {
     );
     expect(projectConfig.targets['upgrade-agent-package']).toBeDefined();
   });
+
+  it.each(['http', 'a2a', 'ag-ui'] as const)(
+    'should bind the %s server to loopback unless HOST is set',
+    async (protocol) => {
+      await tsAgentGenerator(tree, {
+        project: 'test-project',
+        protocol,
+        infra: 'none',
+      });
+
+      const index = tree.read('apps/test-project/src/agent/index.ts', 'utf-8');
+      expect(index).toContain("const HOST = process.env.HOST || '127.0.0.1'");
+      expect(index).toMatch(/\.listen\(PORT, HOST\b/);
+    },
+  );
+
+  it('should set HOST=0.0.0.0 in the container image', async () => {
+    await tsAgentGenerator(tree, {
+      project: 'test-project',
+      infra: 'agentcore-ecr',
+      iac: 'cdk',
+    });
+
+    expect(
+      tree.read('apps/test-project/src/agent/Dockerfile', 'utf-8'),
+    ).toContain('ENV HOST=0.0.0.0');
+  });
+
+  it.each([
+    [
+      'cdk',
+      'packages/common/constructs/src/app/agents/test-project-agent/test-project-agent.ts',
+      "HOST: '0.0.0.0'",
+    ],
+    [
+      'terraform',
+      'packages/common/terraform/src/app/agents/test-project-agent/test-project-agent.tf',
+      'HOST                  = "0.0.0.0"',
+    ],
+  ] as const)(
+    'should set HOST=0.0.0.0 on the %s code packaged runtime',
+    async (iac, infraFile, hostEnv) => {
+      await tsAgentGenerator(tree, {
+        project: 'test-project',
+        infra: 'agentcore',
+        iac,
+      });
+
+      expect(tree.read(infraFile, 'utf-8')).toContain(hostEnv);
+    },
+  );
 });
