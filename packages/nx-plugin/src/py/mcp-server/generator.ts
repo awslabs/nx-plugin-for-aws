@@ -352,7 +352,7 @@ export const pyMcpServerGenerator = async (
       continuous: true,
       options: {
         commands: [
-          `uv run uvicorn --reload ${moduleName}.${mcpServerNameSnakeCase}.http:app --host 0.0.0.0 --port ${localDevPort}`,
+          `uv run uvicorn --reload ${moduleName}.${mcpServerNameSnakeCase}.http:app --port ${localDevPort}`,
         ],
         cwd: '{projectRoot}',
         env: {
@@ -365,7 +365,7 @@ export const pyMcpServerGenerator = async (
       continuous: true,
       options: {
         commands: [
-          `uv run uvicorn --reload ${moduleName}.${mcpServerNameSnakeCase}.http:app --host 0.0.0.0 --port ${localDevPort}`,
+          `uv run uvicorn --reload ${moduleName}.${mcpServerNameSnakeCase}.http:app --port ${localDevPort}`,
         ],
         cwd: '{projectRoot}',
         env: {
