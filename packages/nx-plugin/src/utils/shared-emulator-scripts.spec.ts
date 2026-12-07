@@ -2,6 +2,7 @@
  * Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
  * SPDX-License-Identifier: Apache-2.0
  */
+import { spawnSync } from 'node:child_process';
 import {
   lstatSync,
   mkdirSync,
@@ -137,6 +138,11 @@ interface EmulatorModule {
     env?: NodeJS.ProcessEnv,
   ): number;
   childExitCode(code: number | null, signal: NodeJS.Signals | null): number;
+  launchEmulator(options: {
+    port: number;
+    cacheDir: string;
+    idleTimeoutSeconds: number;
+  }): EmulatorLaunch;
   emulatorPaths(port: number): {
     directory: string;
     caCertificate: string;
@@ -165,6 +171,17 @@ const osSignalNumber = (signal: NodeJS.Signals): number => {
   }
   return number;
 };
+
+/** The direct children of a process, read from the operating system. */
+const childPids = (pid: number): number[] =>
+  (
+    spawnSync('ps', ['-o', 'pid=', '--ppid', String(pid)], {
+      encoding: 'utf-8',
+    }).stdout ?? ''
+  )
+    .split('\n')
+    .map((line) => Number(line.trim()))
+    .filter((child) => Number.isInteger(child) && child > 0);
 
 /** A project whose serve target looks like one a service generator writes. */
 const addServeProject = (
@@ -460,9 +477,11 @@ describe('shared emulator scripts', () => {
       const emulate = tree.read(`${EMULATOR_DIR}/emulate.ts`, 'utf-8');
 
       // The emulator is shared, so it shuts itself down on its idle timeout
-      // rather than being killed under the other targets attached to it.
+      // rather than being killed under the other targets attached to it. The
+      // only signal the script sends it is 0, which asks whether it is alive.
       expect(emulator).toContain(`'--idle-timeout',`);
-      expect(emulator).not.toContain('.kill(');
+      expect(emulator).not.toContain('SIGTERM');
+      expect(emulator).not.toContain('SIGKILL');
       expect(emulate).not.toContain('emulator.stop');
     });
 
@@ -800,6 +819,81 @@ describe('running the vended scripts', () => {
 
     it('should fail the target when neither a code nor a signal is given', () => {
       expect(emulator.childExitCode(null, null)).toBe(1);
+    });
+  });
+
+  describe('launchEmulator', () => {
+    let realBinary: string | undefined;
+
+    beforeEach(() => {
+      realBinary = process.env.AWS_EMULATOR_BINARY;
+    });
+
+    afterEach(() => {
+      if (realBinary === undefined) {
+        delete process.env.AWS_EMULATOR_BINARY;
+      } else {
+        process.env.AWS_EMULATOR_BINARY = realBinary;
+      }
+    });
+
+    /** Waits for the launched process to be gone, so nothing is left running. */
+    const waitForExit = async (launch: EmulatorLaunch): Promise<void> => {
+      for (let attempt = 0; attempt < 50; attempt += 1) {
+        if (launch.hasExited()) return;
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      throw new Error('the launched process did not exit');
+    };
+
+    it('should pass the emulator its flags and collect its output', async () => {
+      // `echo` stands in for the emulator: it prints the argv it was given,
+      // which is what the log file should hold.
+      process.env.AWS_EMULATOR_BINARY = '/bin/echo';
+
+      const launch = emulator.launchEmulator({
+        port: PORT,
+        cacheDir,
+        idleTimeoutSeconds: 60,
+      });
+
+      expect(launch.error()).toBeUndefined();
+      expect(launch.pid).toBeGreaterThan(0);
+      await waitForExit(launch);
+      expect(launch.readLog()).toBe(
+        `--telemetry off --bind 127.0.0.1 --port ${PORT} --idle-timeout 60`,
+      );
+    });
+
+    it('should start the emulator outside this process tree', async () => {
+      process.env.AWS_EMULATOR_BINARY = '/bin/echo';
+
+      const launch = emulator.launchEmulator({
+        port: PORT,
+        cacheDir,
+        idleTimeoutSeconds: 60,
+      });
+
+      // `nx run-commands` stops a target by killing its command and every
+      // descendant of it, so the emulator must not be one.
+      expect(launch.pid).not.toBe(process.pid);
+      expect(childPids(process.pid)).not.toContain(launch.pid);
+      await waitForExit(launch);
+    });
+
+    it('should report a binary that is not there', () => {
+      process.env.AWS_EMULATOR_BINARY = join(home, 'no-such-emulator');
+
+      const launch = emulator.launchEmulator({
+        port: PORT,
+        cacheDir,
+        idleTimeoutSeconds: 60,
+      });
+
+      expect((launch.error() as NodeJS.ErrnoException | undefined)?.code).toBe(
+        'ENOENT',
+      );
+      expect(launch.hasExited()).toBe(true);
     });
   });
 

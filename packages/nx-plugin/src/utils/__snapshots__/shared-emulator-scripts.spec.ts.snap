@@ -198,7 +198,7 @@ main().catch((error: unknown) => {
 `;
 
 exports[`shared emulator scripts > the vended scripts > should match the vended scripts > packages/common/scripts/src/emulator/emulator.ts 1`] = `
-"import { spawn, type ChildProcess } from 'child_process';
+"import { spawnSync } from 'child_process';
 import {
   closeSync,
   existsSync,
@@ -355,11 +355,33 @@ export interface EmulatorLaunch {
 }
 
 /**
- * Starts the emulator in its own process group, with its output going to a file
- * rather than to a pipe this process holds. Both are what let it outlive the
- * target: a pipe would close when the target exits, and \`Ctrl+C\` in the
- * target's terminal would otherwise reach the emulator too.
+ * Starts the emulator and reports its process id, then exits. Run as its own
+ * short-lived process so the emulator it starts is left with no parent in this
+ * target's process tree: \`nx run-commands\` stops a target by killing its
+ * command and every descendant of it, and an emulator that went with the target
+ * would take AWS away from the other targets attached to it. A new session
+ * (\`detached\`) keeps \`Ctrl+C\` in the target's terminal away from it too, and a
+ * log file rather than a pipe means nothing closes under it.
  */
+const LAUNCHER = \`
+const { spawn } = require('child_process');
+const { openSync } = require('fs');
+// node -e leaves no script path in argv, so the arguments start at index 1.
+const [binary, logPath, ...args] = process.argv.slice(1);
+const log = openSync(logPath, 'a');
+const emulator = spawn(binary, args, {
+  detached: true,
+  stdio: ['ignore', log, log],
+});
+emulator.unref();
+const report = (result) => {
+  process.stdout.write(JSON.stringify(result));
+  process.exit(0);
+};
+emulator.on('error', (error) => report({ code: error.code, message: error.message }));
+emulator.on('spawn', () => report({ pid: emulator.pid }));
+\`;
+
 export const launchEmulator = ({
   port,
   cacheDir,
@@ -369,47 +391,55 @@ export const launchEmulator = ({
   mkdirSync(cacheDir, { recursive: true });
   const logPath = join(cacheDir, \`emulator-\${port}.log\`);
   const offset = existsSync(logPath) ? statSync(logPath).size : 0;
-  const logFd = openSync(logPath, 'a');
 
-  let child: ChildProcess;
-  try {
-    child = spawn(
+  const launched = spawnSync(
+    process.execPath,
+    [
+      '-e',
+      LAUNCHER,
       binary,
-      [
-        '--telemetry',
-        'off',
-        // Loopback only, so nothing outside this machine reaches the emulator.
-        '--bind',
-        '127.0.0.1',
-        '--port',
-        String(port),
-        // Left running for whatever else attaches to it, so it has to stop
-        // itself once nothing is calling it.
-        '--idle-timeout',
-        String(idleTimeoutSeconds),
-      ],
-      { detached: true, stdio: ['ignore', logFd, logFd] },
-    );
-  } catch {
-    closeSync(logFd);
-    throw new Error(INSTALL_HINT);
-  }
-  child.unref();
-  closeSync(logFd);
+      logPath,
+      '--telemetry',
+      'off',
+      // Loopback only, so nothing outside this machine reaches the emulator.
+      '--bind',
+      '127.0.0.1',
+      '--port',
+      String(port),
+      // Left running for whatever else attaches to it, so it has to stop
+      // itself once nothing is calling it.
+      '--idle-timeout',
+      String(idleTimeoutSeconds),
+    ],
+    { encoding: 'utf-8' },
+  );
 
-  let spawnError: Error | undefined;
-  let exited = false;
-  child.on('error', (error) => {
-    spawnError = error;
-  });
-  child.on('exit', () => {
-    exited = true;
-  });
+  const result = (() => {
+    try {
+      return JSON.parse(launched.stdout || '{}') as {
+        pid?: number;
+        code?: string;
+        message?: string;
+      };
+    } catch {
+      return {};
+    }
+  })();
+
+  const launchError = result.pid
+    ? undefined
+    : Object.assign(
+        new Error(
+          result.message ??
+            \`could not be started: \${(launched.stderr || '').trim() || 'the launcher reported nothing'}\`,
+        ),
+        { code: result.code },
+      );
 
   return {
     binary,
     logPath,
-    pid: child.pid,
+    pid: result.pid,
     readLog: () => {
       try {
         return readFileSync(logPath).subarray(offset).toString().trim();
@@ -417,8 +447,19 @@ export const launchEmulator = ({
         return '';
       }
     },
-    hasExited: () => exited,
-    error: () => spawnError,
+    hasExited: () => {
+      if (result.pid === undefined) {
+        return true;
+      }
+      try {
+        // Signal 0 asks whether the process is there, without touching it.
+        process.kill(result.pid, 0);
+        return false;
+      } catch (error) {
+        return (error as NodeJS.ErrnoException).code === 'ESRCH';
+      }
+    },
+    error: () => launchError,
   };
 };
 
@@ -745,70 +786,103 @@ export interface PublishRuntimeConfigOptions {
   readonly namespaces: RuntimeConfigNamespaces;
 }
 
-const findOrCreateApplication = async (
-  client: AppConfigClient,
-  name: string,
+/**
+ * The id of the resource \`find\` names, created when it is not there yet.
+ * Several \`emulate\` targets publish at once — the root \`emulate\` script starts
+ * every one of them together — so a create that loses to another target's
+ * identical create takes whichever one won rather than failing the target.
+ */
+const findOrCreate = async (
+  description: string,
+  find: () => Promise<string | undefined>,
+  create: () => Promise<string | undefined>,
 ): Promise<string> => {
-  const { Items } = await client.send(new ListApplicationsCommand({}));
-  const existing = Items?.find((item) => item.Name === name)?.Id;
+  const existing = await find();
   if (existing) {
     return existing;
   }
-  const { Id } = await client.send(new CreateApplicationCommand({ Name: name }));
-  if (!Id) {
-    throw new Error(\`AppConfig returned no id for application \${name}\`);
+  let created: string | undefined;
+  try {
+    created = await create();
+  } catch (error) {
+    const winner = await find();
+    if (!winner) {
+      throw error;
+    }
+    return winner;
   }
-  return Id;
+  if (!created) {
+    throw new Error(\`AppConfig returned no id for \${description}\`);
+  }
+  return created;
 };
+
+const findOrCreateApplication = async (
+  client: AppConfigClient,
+  name: string,
+): Promise<string> =>
+  findOrCreate(
+    \`application \${name}\`,
+    async () => {
+      const { Items } = await client.send(new ListApplicationsCommand({}));
+      return Items?.find((item) => item.Name === name)?.Id;
+    },
+    async () => {
+      const { Id } = await client.send(
+        new CreateApplicationCommand({ Name: name }),
+      );
+      return Id;
+    },
+  );
 
 const findOrCreateEnvironment = async (
   client: AppConfigClient,
   applicationId: string,
-): Promise<string> => {
-  const { Items } = await client.send(
-    new ListEnvironmentsCommand({ ApplicationId: applicationId }),
+): Promise<string> =>
+  findOrCreate(
+    \`the \${ENVIRONMENT_NAME} environment\`,
+    async () => {
+      const { Items } = await client.send(
+        new ListEnvironmentsCommand({ ApplicationId: applicationId }),
+      );
+      return Items?.find((item) => item.Name === ENVIRONMENT_NAME)?.Id;
+    },
+    async () => {
+      const { Id } = await client.send(
+        new CreateEnvironmentCommand({
+          ApplicationId: applicationId,
+          Name: ENVIRONMENT_NAME,
+        }),
+      );
+      return Id;
+    },
   );
-  const existing = Items?.find((item) => item.Name === ENVIRONMENT_NAME)?.Id;
-  if (existing) {
-    return existing;
-  }
-  const { Id } = await client.send(
-    new CreateEnvironmentCommand({
-      ApplicationId: applicationId,
-      Name: ENVIRONMENT_NAME,
-    }),
-  );
-  if (!Id) {
-    throw new Error(\`AppConfig returned no id for the \${ENVIRONMENT_NAME} environment\`);
-  }
-  return Id;
-};
 
 const findOrCreateProfile = async (
   client: AppConfigClient,
   applicationId: string,
   namespace: string,
-): Promise<string> => {
-  const { Items } = await client.send(
-    new ListConfigurationProfilesCommand({ ApplicationId: applicationId }),
+): Promise<string> =>
+  findOrCreate(
+    \`the \${namespace} profile\`,
+    async () => {
+      const { Items } = await client.send(
+        new ListConfigurationProfilesCommand({ ApplicationId: applicationId }),
+      );
+      return Items?.find((item) => item.Name === namespace)?.Id;
+    },
+    async () => {
+      const { Id } = await client.send(
+        new CreateConfigurationProfileCommand({
+          ApplicationId: applicationId,
+          Name: namespace,
+          LocationUri: 'hosted',
+          Type: 'AWS.Freeform',
+        }),
+      );
+      return Id;
+    },
   );
-  const existing = Items?.find((item) => item.Name === namespace)?.Id;
-  if (existing) {
-    return existing;
-  }
-  const { Id } = await client.send(
-    new CreateConfigurationProfileCommand({
-      ApplicationId: applicationId,
-      Name: namespace,
-      LocationUri: 'hosted',
-      Type: 'AWS.Freeform',
-    }),
-  );
-  if (!Id) {
-    throw new Error(\`AppConfig returned no id for the \${namespace} profile\`);
-  }
-  return Id;
-};
 
 /**
  * The content of the newest hosted version of this profile, or undefined when
