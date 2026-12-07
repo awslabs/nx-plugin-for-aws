@@ -1,4 +1,10 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  writeFileSync,
+} from 'fs';
 import { join } from 'path';
 import { emulatorPaths } from './emulator<% if (esm) { %>.js<% } %>';
 
@@ -104,17 +110,26 @@ export const resolveNodeExtraCaCerts = (
 
   const userCerts = readFileSync(existing, 'utf-8').replace(/\n*$/, '\n');
   mkdirSync(cacheDir, { recursive: true });
-  // Removed first so a symlink left at either path is replaced rather than
-  // written through, and 0600 because this follows the emulator's own files.
-  rmSync(bundlePath, { force: true });
-  writeFileSync(
+  writeFileAtomically(
     bundlePath,
     `${userCerts}${readFileSync(caCertificate, 'utf-8')}`,
-    { mode: 0o600 },
   );
-  rmSync(bundleSourcePath(bundlePath), { force: true });
-  writeFileSync(bundleSourcePath(bundlePath), existing, { mode: 0o600 });
+  writeFileAtomically(bundleSourcePath(bundlePath), existing);
   return bundlePath;
+};
+
+/**
+ * Writes the file through a temporary one of its own and renames it into place.
+ * Two targets write these at the same moment — the root `emulate` script starts
+ * every one of them at once — and a child reading a half-written bundle, or one
+ * that is briefly absent, has no certificates. Rename replaces whatever is at
+ * the path, including a symlink, so it is not followed, and 0600 follows the
+ * emulator's own files.
+ */
+const writeFileAtomically = (path: string, content: string): void => {
+  const staging = `${path}.${process.pid}`;
+  writeFileSync(staging, content, { mode: 0o600 });
+  renameSync(staging, path);
 };
 
 /**
@@ -158,4 +173,33 @@ export const resolveEnvironment = ({
     caCertificate: readFileSync(paths.caCertificate),
     env,
   };
+};
+
+/**
+ * Points **this** process at the emulator, rather than the child it starts.
+ *
+ * Two kinds of code run here and make AWS calls: the wrapper's own AppConfig
+ * calls, and every contributor, which runs in this process. A contributor that
+ * writes `new DynamoDBClient({})` — the obvious thing to write — takes its
+ * endpoint, Region and credentials from this environment, so all three have to
+ * be here, and anything that would reach a real account has to be gone.
+ *
+ * A JavaScript client still needs the certificate passed to it explicitly:
+ * Node reads `NODE_EXTRA_CA_CERTS` when it starts, so setting it here changes
+ * nothing for this process. `EmulatorContributor` says how.
+ */
+export const adoptEmulatorEnvironment = (
+  resolved: Pick<ResolvedEnvironment, 'region' | 'env'>,
+  env: NodeJS.ProcessEnv = process.env,
+): void => {
+  clearAwsEnvironment(env);
+  env.AWS_ENDPOINT_URL = resolved.env.AWS_ENDPOINT_URL;
+  env.AWS_SHARED_CREDENTIALS_FILE = resolved.env.AWS_SHARED_CREDENTIALS_FILE;
+  env.AWS_CONFIG_FILE = resolved.env.AWS_CONFIG_FILE;
+  // Read by the AWS CLI and Boto3, which a contributor may shell out to or run.
+  env.AWS_CA_BUNDLE = resolved.env.AWS_CA_BUNDLE;
+  env.AWS_DISABLE_HOST_PREFIX_INJECTION = 'true';
+  env.AWS_EC2_METADATA_DISABLED = 'true';
+  env.AWS_REGION = resolved.region;
+  env.AWS_DEFAULT_REGION = resolved.region;
 };

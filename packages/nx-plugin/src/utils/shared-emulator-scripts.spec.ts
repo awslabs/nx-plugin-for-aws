@@ -54,6 +54,7 @@ const EMULATOR_DIR = 'packages/common/scripts/src/emulator';
 const SCRIPTS = [
   'emulate.ts',
   'emulator.ts',
+  'emulator-launcher.cjs',
   'environment.ts',
   'runtime-config.ts',
   'contributors.ts',
@@ -66,6 +67,12 @@ const SCRIPTS = [
  * they go to real files rather than through `importTypeScriptModule`'s `data:`
  * urls, and they sit under this package so `node_modules` resolves as it does
  * for the copy in a user's workspace.
+ *
+ * `runtime-config.ts` is the one that cannot be imported as it stands:
+ * `@aws-sdk/client-appconfig` is vended to a user's workspace and is not a
+ * dependency of this repo. Its import is rewritten to a stub beside it that
+ * records each command, so `publishRuntimeConfig` runs against the fake service
+ * below. Nothing else about the module changes.
  */
 const compileVendedScripts = (): string => {
   const tree = createTree();
@@ -81,27 +88,65 @@ const compileVendedScripts = (): string => {
     join(directory, 'package.json'),
     JSON.stringify({ type: 'module' }),
   );
+  writeFileSync(join(directory, 'appconfig-stub.js'), APPCONFIG_STUB);
   for (const child of tree.children('rendered')) {
-    if (!child.endsWith('.ts')) continue;
+    if (!child.endsWith('.ts') && !child.endsWith('.cjs')) continue;
     const source = tree.read(`rendered/${child}`, 'utf-8');
     if (source === null) {
       throw new Error(`Template did not produce rendered/${child}`);
     }
+    // The launcher is vended as JavaScript, so it is copied rather than compiled.
+    if (child.endsWith('.cjs')) {
+      writeFileSync(join(directory, child), source);
+      continue;
+    }
     writeFileSync(
       join(directory, child.replace(/\.ts$/, '.js')),
-      ts.transpileModule(source, {
-        compilerOptions: { module: ts.ModuleKind.ESNext },
-      }).outputText,
+      ts
+        .transpileModule(source, {
+          compilerOptions: { module: ts.ModuleKind.ESNext },
+        })
+        .outputText.replace(
+          /from ['"]@aws-sdk\/client-appconfig['"]/g,
+          `from './appconfig-stub.js'`,
+        ),
     );
   }
   return directory;
 };
+
+/** Every AppConfig command the vended script sends, as a recognisable object. */
+const APPCONFIG_STUB = `
+const command = (kind) =>
+  class {
+    constructor(input) {
+      this.kind = kind;
+      this.input = input ?? {};
+    }
+  };
+
+export const CreateApplicationCommand = command('CreateApplication');
+export const CreateConfigurationProfileCommand = command('CreateConfigurationProfile');
+export const CreateEnvironmentCommand = command('CreateEnvironment');
+export const CreateHostedConfigurationVersionCommand = command('CreateHostedConfigurationVersion');
+export const GetHostedConfigurationVersionCommand = command('GetHostedConfigurationVersion');
+export const ListApplicationsCommand = command('ListApplications');
+export const ListConfigurationProfilesCommand = command('ListConfigurationProfiles');
+export const ListDeploymentsCommand = command('ListDeployments');
+export const ListEnvironmentsCommand = command('ListEnvironments');
+export const ListHostedConfigurationVersionsCommand = command('ListHostedConfigurationVersions');
+export const StartDeploymentCommand = command('StartDeployment');
+`;
 
 interface EnvironmentModule {
   readonly CLEARED: readonly string[];
   readonly CLEARED_PREFIXES: readonly string[];
   isCleared(name: string): boolean;
   clearAwsEnvironment(env: NodeJS.ProcessEnv): void;
+  adoptEmulatorEnvironment(
+    resolved: { region: string; env: Record<string, string> },
+    env: NodeJS.ProcessEnv,
+  ): void;
   resolveNodeExtraCaCerts(
     port: number,
     cacheDir: string,
@@ -172,16 +217,202 @@ const osSignalNumber = (signal: NodeJS.Signals): number => {
   return number;
 };
 
-/** The direct children of a process, read from the operating system. */
-const childPids = (pid: number): number[] =>
-  (
-    spawnSync('ps', ['-o', 'pid=', '--ppid', String(pid)], {
-      encoding: 'utf-8',
-    }).stdout ?? ''
-  )
-    .split('\n')
-    .map((line) => Number(line.trim()))
-    .filter((child) => Number.isInteger(child) && child > 0);
+/**
+ * The parent of a process, read from the operating system. `ps -o ppid= -p` is
+ * the portable spelling — the `--ppid` selector is GNU-only — and a failure is
+ * raised rather than returned, so a test cannot pass because `ps` did not run.
+ */
+const parentPidOf = (pid: number): number => {
+  const result = spawnSync('ps', ['-o', 'ppid=', '-p', String(pid)], {
+    encoding: 'utf-8',
+  });
+  if (result.status !== 0) {
+    throw new Error(
+      `ps could not read the parent of ${pid}: status ${String(result.status)}, ${(result.stderr ?? '').trim()}`,
+    );
+  }
+  const parent = Number((result.stdout ?? '').trim());
+  if (!Number.isInteger(parent)) {
+    throw new Error(`ps gave no parent for ${pid}: '${result.stdout}'`);
+  }
+  return parent;
+};
+
+interface ContributorsModule {
+  loadContributors(
+    directory: string,
+  ): Promise<{ name: string; contribute(context: unknown): unknown }[]>;
+}
+
+interface RuntimeConfigModule {
+  publishRuntimeConfig(options: {
+    client: unknown;
+    applicationName: string;
+    namespaces: Record<string, Record<string, unknown>>;
+  }): Promise<string>;
+}
+
+interface FakeCommand {
+  readonly kind: string;
+  readonly input: Record<string, string | number | Uint8Array | undefined>;
+}
+
+/**
+ * Enough of AppConfig to run `publishRuntimeConfig` against: named resources,
+ * hosted versions, and one deployment per profile that refuses a second while
+ * it is still in flight, which is the behaviour the skip decision turns on.
+ */
+const fakeAppConfig = () => {
+  const applications = new Map<string, string>();
+  const environments = new Map<string, string>();
+  const profiles = new Map<string, string>();
+  const versions: { profileId: string; number: number; content: string }[] = [];
+  const deployments: {
+    number: number;
+    profileName: string;
+    version: string;
+    state: string;
+  }[] = [];
+  const sent: FakeCommand[] = [];
+  let nextId = 1;
+  const id = (prefix: string) => `${prefix}${nextId++}`;
+
+  const inFlight = (profileName: string) =>
+    deployments.find(
+      (deployment) =>
+        deployment.profileName === profileName &&
+        ['DEPLOYING', 'BAKING', 'VALIDATING'].includes(deployment.state),
+    );
+
+  const client = {
+    send: async (command: FakeCommand) => {
+      sent.push(command);
+      const input = command.input as Record<string, never>;
+      switch (command.kind) {
+        case 'ListApplications':
+          return {
+            Items: [...applications].map(([Name, Id]) => ({ Name, Id })),
+          };
+        case 'CreateApplication': {
+          const name = input.Name as unknown as string;
+          if (applications.has(name)) {
+            throw Object.assign(new Error('already exists'), {
+              name: 'ConflictException',
+            });
+          }
+          const applicationId = id('app-');
+          applications.set(name, applicationId);
+          return { Id: applicationId };
+        }
+        case 'ListEnvironments':
+          return {
+            Items: [...environments].map(([Name, Id]) => ({ Name, Id })),
+          };
+        case 'CreateEnvironment': {
+          const environmentId = id('env-');
+          environments.set(input.Name as unknown as string, environmentId);
+          return { Id: environmentId };
+        }
+        case 'ListConfigurationProfiles':
+          return { Items: [...profiles].map(([Name, Id]) => ({ Name, Id })) };
+        case 'CreateConfigurationProfile': {
+          const profileId = id('profile-');
+          profiles.set(input.Name as unknown as string, profileId);
+          return { Id: profileId };
+        }
+        case 'ListHostedConfigurationVersions':
+          return {
+            Items: versions
+              .filter(
+                (version) =>
+                  version.profileId ===
+                  (input.ConfigurationProfileId as unknown as string),
+              )
+              .map((version) => ({ VersionNumber: version.number })),
+          };
+        case 'GetHostedConfigurationVersion': {
+          const found = versions.find(
+            (version) =>
+              version.profileId ===
+                (input.ConfigurationProfileId as unknown as string) &&
+              version.number === (input.VersionNumber as unknown as number),
+          );
+          return {
+            Content: found
+              ? new TextEncoder().encode(found.content)
+              : undefined,
+          };
+        }
+        case 'CreateHostedConfigurationVersion': {
+          const profileId = input.ConfigurationProfileId as unknown as string;
+          const number =
+            versions.filter((version) => version.profileId === profileId)
+              .length + 1;
+          versions.push({
+            profileId,
+            number,
+            content: new TextDecoder().decode(
+              input.Content as unknown as Uint8Array,
+            ),
+          });
+          return { VersionNumber: number };
+        }
+        case 'ListDeployments':
+          return {
+            Items: deployments.map((deployment) => ({
+              DeploymentNumber: deployment.number,
+              ConfigurationName: deployment.profileName,
+              ConfigurationVersion: deployment.version,
+              State: deployment.state,
+            })),
+          };
+        case 'StartDeployment': {
+          const profileId = input.ConfigurationProfileId as unknown as string;
+          const profileName = [...profiles].find(
+            ([, value]) => value === profileId,
+          )?.[0];
+          if (!profileName) {
+            throw new Error(`no such profile ${profileId}`);
+          }
+          if (inFlight(profileName)) {
+            throw Object.assign(new Error('deployment already in progress'), {
+              name: 'ConflictException',
+            });
+          }
+          deployments.push({
+            number: deployments.length + 1,
+            profileName,
+            version: input.ConfigurationVersion as unknown as string,
+            state: 'BAKING',
+          });
+          return {};
+        }
+        default:
+          throw new Error(`the fake AppConfig has no ${command.kind}`);
+      }
+    },
+  };
+
+  return {
+    client,
+    sent,
+    /** What the emulator would be serving for this namespace. */
+    deployedVersion: (namespace: string): string | undefined =>
+      [...deployments]
+        .reverse()
+        .find((deployment) => deployment.profileName === namespace)?.version,
+    deploymentCount: (namespace: string): number =>
+      deployments.filter((deployment) => deployment.profileName === namespace)
+        .length,
+    hostedVersionCount: (): number => versions.length,
+    /** Every deployment finishes baking, as one does after a minute or so. */
+    finishDeployments: (): void => {
+      for (const deployment of deployments) {
+        deployment.state = 'COMPLETE';
+      }
+    },
+  };
+};
 
 /** A project whose serve target looks like one a service generator writes. */
 const addServeProject = (
@@ -492,11 +723,16 @@ describe('shared emulator scripts', () => {
       expect(environment).not.toContain('localhost');
     });
 
-    it('should clear its own environment before it makes an AWS call', () => {
+    it('should point its own process at the emulator before it makes an AWS call', () => {
       const emulate = tree.read(`${EMULATOR_DIR}/emulate.ts`, 'utf-8');
 
-      expect(emulate.indexOf('clearAwsEnvironment(process.env)')).toBeLessThan(
-        emulate.indexOf('new AppConfigClient('),
+      // Contributors run in this process too, so this is what decides where
+      // their clients go.
+      expect(
+        emulate.indexOf('adoptEmulatorEnvironment({ region, env }'),
+      ).toBeLessThan(emulate.indexOf('new AppConfigClient('));
+      expect(emulate.indexOf('adoptEmulatorEnvironment(')).toBeLessThan(
+        emulate.indexOf('loadContributors('),
       );
     });
 
@@ -555,6 +791,8 @@ describe('running the vended scripts', () => {
   let scriptsDir: string;
   let environment: EnvironmentModule;
   let emulator: EmulatorModule;
+  let contributors: ContributorsModule;
+  let runtimeConfig: RuntimeConfigModule;
   let home: string;
   let cacheDir: string;
   let realHome: string | undefined;
@@ -569,6 +807,12 @@ describe('running the vended scripts', () => {
     emulator = (await import(
       pathToFileURL(join(scriptsDir, 'emulator.js')).href
     )) as EmulatorModule;
+    contributors = (await import(
+      pathToFileURL(join(scriptsDir, 'contributors.js')).href
+    )) as ContributorsModule;
+    runtimeConfig = (await import(
+      pathToFileURL(join(scriptsDir, 'runtime-config.js')).href
+    )) as RuntimeConfigModule;
   });
 
   afterAll(() => {
@@ -693,6 +937,60 @@ describe('running the vended scripts', () => {
     });
   });
 
+  describe('adoptEmulatorEnvironment', () => {
+    /** The environment of a process that has just resolved the emulator's. */
+    const adopted = (): NodeJS.ProcessEnv => {
+      const resolved = environment.resolveEnvironment({
+        port: PORT,
+        cacheDir,
+        baseEnv: {
+          PATH: '/usr/bin',
+          AWS_ACCESS_KEY_ID: 'AKIA-NOT-A-REAL-KEY',
+          AWS_PROFILE: 'my-dev-account',
+          AWS_ENDPOINT_URL_DYNAMODB: 'https://example.invalid',
+          AWS_REGION: 'eu-west-2',
+        },
+      });
+      const env: NodeJS.ProcessEnv = {
+        PATH: '/usr/bin',
+        AWS_ACCESS_KEY_ID: 'AKIA-NOT-A-REAL-KEY',
+        AWS_PROFILE: 'my-dev-account',
+        AWS_ENDPOINT_URL_DYNAMODB: 'https://example.invalid',
+        AWS_REGION: 'eu-west-2',
+      };
+      environment.adoptEmulatorEnvironment(resolved, env);
+      return env;
+    };
+
+    it('should point an AWS client built in this process at the emulator', () => {
+      // A contributor runs in this process and writes `new DynamoDBClient({})`,
+      // which reads its endpoint, Region and credentials from the environment.
+      const env = adopted();
+
+      expect(env.AWS_ENDPOINT_URL).toBe(`https://127.0.0.1:${PORT}`);
+      expect(env.AWS_REGION).toBe('eu-west-2');
+      expect(env.AWS_DEFAULT_REGION).toBe('eu-west-2');
+      expect(env.AWS_SHARED_CREDENTIALS_FILE).toBe(
+        emulator.emulatorPaths(PORT).credentials,
+      );
+      expect(env.AWS_CONFIG_FILE).toBe(emulator.emulatorPaths(PORT).config);
+      expect(env.AWS_EC2_METADATA_DISABLED).toBe('true');
+    });
+
+    it('should leave no variable behind that would reach a real account', () => {
+      const env = adopted();
+
+      for (const name of [
+        'AWS_ACCESS_KEY_ID',
+        'AWS_PROFILE',
+        'AWS_ENDPOINT_URL_DYNAMODB',
+      ]) {
+        expect(env).not.toHaveProperty(name);
+      }
+      expect(env.PATH).toBe('/usr/bin');
+    });
+  });
+
   describe('resolveNodeExtraCaCerts', () => {
     const userCertsPath = (): string => join(home, 'user-certs.pem');
     const bundlePath = (): string => join(cacheDir, `ca-bundle-${PORT}.pem`);
@@ -765,6 +1063,160 @@ describe('running the vended scripts', () => {
           NODE_EXTRA_CA_CERTS: join(home, 'missing.pem'),
         }),
       ).toBe(emulator.emulatorPaths(PORT).caCertificate);
+    });
+  });
+
+  describe('loadContributors', () => {
+    /** A contributors directory, written where the scripts' own module type applies. */
+    const contributorsDir = (files: Record<string, string> = {}): string => {
+      const directory = mkdtempSync(join(scriptsDir, 'contributors-'));
+      for (const [name, content] of Object.entries(files)) {
+        writeFileSync(join(directory, name), content);
+      }
+      return directory;
+    };
+
+    const contributorFile = (name: string) =>
+      `export default { name: '${name}', contribute: () => {} };\n`;
+
+    it('should load every contributor in file-name order', async () => {
+      const directory = contributorsDir({
+        'second.js': contributorFile('second'),
+        'first.js': contributorFile('first'),
+        'third.js': contributorFile('third'),
+      });
+
+      const loaded = await contributors.loadContributors(directory);
+
+      expect(loaded.map((contributor) => contributor.name)).toEqual([
+        'first',
+        'second',
+        'third',
+      ]);
+    });
+
+    it('should name the file whose default export is not a contributor', async () => {
+      const directory = contributorsDir({
+        'broken.js': 'export default { nope: true };\n',
+      });
+
+      await expect(contributors.loadContributors(directory)).rejects.toThrow(
+        'broken.js must default-export an EmulatorContributor',
+      );
+    });
+
+    it('should return nothing when the directory is not there', async () => {
+      expect(
+        await contributors.loadContributors(join(home, 'no-contributors')),
+      ).toEqual([]);
+    });
+
+    it('should ignore the README the generator vends beside them', async () => {
+      const directory = contributorsDir({
+        'README.md': '# Contributors\n',
+        'a-table.js': contributorFile('a-table'),
+      });
+
+      const loaded = await contributors.loadContributors(directory);
+
+      expect(loaded.map((contributor) => contributor.name)).toEqual([
+        'a-table',
+      ]);
+    });
+  });
+
+  describe('publishRuntimeConfig', () => {
+    const APPLICATION = 'local-runtime-config';
+
+    it('should create the application, environment, profile, version and deployment', async () => {
+      const appConfig = fakeAppConfig();
+
+      const applicationId = await runtimeConfig.publishRuntimeConfig({
+        client: appConfig.client,
+        applicationName: APPLICATION,
+        namespaces: { dynamodb: { myTable: { tableName: 'my-table' } } },
+      });
+
+      expect(applicationId).toMatch(/^app-/);
+      expect(appConfig.deployedVersion('dynamodb')).toBe('1');
+      expect(appConfig.sent.map((command) => command.kind)).toContain(
+        'CreateConfigurationProfile',
+      );
+    });
+
+    it('should leave a namespace alone when the deployed version already holds it', async () => {
+      const appConfig = fakeAppConfig();
+      const namespaces = { dynamodb: { myTable: { tableName: 'my-table' } } };
+      await runtimeConfig.publishRuntimeConfig({
+        client: appConfig.client,
+        applicationName: APPLICATION,
+        namespaces,
+      });
+      appConfig.finishDeployments();
+
+      await runtimeConfig.publishRuntimeConfig({
+        client: appConfig.client,
+        applicationName: APPLICATION,
+        namespaces,
+      });
+
+      expect(appConfig.deploymentCount('dynamodb')).toBe(1);
+      expect(appConfig.hostedVersionCount()).toBe(1);
+    });
+
+    it('should deploy the version it published once a conflicting deployment has finished', async () => {
+      // The sequence the review called out: a second run cannot deploy while
+      // the first is still in flight, and the run after it has to finish the
+      // job rather than deciding the newest hosted version is good enough.
+      const appConfig = fakeAppConfig();
+      const first = { dynamodb: { myTable: { tableName: 'my-table' } } };
+      const changed = { dynamodb: { myTable: { tableName: 'renamed' } } };
+
+      await runtimeConfig.publishRuntimeConfig({
+        client: appConfig.client,
+        applicationName: APPLICATION,
+        namespaces: first,
+      });
+      expect(appConfig.deployedVersion('dynamodb')).toBe('1');
+
+      // Run B: the content changed, so version 2 is published, but version 1
+      // is still baking and AppConfig refuses a second deployment.
+      await runtimeConfig.publishRuntimeConfig({
+        client: appConfig.client,
+        applicationName: APPLICATION,
+        namespaces: changed,
+      });
+      expect(appConfig.deployedVersion('dynamodb')).toBe('1');
+      expect(appConfig.hostedVersionCount()).toBe(2);
+
+      appConfig.finishDeployments();
+
+      // Run C: the re-run the warning asks for. It must deploy version 2
+      // rather than skip because the newest hosted version matches.
+      await runtimeConfig.publishRuntimeConfig({
+        client: appConfig.client,
+        applicationName: APPLICATION,
+        namespaces: changed,
+      });
+
+      expect(appConfig.deployedVersion('dynamodb')).toBe('2');
+      // It deployed what was already published rather than publishing again.
+      expect(appConfig.hostedVersionCount()).toBe(2);
+    });
+
+    it('should publish nothing when no contributor added a namespace', async () => {
+      const appConfig = fakeAppConfig();
+
+      await runtimeConfig.publishRuntimeConfig({
+        client: appConfig.client,
+        applicationName: APPLICATION,
+        namespaces: {},
+      });
+
+      expect(appConfig.hostedVersionCount()).toBe(0);
+      expect(appConfig.sent.map((command) => command.kind)).not.toContain(
+        'StartDeployment',
+      );
     });
   });
 
@@ -866,7 +1318,12 @@ describe('running the vended scripts', () => {
     });
 
     it('should start the emulator outside this process tree', async () => {
-      process.env.AWS_EMULATOR_BINARY = '/bin/echo';
+      // A stand-in that stays alive long enough to be looked up and ignores the
+      // emulator's own flags: `nx run-commands` stops a target by killing its
+      // command and every descendant of it, so the emulator must not be one.
+      const standIn = join(home, 'stays-alive');
+      writeFileSync(standIn, '#!/bin/sh\nsleep 5\n', { mode: 0o755 });
+      process.env.AWS_EMULATOR_BINARY = standIn;
 
       const launch = emulator.launchEmulator({
         port: PORT,
@@ -874,10 +1331,14 @@ describe('running the vended scripts', () => {
         idleTimeoutSeconds: 60,
       });
 
-      // `nx run-commands` stops a target by killing its command and every
-      // descendant of it, so the emulator must not be one.
-      expect(launch.pid).not.toBe(process.pid);
-      expect(childPids(process.pid)).not.toContain(launch.pid);
+      expect(launch.error()).toBeUndefined();
+      expect(launch.pid).toBeGreaterThan(0);
+      const parent = parentPidOf(launch.pid as number);
+      expect(parent).not.toBe(process.pid);
+      // The launcher has gone, so the emulator has been taken over by init or
+      // by whatever reaps orphans on this host.
+      expect(parent).not.toBe(launch.pid);
+      process.kill(launch.pid as number, 'SIGKILL');
       await waitForExit(launch);
     });
 
@@ -893,7 +1354,45 @@ describe('running the vended scripts', () => {
       expect((launch.error() as NodeJS.ErrnoException | undefined)?.code).toBe(
         'ENOENT',
       );
-      expect(launch.hasExited()).toBe(true);
+      // The code is what says the emulator is not coming. An unknown process id
+      // on its own is not read as "it exited", because a lost report is not a
+      // failure to start.
+      expect(launch.hasExited()).toBe(false);
+    });
+
+    it('should write the log file readable only by its owner', async () => {
+      process.env.AWS_EMULATOR_BINARY = '/bin/echo';
+
+      const launch = emulator.launchEmulator({
+        port: PORT,
+        cacheDir,
+        idleTimeoutSeconds: 60,
+      });
+
+      expect(statSync(launch.logPath).mode & 0o777).toBe(0o600);
+      await waitForExit(launch);
+    });
+
+    it('should report only this launch, not what an earlier one wrote', async () => {
+      process.env.AWS_EMULATOR_BINARY = '/bin/echo';
+      const first = emulator.launchEmulator({
+        port: PORT,
+        cacheDir,
+        idleTimeoutSeconds: 60,
+      });
+      await waitForExit(first);
+      expect(first.readLog()).toContain('--idle-timeout 60');
+
+      const second = emulator.launchEmulator({
+        port: PORT,
+        cacheDir,
+        idleTimeoutSeconds: 30,
+      });
+      await waitForExit(second);
+
+      expect(second.readLog()).toBe(
+        `--telemetry off --bind 127.0.0.1 --port ${PORT} --idle-timeout 30`,
+      );
     });
   });
 

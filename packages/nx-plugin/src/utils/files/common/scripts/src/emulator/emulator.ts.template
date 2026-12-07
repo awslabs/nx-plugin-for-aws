@@ -6,11 +6,22 @@ import {
   openSync,
   readFileSync,
   readSync,
+  rmSync,
   statSync,
+  writeFileSync,
 } from 'fs';
 import { request } from 'https';
 import { constants, homedir } from 'os';
-import { join } from 'path';
+import { <% if (esm) { %>dirname, <% } %>join } from 'path';
+<%_ if (esm) { _%>
+import { fileURLToPath } from 'url';
+<%_ } _%>
+
+<%_ if (esm) { _%>
+const scriptDir = dirname(fileURLToPath(import.meta.url));
+<%_ } else { _%>
+const scriptDir = __dirname;
+<%_ } _%>
 
 /**
  * The port the emulator itself listens on by default, so an emulator started by
@@ -85,6 +96,8 @@ export const emulatorPaths = (port: number): EmulatorPaths => {
 export interface RunningEmulator {
   /** True when this process started the emulator rather than attaching to one. */
   readonly started: boolean;
+  /** The emulator's process id, for one this process started and could read. */
+  readonly pid?: number;
   /** Where the emulator writes its output, for one this process started. */
   readonly logPath?: string;
 }
@@ -142,6 +155,32 @@ export interface LaunchEmulatorOptions {
   readonly idleTimeoutSeconds: number;
 }
 
+/**
+ * How much of the emulator's log an error message quotes. The emulator writes a
+ * line per API call, so the end of it is the part worth reading and the whole
+ * file is never held in memory.
+ */
+const LOG_TAIL_BYTES = 64 * 1024;
+
+/** The last `limit` bytes of a file, or nothing if it cannot be read. */
+const readTail = (path: string, limit: number): string => {
+  let fd: number | undefined;
+  try {
+    const { size } = statSync(path);
+    const start = Math.max(0, size - limit);
+    const buffer = Buffer.alloc(size - start);
+    fd = openSync(path, 'r');
+    const read = readSync(fd, buffer, 0, buffer.length, start);
+    return buffer.subarray(0, read).toString().trim();
+  } catch {
+    return '';
+  } finally {
+    if (fd !== undefined) {
+      closeSync(fd);
+    }
+  }
+};
+
 /** An emulator this process started, and what can still be read about it. */
 export interface EmulatorLaunch {
   readonly binary: string;
@@ -155,33 +194,10 @@ export interface EmulatorLaunch {
 }
 
 /**
- * Starts the emulator and reports its process id, then exits. Run as its own
- * short-lived process so the emulator it starts is left with no parent in this
- * target's process tree: `nx run-commands` stops a target by killing its
- * command and every descendant of it, and an emulator that went with the target
- * would take AWS away from the other targets attached to it. A new session
- * (`detached`) keeps `Ctrl+C` in the target's terminal away from it too, and a
- * log file rather than a pipe means nothing closes under it.
+ * Starts the emulator through the launcher beside this script, which reports
+ * its process id and exits, leaving the emulator with no parent in this
+ * target's process tree. The launcher's own docblock says why that matters.
  */
-const LAUNCHER = `
-const { spawn } = require('child_process');
-const { openSync } = require('fs');
-// node -e leaves no script path in argv, so the arguments start at index 1.
-const [binary, logPath, ...args] = process.argv.slice(1);
-const log = openSync(logPath, 'a');
-const emulator = spawn(binary, args, {
-  detached: true,
-  stdio: ['ignore', log, log],
-});
-emulator.unref();
-const report = (result) => {
-  process.stdout.write(JSON.stringify(result));
-  process.exit(0);
-};
-emulator.on('error', (error) => report({ code: error.code, message: error.message }));
-emulator.on('spawn', () => report({ pid: emulator.pid }));
-`;
-
 export const launchEmulator = ({
   port,
   cacheDir,
@@ -190,13 +206,17 @@ export const launchEmulator = ({
   const binary = process.env.AWS_EMULATOR_BINARY || 'aws-emulator';
   mkdirSync(cacheDir, { recursive: true });
   const logPath = join(cacheDir, `emulator-${port}.log`);
-  const offset = existsSync(logPath) ? statSync(logPath).size : 0;
+  // A fresh file per launch, so what `readLog` reports is this launch's own
+  // output and the file does not grow across every session in this workspace.
+  // Removed first rather than truncated, so the mode is this script's to set
+  // and anything already at the path is replaced rather than written through.
+  rmSync(logPath, { force: true });
+  writeFileSync(logPath, '', { mode: 0o600 });
 
   const launched = spawnSync(
     process.execPath,
     [
-      '-e',
-      LAUNCHER,
+      join(scriptDir, 'emulator-launcher.cjs'),
       binary,
       logPath,
       '--telemetry',
@@ -211,7 +231,7 @@ export const launchEmulator = ({
       '--idle-timeout',
       String(idleTimeoutSeconds),
     ],
-    { encoding: 'utf-8' },
+    { encoding: 'utf-8', windowsHide: true },
   );
 
   const result = (() => {
@@ -227,9 +247,11 @@ export const launchEmulator = ({
   })();
 
   // What went wrong, if the emulator is not running: the launcher's own report,
-  // the failure to start the launcher at all, or whatever it printed.
+  // the failure to start the launcher at all, or whatever it printed. A failure
+  // with no code is the one case that may still have started the emulator — a
+  // lost report rather than a refusal — which is what the caller acts on.
   const launcherOutput =
-    (launched.stderr || '').trim() || 'the launcher reported nothing';
+    (launched.stderr || '').trim() || 'the launcher reported no process id';
   const launchError = result.pid
     ? undefined
     : Object.assign(
@@ -245,16 +267,11 @@ export const launchEmulator = ({
     binary,
     logPath,
     pid: result.pid,
-    readLog: () => {
-      try {
-        return readFileSync(logPath).subarray(offset).toString().trim();
-      } catch {
-        return '';
-      }
-    },
+    readLog: () => readTail(logPath, LOG_TAIL_BYTES),
     hasExited: () => {
+      // An unknown process id is not evidence that the emulator is gone.
       if (result.pid === undefined) {
-        return true;
+        return false;
       }
       try {
         // Signal 0 asks whether the process is there, without touching it.
@@ -352,21 +369,34 @@ export const startOrReuseEmulator = async ({
         return reuse();
       }
       console.log(
-        `AWS Emulator listening on https://127.0.0.1:${port}, stopping itself after ${idleTimeoutSeconds}s with no API call. Its output is in ${emulator.logPath}`,
+        [
+          `AWS Emulator listening on https://127.0.0.1:${port}`,
+          emulator.pid === undefined ? '' : ` as process ${emulator.pid}`,
+          `, stopping itself after ${idleTimeoutSeconds}s with no API call.`,
+          ` Its output is in ${emulator.logPath}`,
+        ].join(''),
       );
       if (process.env.AWS_EMULATOR_LOG) {
         followLog(emulator.logPath);
       }
-      return { started: true, logPath: emulator.logPath };
+      return { started: true, pid: emulator.pid, logPath: emulator.logPath };
     }
 
     const spawnError = emulator.error();
     if (spawnError) {
-      throw new Error(
-        (spawnError as NodeJS.ErrnoException).code === 'ENOENT'
-          ? INSTALL_HINT
-          : `Could not start ${emulator.binary}: ${spawnError.message}`,
-      );
+      const code = (spawnError as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT') {
+        throw new Error(INSTALL_HINT);
+      }
+      // A failure that names no code is the launcher reporting no process id,
+      // which can be a lost write rather than a refusal to start. The emulator
+      // may be coming up, so this waits for the health route like any other
+      // start and gives up only at the deadline below.
+      if (code !== undefined) {
+        throw new Error(
+          `Could not start ${emulator.binary}: ${spawnError.message}`,
+        );
+      }
     }
 
     if (emulator.hasExited()) {
@@ -384,7 +414,9 @@ export const startOrReuseEmulator = async ({
       throw new Error(
         [
           `${emulator.binary} did not answer https://127.0.0.1:${port}/__admin/health within ${startupTimeoutSeconds}s.`,
-          `It was left running as process ${emulator.pid}; raise AWS_EMULATOR_STARTUP_TIMEOUT if it is only slow to start, or stop it with 'kill ${emulator.pid}'.`,
+          emulator.pid === undefined
+            ? `Its launcher reported no process id; if it is running, stop it with 'pkill -f "${emulator.binary}.*--port ${port}"'.`
+            : `It was left running as process ${emulator.pid}; raise AWS_EMULATOR_STARTUP_TIMEOUT if it is only slow to start, or stop it with 'kill ${emulator.pid}'.`,
           `Its output was:\n${emulator.readLog()}`,
         ].join('\n'),
       );

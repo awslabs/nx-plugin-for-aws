@@ -4,6 +4,19 @@ Each file here default-exports an `EmulatorContributor` (see `../contributors.ts
 `emulate` target loads them all once the emulator is healthy, and before it publishes the
 runtime configuration to AppConfig.
 
-A contributor creates the resources its project calls — using `context.endpoint`,
-`context.region` and `context.caCertificate` to build an AWS SDK client — and adds its
-runtime configuration entries to `context.runtimeConfig`, keyed by namespace.
+A contributor creates the resources its project calls and adds its runtime configuration
+entries to `context.runtimeConfig`, keyed by namespace. The process it runs in is already
+pointed at the emulator, so an AWS SDK client needs no endpoint of its own — but a
+JavaScript client does need `context.caCertificate`, because Node reads
+`NODE_EXTRA_CA_CERTS` only when it starts:
+
+```ts
+new DynamoDBClient({
+  requestHandler: { httpsAgent: { ca: context.caCertificate } },
+});
+```
+
+Every emulating project runs every contributor, at the same time and in separate
+processes, so a contributor has to be idempotent and has to tolerate another copy of
+itself creating the same resource at the same instant. `../contributors.ts` says what that
+means in full.
