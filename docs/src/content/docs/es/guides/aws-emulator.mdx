@@ -22,15 +22,17 @@ El emulador no es un reemplazo para desplegar. No evalúa políticas de IAM, no 
 Cada paso a continuación es algo que de otro modo harías manualmente antes de cada ejecución de `serve`.
 
 <Steps>
-1. **Inicia el emulador, o se conecta a uno que ya está ejecutándose.** Pregunta primero a `https://127.0.0.1:9297/__admin/health`. Si un emulador responde, el target lo usa y lo deja ejecutándose cuando sale, por lo que un emulador que iniciaste tú mismo es tuyo. De lo contrario, inicia `aws-emulator --telemetry off --bind 127.0.0.1 --port 9297` y detiene ese al salir.
+1. **Inicia el emulador, o se conecta a uno que ya está ejecutándose.** Pregunta primero a `https://127.0.0.1:9297/__admin/health`. Si un emulador responde, el target lo usa. De lo contrario, inicia `aws-emulator --telemetry off --bind 127.0.0.1 --port 9297 --idle-timeout 900`, separado del target, con su salida yendo a `node_modules/.cache/aws-emulator/emulator-9297.log`.
+
+   **Ningún target detiene nunca el emulador**, sea cual sea el que lo inició. Varios targets comparten uno, y el emulador elimina sus credenciales, configuración y certificado cuando se detiene, por lo que detenerlo quitaría AWS de todo lo demás conectado a él. En su lugar, se apaga a sí mismo después de 15 minutos sin ninguna llamada a la API — consulta [Detener el emulador](#stop-the-emulator) para detenerlo antes, y `AWS_EMULATOR_IDLE_TIMEOUT` para cambiar cuánto tiempo espera.
 
    El puerto **9297** es el predeterminado del propio emulador, por lo que el target no necesita configuración para encontrar uno que iniciaste manualmente. Establece `AWS_EMULATOR_PORT` para usar otro.
 
-2. **Apunta el proyecto hacia él.** El target establece `AWS_ENDPOINT_URL`, los archivos de credenciales y configuración que el emulador genera bajo `~/.aws/emulator/9297/`, `AWS_CA_BUNDLE`, `NODE_EXTRA_CA_CERTS`, `AWS_EC2_METADATA_DISABLED=true` y la Región. También limpia `AWS_PROFILE`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` y `AWS_SESSION_TOKEN`, por lo que una clave real dejada en tu shell no puede firmar una solicitud, y limpia `LOCAL_DEV`.
+2. **Apunta el proyecto hacia él.** El target establece `AWS_ENDPOINT_URL`, los archivos de credenciales y configuración que el emulador genera bajo `~/.aws/emulator/9297/`, `AWS_CA_BUNDLE`, `NODE_EXTRA_CA_CERTS`, `AWS_EC2_METADATA_DISABLED=true` y la Región. También limpia `AWS_PROFILE`, `AWS_DEFAULT_PROFILE`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, las variables de credenciales de contenedor y cada `AWS_ENDPOINT_URL_<SERVICE>` — en su propio proceso así como en el de tu proyecto, porque el target hace llamadas AWS propias. Cualquiera de esas dejadas en tu shell superaría el archivo de credenciales que el emulador escribió, y el emulador rechaza una solicitud firmada con otra clave. También limpia `LOCAL_DEV`.
 
-3. **Crea la configuración de runtime que tu proyecto lee.** Crea una aplicación AppConfig llamada `local-runtime-config`, un entorno llamado `default`, y un perfil de configuración, versión alojada y despliegue iniciado para cada espacio de nombres de configuración de runtime — los mismos recursos que despliega el constructo `RuntimeConfig`. Pasa el id de la aplicación a tu proyecto como `RUNTIME_CONFIG_APP_ID`.
+3. **Crea la configuración de runtime que tu proyecto lee.** Crea una aplicación AppConfig llamada `local-runtime-config`, un entorno llamado `default`, y un perfil de configuración, versión alojada y despliegue iniciado para cada espacio de nombres de configuración de runtime — los mismos recursos que despliega el constructo `RuntimeConfig`. Pasa el id de la aplicación a tu proyecto como `RUNTIME_CONFIG_APP_ID`. Un espacio de nombres cuyo contenido no ha cambiado desde la última ejecución se deja solo, por lo que volver a ejecutar el target no pone en cola un segundo despliegue de la misma configuración.
 
-4. **Ejecuta el comando `serve` del proyecto.** Detener el target detiene el servidor, y el emulador también si el target lo inició.
+4. **Ejecuta el comando `serve` del proyecto.** Detener el target detiene ese servidor y nada más. El emulador sigue ejecutándose para el siguiente target, y para las llamadas del AWS CLI que haces contra él manualmente.
 </Steps>
 
 ## Requisitos previos
@@ -84,7 +86,7 @@ Publicar el puerto 9297 en `127.0.0.1` no es suficiente por sí solo. El contene
    ```
 </Steps>
 
-AWS [actualiza el emulador muchas veces al día](https://docs.aws.amazon.com/emulator/latest/userguide/what-is-service.html#what-is-improving). El comportamiento que sus propias pruebas de fidelidad no cubren puede cambiar entre versiones, así que [instala una versión específica](https://docs.aws.amazon.com/emulator/latest/userguide/versioning.html) si necesitas una fija, por ejemplo en CI.
+AWS [actualiza el emulador muchas veces al día](https://docs.aws.amazon.com/emulator/latest/userguide/what-is-service.html#what-is-improving). El comportamiento que sus propias pruebas de fidelidad no cubren puede cambiar entre versiones, así que [instala una versión específica](https://docs.aws.amazon.com/emulator/latest/userguide/versioning.html) si necesitas una fija, por ejemplo en CI. Cada medición en esta página nombra la versión en la que se tomó, debido a eso: lo que hace el target `emulate` se verificó en **1.0.1111**, y los tres límites más adelante se midieron en **1.0.665**.
 
 ## Ejecutar el target
 
@@ -104,7 +106,7 @@ curl -sS 'http://127.0.0.1:2022/echo?input=%7B%22message%22%3A%22hello%22%7D'
 ```
 
 ```json
-{"result":{"data":{"result":"hello"}}}
+{"result":{"data":{"message":"hello"}}}
 ```
 
 Nada en tu proyecto cambió. Con `LOCAL_DEV` sin establecer, los clientes provistos se construyen a sí mismos de la manera en que lo hacen cuando están desplegados, y tanto el AWS SDK como AWS Lambda Powertools toman su endpoint del entorno.
@@ -113,17 +115,24 @@ Nada en tu proyecto cambió. Con `LOCAL_DEV` sin establecer, los clientes provis
 
 | Variable | Predeterminado | Qué hace |
 | --- | --- | --- |
-| `AWS_EMULATOR_PORT` | `9297`, el predeterminado del propio emulador | El puerto para encontrar o iniciar el emulador. El emulador escribe sus archivos en `~/.aws/emulator/<port>/`, por lo que uno por puerto. |
+| `AWS_EMULATOR_PORT` | `9297`, el predeterminado del propio emulador | El puerto para encontrar o iniciar el emulador. El emulador escribe sus archivos en `~/.aws/emulator/<port>/`, por lo que uno por puerto. Debe ser un entero positivo, o el target falla nombrando la variable. |
 | `AWS_EMULATOR_BINARY` | `aws-emulator` | Ejecuta una copia que no está en tu `PATH`. |
+| `AWS_EMULATOR_IDLE_TIMEOUT` | `900` (15 minutos) | Segundos sin una llamada a la API después de los cuales un emulador que el target inició se detiene a sí mismo. Solo se aplica a uno que el target inicia; un emulador que iniciaste manualmente mantiene lo que le diste. |
+| `AWS_EMULATOR_STARTUP_TIMEOUT` | `60` | Segundos para esperar a que un emulador recién iniciado responda a su ruta de salud. Auméntalo si el primer inicio en tu máquina es más lento que eso. |
+| `AWS_EMULATOR_LOG` | sin establecer | Establécelo en cualquier cosa para copiar lo que el emulador registra — una línea por llamada a la API — al stderr del target. Solo para un emulador que este target inició: uno al que se conectó tiene un archivo de registro del que no sabe nada. Sin él, el registro solo se escribe en el archivo. |
 | `AWS_REGION` | `us-east-1` | Cualquier Región funciona, y el emulador sirve una a la vez. AWS verifica su comportamiento contra `us-west-2`, y los servicios globales contra `us-east-1` ([Limitations](https://docs.aws.amazon.com/emulator/latest/userguide/what-is-service.html#what-is-limits)). |
 
 ### Varios proyectos, un emulador
 
-Solo el primer target `emulate` inicia un emulador; el resto lo encuentra en la ruta de salud y se conecta. Comparten una aplicación `local-runtime-config`, y cada uno detiene solo lo que inició. Un emulador que iniciaste manualmente, en un contenedor o en otra terminal, nunca es detenido por un target.
+Solo el primer target `emulate` inicia un emulador; el resto lo encuentra en la ruta de salud y se conecta. Comparten una aplicación `local-runtime-config`, y **ninguno de ellos lo detiene nunca** — ni el que lo inició, ni uno que iniciaste manualmente en otra terminal o un contenedor. Así que detener un target deja a todos los demás funcionando.
+
+Lo que eventualmente detiene un emulador que el target inició es su propio tiempo de espera de inactividad: 15 minutos sin ninguna llamada a la API, o lo que diga `AWS_EMULATOR_IDLE_TIMEOUT`. Eso puede dispararse mientras un target todavía está ejecutándose, si nada ha llamado a AWS en ese tiempo — la siguiente llamada entonces falla, y volver a ejecutar el target inicia un emulador nuevo. Aumenta el tiempo de espera si trabajas de esa manera.
 
 El `package.json` raíz de tu workspace tiene un script `emulate` junto a su script `dev`, por lo que puedes iniciar cada proyecto que tenga el target de una vez:
 
 <PackageManagerShortCommand commands={["emulate"]} />
+
+Iniciar varios a la vez está bien: todos fallan en la ruta de salud y todos inician uno, uno de ellos gana el puerto 9297, y el resto encuentra al ganador saludable y se conecta a él.
 
 ## Recursos que tu proyecto llama
 
@@ -187,14 +196,34 @@ Por la misma razón, algunas operaciones ponen un prefijo en el nombre del host 
 ## Lo que el emulador no hace
 
 - **No verifica IAM.** Los permisos no se evalúan de la manera en que AWS los evalúa, por lo que una llamada que AWS denegaría puede tener éxito aquí. Nada de lo que ejecutes contra el emulador dice nada sobre si los permisos de privilegio mínimo de tu infraestructura generada son correctos. Solo un despliegue real lo hace.
-- **No ejecuta ningún modelo de lenguaje.** Amazon Bedrock `Converse` devuelve el mismo texto para cada prompt, y lo dice, nombrando el modelo: `No language model runs in this emulator. <model-id> generated no text for this request. The request carried 1 message(s) and 7 input token(s).` Un agente apuntando al emulador se inicia y responde, con ese aviso en lugar de una respuesta.
+- **No ejecuta ningún modelo de lenguaje.** Amazon Bedrock `Converse` devuelve el mismo texto para cada prompt, y lo dice, nombrando el modelo: `No language model runs in this emulator. <model-id> generated no text for this request. The request carried 1 message(s) and 7 input token(s).` Un agente apuntando al emulador se inicia y responde, con ese aviso en lugar de una respuesta. Medido en 1.0.1111.
 - **El inicio de sesión del sitio web no funciona.** La API de Amazon Cognito del emulador crea un user pool, un cliente y un dominio, y `InitiateAuth` devuelve tokens válidos, pero en el emulador 1.0.665 no sirve la Hosted UI que su propio documento de descubrimiento OpenID Connect anuncia. La redirección de inicio de sesión que `ts#react-website#auth` envía al navegador devuelve 404, por lo que el sitio web nunca se renderiza.
 - **No esperes desplegar tu infraestructura en él.** AWS declara que [el soporte para herramientas de infraestructura como código, incluyendo AWS CloudFormation, Terraform y el AWS CDK, varía según el servicio](https://docs.aws.amazon.com/emulator/latest/userguide/fidelity.html#fidelity-terms), y publica una puntuación de fidelidad por servicio con [cada versión](https://github.com/aws/aws-emulator/releases) — verifica allí los servicios que tus stacks crean. Medido en 1.0.665, `cdk bootstrap` tiene éxito pero el stack que `ts#infra` genera falla al desplegarse, y `terraform apply` creó 36 de 52 recursos antes de que cada bucket de S3 fallara. Despliega `ts#infra` y `terraform#project` en una cuenta real.
-- **Todo se pierde cuando se detiene.** El estado está en memoria y no hay ruta de reinicio, por lo que la aplicación AppConfig, las tablas y sus elementos se pierden después de una detención, incluyendo la detención que un `--idle-timeout` desencadena. El target `emulate` republica la configuración de runtime en cada ejecución; los recursos que creaste manualmente tienen que crearse nuevamente.
+- **Todo se pierde cuando se detiene.** El estado está en memoria y no hay ruta de reinicio, por lo que la aplicación AppConfig, las tablas y sus elementos se pierden después de una detención, incluyendo la detención que desencadena su tiempo de espera de inactividad. El target `emulate` republica la configuración de runtime cuando ha cambiado; los recursos que creaste manualmente tienen que crearse nuevamente.
 - **Una cuenta y una Región por emulador.** Para usar más de una Región, ejecuta un emulador por Región en diferentes puertos y apunta cada target a uno con `AWS_EMULATOR_PORT`.
 
 ## Detener el emulador
 
-Detener el target `emulate` detiene el emulador que inició. Un emulador que iniciaste tú mismo sigue ejecutándose: presiona `Ctrl+C` en su terminal, o envíale `SIGTERM`. Se detiene limpiamente, elimina los archivos que escribió bajo `~/.aws/emulator/<port>/`, y descarta cada recurso emulado. `--idle-timeout <seconds>` lo detiene después de ese tiempo sin una llamada a la API, lo que vale la pena establecer para que un emulador olvidado no siga ejecutándose.
+Ningún target `emulate` detiene el emulador, por lo que detener el target lo deja ejecutándose y tú lo detienes tú mismo. Tres formas, en el orden en que generalmente se desean:
+
+<Steps>
+1. **Déjalo.** Se detiene a sí mismo después de 15 minutos sin ninguna llamada a la API, elimina los archivos que escribió bajo `~/.aws/emulator/<port>/`, y descarta cada recurso emulado.
+
+2. **Detenlo ahora.** El target imprime el id del proceso del emulador cuando inicia uno, y aparte de `--idle-timeout`, `SIGTERM` es la detención limpia:
+
+   ```bash
+   pkill -f 'aws-emulator.*--port 9297'
+   ```
+
+   Un emulador que iniciaste manualmente en su propia terminal toma `Ctrl+C` allí. Uno en un contenedor toma `docker stop`.
+
+3. **Verifica que no quede nada.** Los propios archivos del emulador son la evidencia: después de una detención limpia `~/.aws/emulator/9297/` está vacío.
+
+   ```bash
+   ls ~/.aws/emulator/9297/
+   ```
+</Steps>
+
+Una detención de cualquier tipo descarta todo en el emulador, por lo que la siguiente ejecución de `emulate` republica la configuración de runtime y recrea lo que un contribuidor crea. Los recursos que hiciste manualmente tienen que hacerse nuevamente.
 
 Para eliminar el paquete, consulta [To uninstall AWS Emulator](https://docs.aws.amazon.com/emulator/latest/userguide/getting-started-linux.html#getting-started-linux-uninstall).

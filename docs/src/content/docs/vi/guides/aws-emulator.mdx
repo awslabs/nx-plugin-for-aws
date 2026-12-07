@@ -22,15 +22,17 @@ Emulator không phải là sự thay thế cho việc triển khai. Nó không �
 Mỗi bước dưới đây là điều bạn sẽ phải làm thủ công trước mỗi lần chạy `serve`.
 
 <Steps>
-1. **Khởi động emulator, hoặc gắn vào một emulator đang chạy.** Nó hỏi `https://127.0.0.1:9297/__admin/health` trước. Nếu một emulator trả lời, target sử dụng nó và để nó chạy khi thoát, vì vậy emulator bạn tự khởi động là của bạn. Nếu không, nó khởi động `aws-emulator --telemetry off --bind 127.0.0.1 --port 9297` và dừng emulator đó khi thoát.
+1. **Khởi động emulator, hoặc gắn vào một emulator đang chạy.** Nó hỏi `https://127.0.0.1:9297/__admin/health` trước. Nếu một emulator trả lời, target sử dụng nó. Nếu không, nó khởi động `aws-emulator --telemetry off --bind 127.0.0.1 --port 9297 --idle-timeout 900`, tách rời khỏi target, với output của nó đi đến `node_modules/.cache/aws-emulator/emulator-9297.log`.
+
+   **Không có target nào dừng emulator**, bất kể target nào đã khởi động nó. Nhiều target chia sẻ một emulator, và emulator xóa credentials, cấu hình và certificate của nó khi dừng, vì vậy việc dừng nó sẽ lấy AWS đi khỏi mọi thứ khác được gắn vào nó. Thay vào đó, nó tự tắt sau 15 phút không có lệnh gọi API — xem [Dừng emulator](#stop-the-emulator) để dừng nó sớm hơn, và `AWS_EMULATOR_IDLE_TIMEOUT` để thay đổi thời gian chờ.
 
    Port **9297** là mặc định của chính emulator, đó là lý do tại sao target không cần cấu hình để tìm emulator bạn khởi động thủ công. Đặt `AWS_EMULATOR_PORT` để sử dụng port khác.
 
-2. **Hướng dự án vào nó.** Target đặt `AWS_ENDPOINT_URL`, các tệp credentials và config mà emulator tạo ra dưới `~/.aws/emulator/9297/`, `AWS_CA_BUNDLE`, `NODE_EXTRA_CA_CERTS`, `AWS_EC2_METADATA_DISABLED=true` và Region. Nó cũng xóa `AWS_PROFILE`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` và `AWS_SESSION_TOKEN`, vì vậy một key thực còn lại trong shell của bạn không thể ký một request, và xóa `LOCAL_DEV`.
+2. **Hướng dự án vào nó.** Target đặt `AWS_ENDPOINT_URL`, các tệp credentials và config mà emulator tạo ra dưới `~/.aws/emulator/9297/`, `AWS_CA_BUNDLE`, `NODE_EXTRA_CA_CERTS`, `AWS_EC2_METADATA_DISABLED=true` và Region. Nó cũng xóa `AWS_PROFILE`, `AWS_DEFAULT_PROFILE`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, các biến container-credential và mọi `AWS_ENDPOINT_URL_<SERVICE>` — trong tiến trình của chính nó cũng như trong tiến trình của dự án bạn, vì target thực hiện các lệnh gọi AWS của riêng nó. Bất kỳ biến nào trong số đó còn lại trong shell của bạn sẽ vượt trội hơn tệp credentials mà emulator đã ghi, và emulator từ chối request được ký bằng key khác. Nó cũng xóa `LOCAL_DEV`.
 
-3. **Tạo cấu hình runtime mà dự án của bạn đọc.** Nó tạo một ứng dụng AppConfig có tên `local-runtime-config`, một environment có tên `default`, và một configuration profile, hosted version và started deployment cho mỗi namespace cấu hình runtime — cùng các tài nguyên mà construct `RuntimeConfig` triển khai. Nó truyền id của ứng dụng cho dự án của bạn dưới dạng `RUNTIME_CONFIG_APP_ID`.
+3. **Tạo cấu hình runtime mà dự án của bạn đọc.** Nó tạo một ứng dụng AppConfig có tên `local-runtime-config`, một environment có tên `default`, và một configuration profile, hosted version và started deployment cho mỗi namespace cấu hình runtime — cùng các tài nguyên mà construct `RuntimeConfig` triển khai. Nó truyền id của ứng dụng cho dự án của bạn dưới dạng `RUNTIME_CONFIG_APP_ID`. Một namespace có nội dung không thay đổi kể từ lần chạy trước được giữ nguyên, vì vậy chạy lại target không xếp hàng deployment thứ hai của cùng cấu hình.
 
-4. **Chạy lệnh `serve` của dự án.** Dừng target sẽ dừng server, và cả emulator nếu target đã khởi động nó.
+4. **Chạy lệnh `serve` của dự án.** Dừng target sẽ dừng server đó và không có gì khác. Emulator tiếp tục chạy cho target tiếp theo, và cho các lệnh gọi AWS CLI bạn thực hiện với nó bằng tay.
 </Steps>
 
 ## Điều kiện tiên quyết
@@ -84,7 +86,7 @@ Xuất bản port 9297 trên `127.0.0.1` không đủ. Container cũng phải ch
    ```
 </Steps>
 
-AWS [cập nhật emulator nhiều lần mỗi ngày](https://docs.aws.amazon.com/emulator/latest/userguide/what-is-service.html#what-is-improving). Hành vi mà các bài kiểm tra fidelity của chính nó không bao phủ có thể thay đổi giữa các bản phát hành, vì vậy [cài đặt một phiên bản cụ thể](https://docs.aws.amazon.com/emulator/latest/userguide/versioning.html) nếu bạn cần một phiên bản cố định, ví dụ trong CI.
+AWS [cập nhật emulator nhiều lần mỗi ngày](https://docs.aws.amazon.com/emulator/latest/userguide/what-is-service.html#what-is-improving). Hành vi mà các bài kiểm tra fidelity của chính nó không bao phủ có thể thay đổi giữa các bản phát hành, vì vậy [cài đặt một phiên bản cụ thể](https://docs.aws.amazon.com/emulator/latest/userguide/versioning.html) nếu bạn cần một phiên bản cố định, ví dụ trong CI. Mọi phép đo trên trang này đều ghi tên phiên bản mà nó được thực hiện, vì lý do đó: những gì target `emulate` làm đã được kiểm tra trên **1.0.1111**, và ba giới hạn ở phía dưới được đo trên **1.0.665**.
 
 ## Chạy target
 
@@ -104,7 +106,7 @@ curl -sS 'http://127.0.0.1:2022/echo?input=%7B%22message%22%3A%22hello%22%7D'
 ```
 
 ```json
-{"result":{"data":{"result":"hello"}}}
+{"result":{"data":{"message":"hello"}}}
 ```
 
 Không có gì trong dự án của bạn thay đổi. Với `LOCAL_DEV` không được đặt, các client được cung cấp tự xây dựng theo cách chúng làm khi được triển khai, và cả AWS SDK và AWS Lambda Powertools đều lấy endpoint của chúng từ môi trường.
@@ -113,17 +115,24 @@ Không có gì trong dự án của bạn thay đổi. Với `LOCAL_DEV` không 
 
 | Biến | Mặc định | Nó làm gì |
 | --- | --- | --- |
-| `AWS_EMULATOR_PORT` | `9297`, mặc định của chính emulator | Port để tìm hoặc khởi động emulator. Emulator ghi các tệp của nó vào `~/.aws/emulator/<port>/`, vì vậy một port một emulator. |
+| `AWS_EMULATOR_PORT` | `9297`, mặc định của chính emulator | Port để tìm hoặc khởi động emulator. Emulator ghi các tệp của nó vào `~/.aws/emulator/<port>/`, vì vậy một port một emulator. Phải là số nguyên dương, nếu không target thất bại và ghi tên biến. |
 | `AWS_EMULATOR_BINARY` | `aws-emulator` | Chạy một bản sao không có trong `PATH` của bạn. |
+| `AWS_EMULATOR_IDLE_TIMEOUT` | `900` (15 phút) | Số giây không có lệnh gọi API sau đó emulator mà target đã khởi động tự dừng. Chỉ áp dụng cho emulator mà target khởi động; emulator bạn khởi động thủ công giữ bất cứ giá trị nào bạn đã đưa cho nó. |
+| `AWS_EMULATOR_STARTUP_TIMEOUT` | `60` | Số giây chờ emulator mới khởi động trả lời health route của nó. Tăng nó nếu lần khởi động đầu tiên trên máy của bạn chậm hơn thế. |
+| `AWS_EMULATOR_LOG` | không đặt | Đặt nó thành bất cứ giá trị nào để sao chép những gì emulator ghi log — một dòng cho mỗi lệnh gọi API — vào stderr của target. Chỉ cho emulator mà target này đã khởi động: emulator mà nó gắn vào có tệp log mà nó không biết gì về nó. Nếu không có nó, log chỉ được ghi vào tệp. |
 | `AWS_REGION` | `us-east-1` | Bất kỳ Region nào cũng hoạt động, và emulator phục vụ một Region tại một thời điểm. AWS kiểm tra hành vi của nó với `us-west-2`, và các dịch vụ toàn cầu với `us-east-1` ([Limitations](https://docs.aws.amazon.com/emulator/latest/userguide/what-is-service.html#what-is-limits)). |
 
 ### Nhiều dự án, một emulator
 
-Chỉ target `emulate` đầu tiên khởi động emulator; các target còn lại tìm nó trên health route và gắn vào. Chúng chia sẻ một ứng dụng `local-runtime-config`, và mỗi target chỉ dừng những gì nó đã khởi động. Một emulator bạn tự khởi động, trong container hoặc trong terminal khác, không bao giờ bị dừng bởi target.
+Chỉ target `emulate` đầu tiên khởi động emulator; các target còn lại tìm nó trên health route và gắn vào. Chúng chia sẻ một ứng dụng `local-runtime-config`, và **không có target nào dừng nó** — không phải target đã khởi động nó, và không phải emulator bạn khởi động thủ công trong terminal khác hoặc container. Vì vậy việc dừng một target để mọi target khác tiếp tục hoạt động.
+
+Điều cuối cùng dừng emulator mà target đã khởi động là idle timeout của chính nó: 15 phút không có lệnh gọi API, hoặc bất cứ giá trị nào mà `AWS_EMULATOR_IDLE_TIMEOUT` nói. Điều đó có thể kích hoạt trong khi target vẫn đang chạy, nếu không có gì gọi AWS trong thời gian đó — lệnh gọi tiếp theo sau đó thất bại, và chạy lại target sẽ khởi động emulator mới. Tăng timeout nếu bạn làm việc theo cách đó.
 
 `package.json` gốc của workspace của bạn có script `emulate` bên cạnh script `dev`, vì vậy bạn có thể khởi động mọi dự án có target cùng lúc:
 
 <PackageManagerShortCommand commands={["emulate"]} />
+
+Khởi động nhiều target cùng lúc là được: tất cả đều bỏ lỡ health route và tất cả đều khởi động một emulator, một trong số chúng thắng port 9297, và các target còn lại tìm thấy emulator thắng khỏe mạnh và gắn vào nó.
 
 ## Tài nguyên mà dự án của bạn gọi
 
@@ -187,14 +196,34 @@ Vì cùng lý do, một vài thao tác đặt tiền tố trên tên host — AW
 ## Những gì emulator không làm
 
 - **Nó không kiểm tra IAM.** Quyền không được đánh giá theo cách AWS đánh giá chúng, vì vậy một lệnh gọi mà AWS sẽ từ chối có thể thành công ở đây. Không có gì bạn chạy với emulator nói bất cứ điều gì về việc các quyền least-privilege của infrastructure được tạo ra của bạn có đúng không. Chỉ một deployment thực mới làm được.
-- **Nó không chạy mô hình ngôn ngữ.** Amazon Bedrock `Converse` trả về cùng văn bản cho mọi prompt, và nói như vậy, đặt tên mô hình: `No language model runs in this emulator. <model-id> generated no text for this request. The request carried 1 message(s) and 7 input token(s).` Một agent hướng đến emulator khởi động và trả lời, với thông báo đó thay cho câu trả lời.
+- **Nó không chạy mô hình ngôn ngữ.** Amazon Bedrock `Converse` trả về cùng văn bản cho mọi prompt, và nói như vậy, đặt tên mô hình: `No language model runs in this emulator. <model-id> generated no text for this request. The request carried 1 message(s) and 7 input token(s).` Một agent hướng đến emulator khởi động và trả lời, với thông báo đó thay cho câu trả lời. Đo tại 1.0.1111.
 - **Đăng nhập website không hoạt động.** API Amazon Cognito của emulator tạo user pool, client và domain, và `InitiateAuth` trả về token hợp lệ, nhưng tại emulator 1.0.665 nó không phục vụ Hosted UI mà tài liệu OpenID Connect discovery của chính nó quảng cáo. Chuyển hướng đăng nhập mà `ts#react-website#auth` gửi trình duyệt đến trả về 404, vì vậy website không bao giờ render.
 - **Đừng mong đợi triển khai infrastructure của bạn lên nó.** AWS tuyên bố rằng [hỗ trợ cho các công cụ infrastructure as code, bao gồm AWS CloudFormation, Terraform và AWS CDK, thay đổi theo dịch vụ](https://docs.aws.amazon.com/emulator/latest/userguide/fidelity.html#fidelity-terms), và xuất bản điểm fidelity theo dịch vụ với [mỗi bản phát hành](https://github.com/aws/aws-emulator/releases) — kiểm tra ở đó cho các dịch vụ mà stack của bạn tạo ra. Đo tại 1.0.665, `cdk bootstrap` thành công nhưng stack mà `ts#infra` tạo ra thất bại khi triển khai, và `terraform apply` tạo 36 trong số 52 tài nguyên trước khi mọi bucket S3 thất bại. Triển khai `ts#infra` và `terraform#project` lên tài khoản thực.
-- **Mọi thứ bị mất khi nó dừng.** Trạng thái nằm trong bộ nhớ và không có route reset, vì vậy ứng dụng AppConfig, các bảng và các item của chúng biến mất sau khi dừng, bao gồm cả việc dừng mà `--idle-timeout` kích hoạt. Target `emulate` xuất bản lại cấu hình runtime trong mỗi lần chạy; các tài nguyên bạn tạo thủ công phải được tạo lại.
+- **Mọi thứ bị mất khi nó dừng.** Trạng thái nằm trong bộ nhớ và không có route reset, vì vậy ứng dụng AppConfig, các bảng và các item của chúng biến mất sau khi dừng, bao gồm cả việc dừng mà idle timeout của nó kích hoạt. Target `emulate` xuất bản lại cấu hình runtime bất cứ khi nào nó đã thay đổi; các tài nguyên bạn tạo thủ công phải được tạo lại.
 - **Một tài khoản và một Region cho mỗi emulator.** Để sử dụng nhiều hơn một Region, chạy một emulator cho mỗi Region trên các port khác nhau và hướng mỗi target đến một emulator với `AWS_EMULATOR_PORT`.
 
 ## Dừng emulator
 
-Dừng target `emulate` sẽ dừng emulator mà nó đã khởi động. Một emulator bạn tự khởi động tiếp tục chạy: nhấn `Ctrl+C` trong terminal của nó, hoặc gửi cho nó `SIGTERM`. Nó dừng sạch sẽ, xóa các tệp nó đã ghi dưới `~/.aws/emulator/<port>/`, và loại bỏ mọi tài nguyên được mô phỏng. `--idle-timeout <seconds>` dừng nó sau thời gian đó không có lệnh gọi API, điều này đáng để đặt để một emulator bị quên không tiếp tục chạy.
+Không có target `emulate` nào dừng emulator, vì vậy việc dừng target để nó chạy và bạn tự dừng nó. Ba cách, theo thứ tự thường được muốn:
+
+<Steps>
+1. **Để nó đó.** Nó tự dừng sau 15 phút không có lệnh gọi API, xóa các tệp nó đã ghi dưới `~/.aws/emulator/<port>/`, và loại bỏ mọi tài nguyên được mô phỏng.
+
+2. **Dừng nó ngay bây giờ.** Target in process id của emulator khi nó khởi động một emulator, và ngoài `--idle-timeout`, `SIGTERM` là cách dừng sạch sẽ:
+
+   ```bash
+   pkill -f 'aws-emulator.*--port 9297'
+   ```
+
+   Một emulator bạn khởi động thủ công trong terminal riêng của nó nhận `Ctrl+C` ở đó. Một emulator trong container nhận `docker stop`.
+
+3. **Kiểm tra không có gì còn lại.** Các tệp của chính emulator là bằng chứng: sau khi dừng sạch sẽ `~/.aws/emulator/9297/` trống rỗng.
+
+   ```bash
+   ls ~/.aws/emulator/9297/
+   ```
+</Steps>
+
+Một lần dừng bất kỳ loại nào loại bỏ mọi thứ trong emulator, vì vậy lần chạy `emulate` tiếp theo xuất bản lại cấu hình runtime và tạo lại bất cứ thứ gì mà contributor tạo ra. Các tài nguyên bạn tạo thủ công phải được tạo lại.
 
 Để gỡ bỏ gói, xem [To uninstall AWS Emulator](https://docs.aws.amazon.com/emulator/latest/userguide/getting-started-linux.html#getting-started-linux-uninstall).

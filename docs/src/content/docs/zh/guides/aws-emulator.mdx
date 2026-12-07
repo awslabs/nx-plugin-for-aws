@@ -22,15 +22,17 @@ import PackageManagerShortCommand from '@components/package-manager-short-comman
 下面的每个步骤都是您在每次 `serve` 运行之前需要手动完成的事情。
 
 <Steps>
-1. **启动模拟器，或附加到已经运行的模拟器。** 它首先询问 `https://127.0.0.1:9297/__admin/health`。如果模拟器响应，目标就使用它并在退出时让它继续运行，因此您自己启动的模拟器属于您。否则，它启动 `aws-emulator --telemetry off --bind 127.0.0.1 --port 9297` 并在退出时停止该模拟器。
+1. **启动模拟器，或附加到已经运行的模拟器。** 它首先询问 `https://127.0.0.1:9297/__admin/health`。如果模拟器响应，目标就使用它。否则，它启动 `aws-emulator --telemetry off --bind 127.0.0.1 --port 9297 --idle-timeout 900`，与目标分离，其输出进入 `node_modules/.cache/aws-emulator/emulator-9297.log`。
+
+   **没有任何目标会停止模拟器**，无论是哪个启动了它。多个目标共享一个模拟器，模拟器在停止时会删除其凭证、配置和证书，因此停止它会使附加到它的所有其他内容失去 AWS。相反，它在 15 分钟没有 API 调用后自行关闭——请参阅[停止模拟器](#stop-the-emulator)以更快地停止它，以及 `AWS_EMULATOR_IDLE_TIMEOUT` 来更改它等待的时间。
 
    端口 **9297** 是模拟器自己的默认端口，这就是为什么目标无需配置即可找到您手动启动的模拟器。设置 `AWS_EMULATOR_PORT` 以使用其他端口。
 
-2. **将项目指向它。** 目标设置 `AWS_ENDPOINT_URL`、模拟器在 `~/.aws/emulator/9297/` 下生成的凭证和配置文件、`AWS_CA_BUNDLE`、`NODE_EXTRA_CA_CERTS`、`AWS_EC2_METADATA_DISABLED=true` 和区域。它还清除 `AWS_PROFILE`、`AWS_ACCESS_KEY_ID`、`AWS_SECRET_ACCESS_KEY` 和 `AWS_SESSION_TOKEN`，因此留在您的 shell 中的真实密钥无法签署请求，并清除 `LOCAL_DEV`。
+2. **将项目指向它。** 目标设置 `AWS_ENDPOINT_URL`、模拟器在 `~/.aws/emulator/9297/` 下生成的凭证和配置文件、`AWS_CA_BUNDLE`、`NODE_EXTRA_CA_CERTS`、`AWS_EC2_METADATA_DISABLED=true` 和区域。它还清除 `AWS_PROFILE`、`AWS_DEFAULT_PROFILE`、`AWS_ACCESS_KEY_ID`、`AWS_SECRET_ACCESS_KEY`、`AWS_SESSION_TOKEN`、容器凭证变量和每个 `AWS_ENDPOINT_URL_<SERVICE>`——在其自己的进程以及您的项目的进程中，因为目标会进行自己的 AWS 调用。留在您的 shell 中的任何这些变量都会优先于模拟器写入的凭证文件，而模拟器会拒绝使用另一个密钥签名的请求。它也会清除 `LOCAL_DEV`。
 
-3. **创建您的项目读取的运行时配置。** 它创建一个名为 `local-runtime-config` 的 AppConfig 应用程序、一个名为 `default` 的环境，以及每个运行时配置命名空间的配置配置文件、托管版本和已启动的部署——与 `RuntimeConfig` 构造部署的资源相同。它将应用程序的 id 作为 `RUNTIME_CONFIG_APP_ID` 传递给您的项目。
+3. **创建您的项目读取的运行时配置。** 它创建一个名为 `local-runtime-config` 的 AppConfig 应用程序、一个名为 `default` 的环境，以及每个运行时配置命名空间的配置配置文件、托管版本和已启动的部署——与 `RuntimeConfig` 构造部署的资源相同。它将应用程序的 id 作为 `RUNTIME_CONFIG_APP_ID` 传递给您的项目。自上次运行以来内容未更改的命名空间将保持不变，因此重新运行目标不会排队第二次部署相同的配置。
 
-4. **运行项目的 `serve` 命令。** 停止目标会停止服务器，如果目标启动了模拟器，也会停止模拟器。
+4. **运行项目的 `serve` 命令。** 停止目标会停止该服务器，而不会停止其他任何内容。模拟器继续为下一个目标运行，以及为您手动对其进行的 AWS CLI 调用运行。
 </Steps>
 
 ## 先决条件
@@ -84,7 +86,7 @@ import PackageManagerShortCommand from '@components/package-manager-short-comman
    ```
 </Steps>
 
-AWS [每天多次更新模拟器](https://docs.aws.amazon.com/emulator/latest/userguide/what-is-service.html#what-is-improving)。其自身的保真度测试未涵盖的行为可能在版本之间发生变化，因此如果您需要固定版本（例如在 CI 中），请[安装特定版本](https://docs.aws.amazon.com/emulator/latest/userguide/versioning.html)。
+AWS [每天多次更新模拟器](https://docs.aws.amazon.com/emulator/latest/userguide/what-is-service.html#what-is-improving)。其自身的保真度测试未涵盖的行为可能在版本之间发生变化，因此如果您需要固定版本（例如在 CI 中），请[安装特定版本](https://docs.aws.amazon.com/emulator/latest/userguide/versioning.html)。此页面上的每个测量都标明了测量时的版本，因为：`emulate` 目标的功能在 **1.0.1111** 上进行了检查，下面的三个限制在 **1.0.665** 上进行了测量。
 
 ## 运行目标
 
@@ -104,7 +106,7 @@ curl -sS 'http://127.0.0.1:2022/echo?input=%7B%22message%22%3A%22hello%22%7D'
 ```
 
 ```json
-{"result":{"data":{"result":"hello"}}}
+{"result":{"data":{"message":"hello"}}}
 ```
 
 您的项目中没有任何更改。在未设置 `LOCAL_DEV` 的情况下，提供的客户端以部署时的方式构建自己，AWS SDK 和 AWS Lambda Powertools 都从环境中获取其端点。
@@ -113,17 +115,24 @@ curl -sS 'http://127.0.0.1:2022/echo?input=%7B%22message%22%3A%22hello%22%7D'
 
 | 变量 | 默认值 | 它的作用 |
 | --- | --- | --- |
-| `AWS_EMULATOR_PORT` | `9297`，模拟器自己的默认值 | 查找或启动模拟器的端口。模拟器将其文件写入 `~/.aws/emulator/<port>/`，因此每个端口一个。 |
+| `AWS_EMULATOR_PORT` | `9297`，模拟器自己的默认值 | 查找或启动模拟器的端口。模拟器将其文件写入 `~/.aws/emulator/<port>/`，因此每个端口一个。必须是正整数，否则目标会失败并指出该变量。 |
 | `AWS_EMULATOR_BINARY` | `aws-emulator` | 运行不在您的 `PATH` 上的副本。 |
+| `AWS_EMULATOR_IDLE_TIMEOUT` | `900`（15 分钟） | 目标启动的模拟器在没有 API 调用的情况下自行停止之前的秒数。仅适用于目标启动的模拟器；您手动启动的模拟器保留您给它的任何值。 |
+| `AWS_EMULATOR_STARTUP_TIMEOUT` | `60` | 等待新启动的模拟器响应其健康检查路由的秒数。如果您机器上的首次启动比这慢，请提高它。 |
+| `AWS_EMULATOR_LOG` | 未设置 | 将其设置为任何值以将模拟器记录的内容——每个 API 调用一行——复制到目标的 stderr。仅适用于此目标启动的模拟器：它附加到的模拟器有一个它一无所知的日志文件。没有它，日志仅写入文件。 |
 | `AWS_REGION` | `us-east-1` | 任何区域都可以工作，模拟器一次提供一个。AWS 针对 `us-west-2` 检查其行为，针对 `us-east-1` 检查全局服务（[限制](https://docs.aws.amazon.com/emulator/latest/userguide/what-is-service.html#what-is-limits)）。 |
 
 ### 多个项目，一个模拟器
 
-只有第一个 `emulate` 目标启动模拟器；其余的在健康检查路由上找到它并附加。它们共享一个 `local-runtime-config` 应用程序，每个只停止它启动的内容。您手动启动的模拟器，无论是在容器中还是在另一个终端中，永远不会被目标停止。
+只有第一个 `emulate` 目标启动模拟器；其余的在健康检查路由上找到它并附加。它们共享一个 `local-runtime-config` 应用程序，**它们都不会停止它**——不是启动它的那个，也不是您在另一个终端或容器中手动启动的那个。因此停止一个目标会让其他所有目标继续工作。
+
+最终停止目标启动的模拟器的是它自己的空闲超时：15 分钟没有 API 调用，或者 `AWS_EMULATOR_IDLE_TIMEOUT` 所说的任何值。如果在那段时间内没有任何东西调用 AWS，这可能会在目标仍在运行时触发——下一次调用就会失败，重新运行目标会启动一个新的模拟器。如果您以这种方式工作，请提高超时时间。
 
 您的工作区的根 `package.json` 在其 `dev` 脚本旁边有一个 `emulate` 脚本，因此您可以一次启动所有具有该目标的项目：
 
 <PackageManagerShortCommand commands={["emulate"]} />
+
+同时启动多个是可以的：它们都错过健康检查路由并都启动一个，其中一个赢得端口 9297，其余的发现获胜者健康并附加到它。
 
 ## 您的项目调用的资源
 
@@ -187,14 +196,34 @@ Host: my-bucket.localhost. is not in the cert's altnames: DNS:localhost, IP Addr
 ## 模拟器不做什么
 
 - **它不检查 IAM。** 权限的评估方式与 AWS 评估它们的方式不同，因此 AWS 会拒绝的调用在这里可能会成功。您针对模拟器运行的任何内容都不能说明您生成的基础设施的最小权限授予是否正确。只有真正的部署才能做到。
-- **它不运行语言模型。** Amazon Bedrock `Converse` 对每个提示返回相同的文本，并说明这一点，命名模型：`No language model runs in this emulator. <model-id> generated no text for this request. The request carried 1 message(s) and 7 input token(s).` 指向模拟器的代理启动并回答，该通知代替回复。
+- **它不运行语言模型。** Amazon Bedrock `Converse` 对每个提示返回相同的文本，并说明这一点，命名模型：`No language model runs in this emulator. <model-id> generated no text for this request. The request carried 1 message(s) and 7 input token(s).` 指向模拟器的代理启动并回答，该通知代替回复。在 1.0.1111 上测量。
 - **网站登录不起作用。** 模拟器的 Amazon Cognito API 创建用户池、客户端和域，`InitiateAuth` 返回有效令牌，但在模拟器 1.0.665 时，它不提供其自己的 OpenID Connect 发现文档宣传的托管 UI。`ts#react-website#auth` 发送浏览器的登录重定向返回 404，因此网站永远不会呈现。
 - **不要期望将您的基础设施部署到它。** AWS 声明[对基础设施即代码工具的支持，包括 AWS CloudFormation、Terraform 和 AWS CDK，因服务而异](https://docs.aws.amazon.com/emulator/latest/userguide/fidelity.html#fidelity-terms)，并在每个[版本](https://github.com/aws/aws-emulator/releases)中发布每个服务的保真度分数——检查您的堆栈创建的服务。在 1.0.665 时测量，`cdk bootstrap` 成功，但 `ts#infra` 生成的堆栈无法部署，`terraform apply` 在每个 S3 存储桶失败之前创建了 52 个资源中的 36 个。将 `ts#infra` 和 `terraform#project` 部署到真实账户。
-- **停止时一切都会丢失。** 状态在内存中，没有重置路由，因此 AppConfig 应用程序、表及其项目在停止后消失，包括 `--idle-timeout` 触发的停止。`emulate` 目标在每次运行时重新发布运行时配置；您手动创建的资源必须再次创建。
+- **停止时一切都会丢失。** 状态在内存中，没有重置路由，因此 AppConfig 应用程序、表及其项目在停止后消失，包括其空闲超时触发的停止。`emulate` 目标在配置更改时重新发布运行时配置；您手动创建的资源必须再次创建。
 - **每个模拟器一个账户和一个区域。** 要使用多个区域，在不同端口上每个区域运行一个模拟器，并使用 `AWS_EMULATOR_PORT` 将每个目标指向一个。
 
 ## 停止模拟器
 
-停止 `emulate` 目标会停止它启动的模拟器。您自己启动的模拟器保持运行：在其终端中按 `Ctrl+C`，或向其发送 `SIGTERM`。它干净地停止，删除它在 `~/.aws/emulator/<port>/` 下写入的文件，并丢弃每个模拟的资源。`--idle-timeout <seconds>` 在没有 API 调用的情况下经过那么长时间后停止它，这值得设置，这样被遗忘的模拟器就不会继续运行。
+没有 `emulate` 目标会停止模拟器，因此停止目标会让它继续运行，您需要自己停止它。三种方式，按通常需要的顺序：
+
+<Steps>
+1. **不管它。** 它在 15 分钟没有 API 调用后自行停止，删除它在 `~/.aws/emulator/<port>/` 下写入的文件，并丢弃每个模拟的资源。
+
+2. **立即停止它。** 目标在启动模拟器时打印模拟器的进程 id，除了 `--idle-timeout` 之外，`SIGTERM` 是干净的停止：
+
+   ```bash
+   pkill -f 'aws-emulator.*--port 9297'
+   ```
+
+   您在自己的终端中手动启动的模拟器在那里接受 `Ctrl+C`。容器中的模拟器接受 `docker stop`。
+
+3. **检查没有遗留。** 模拟器自己的文件是证据：干净停止后 `~/.aws/emulator/9297/` 是空的。
+
+   ```bash
+   ls ~/.aws/emulator/9297/
+   ```
+</Steps>
+
+任何类型的停止都会丢弃模拟器中的所有内容，因此下一次 `emulate` 运行会重新发布运行时配置并重新创建贡献者创建的任何内容。您手动创建的资源必须再次创建。
 
 要删除包，请参阅 [To uninstall AWS Emulator](https://docs.aws.amazon.com/emulator/latest/userguide/getting-started-linux.html#getting-started-linux-uninstall)。

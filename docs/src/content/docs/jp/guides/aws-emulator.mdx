@@ -22,15 +22,17 @@ import PackageManagerShortCommand from '@components/package-manager-short-comman
 以下の各ステップは、そうでなければ`serve`を実行する前に毎回手動で行う必要があることです。
 
 <Steps>
-1. **エミュレータを起動するか、すでに実行中のものにアタッチします。** 最初に`https://127.0.0.1:9297/__admin/health`に問い合わせます。エミュレータが応答した場合、ターゲットはそれを使用し、終了時に実行したままにするため、自分で起動したエミュレータは自分のものです。そうでない場合は`aws-emulator --telemetry off --bind 127.0.0.1 --port 9297`を起動し、終了時にそれを停止します。
+1. **エミュレータを起動するか、すでに実行中のものにアタッチします。** 最初に`https://127.0.0.1:9297/__admin/health`に問い合わせます。エミュレータが応答した場合、ターゲットはそれを使用します。そうでない場合は`aws-emulator --telemetry off --bind 127.0.0.1 --port 9297 --idle-timeout 900`を起動し、ターゲットから切り離され、その出力は`node_modules/.cache/aws-emulator/emulator-9297.log`に送られます。
+
+   **どのターゲットもエミュレータを停止することはありません**。どちらが起動したかに関わらずです。複数のターゲットが1つを共有し、エミュレータは停止時に認証情報、設定、証明書を削除するため、停止するとそれにアタッチされている他のすべてのものからAWSを奪うことになります。代わりに、API呼び出しがない状態で15分後に自動的にシャットダウンします。早く停止するには[エミュレータの停止](#stop-the-emulator)を、待機時間を変更するには`AWS_EMULATOR_IDLE_TIMEOUT`を参照してください。
 
    ポート**9297**はエミュレータ自身のデフォルトであり、そのためターゲットは手動で起動したものを見つけるための設定が不要です。別のポートを使用するには`AWS_EMULATOR_PORT`を設定します。
 
-2. **プロジェクトをそれに向けます。** ターゲットは`AWS_ENDPOINT_URL`、エミュレータが`~/.aws/emulator/9297/`の下に生成する認証情報と設定ファイル、`AWS_CA_BUNDLE`、`NODE_EXTRA_CA_CERTS`、`AWS_EC2_METADATA_DISABLED=true`、およびリージョンを設定します。また、`AWS_PROFILE`、`AWS_ACCESS_KEY_ID`、`AWS_SECRET_ACCESS_KEY`、`AWS_SESSION_TOKEN`をクリアするため、シェルに残っている実際のキーがリクエストに署名できず、`LOCAL_DEV`もクリアします。
+2. **プロジェクトをそれに向けます。** ターゲットは`AWS_ENDPOINT_URL`、エミュレータが`~/.aws/emulator/9297/`の下に生成する認証情報と設定ファイル、`AWS_CA_BUNDLE`、`NODE_EXTRA_CA_CERTS`、`AWS_EC2_METADATA_DISABLED=true`、およびリージョンを設定します。また、`AWS_PROFILE`、`AWS_DEFAULT_PROFILE`、`AWS_ACCESS_KEY_ID`、`AWS_SECRET_ACCESS_KEY`、`AWS_SESSION_TOKEN`、コンテナ認証情報変数、およびすべての`AWS_ENDPOINT_URL_<SERVICE>`をクリアします。これは自身のプロセスとプロジェクトのプロセスの両方で行われます。ターゲット自身がAWS呼び出しを行うためです。シェルに残っているこれらのいずれかは、エミュレータが書き込んだ認証情報ファイルよりも優先され、エミュレータは別のキーで署名されたリクエストを拒否します。`LOCAL_DEV`もクリアします。
 
-3. **プロジェクトが読み取るランタイム設定を作成します。** `local-runtime-config`という名前のAppConfigアプリケーション、`default`という名前の環境、および各ランタイム設定名前空間の設定プロファイル、ホストされたバージョン、開始されたデプロイメントを作成します。これは`RuntimeConfig`コンストラクトがデプロイするのと同じリソースです。アプリケーションのIDを`RUNTIME_CONFIG_APP_ID`としてプロジェクトに渡します。
+3. **プロジェクトが読み取るランタイム設定を作成します。** `local-runtime-config`という名前のAppConfigアプリケーション、`default`という名前の環境、および各ランタイム設定名前空間の設定プロファイル、ホストされたバージョン、開始されたデプロイメントを作成します。これは`RuntimeConfig`コンストラクトがデプロイするのと同じリソースです。アプリケーションのIDを`RUNTIME_CONFIG_APP_ID`としてプロジェクトに渡します。前回の実行以降に内容が変更されていない名前空間はそのまま残されるため、ターゲットを再実行しても同じ設定の2回目のデプロイメントがキューに入ることはありません。
 
-4. **プロジェクトの`serve`コマンドを実行します。** ターゲットを停止するとサーバーが停止し、ターゲットが起動した場合はエミュレータも停止します。
+4. **プロジェクトの`serve`コマンドを実行します。** ターゲットを停止するとそのサーバーが停止し、それ以外は何も停止しません。エミュレータは次のターゲットのために実行し続け、手動で行うAWS CLI呼び出しのためにも実行し続けます。
 </Steps>
 
 ## 前提条件
@@ -84,7 +86,7 @@ import PackageManagerShortCommand from '@components/package-manager-short-comman
    ```
 </Steps>
 
-AWSは[エミュレータを1日に何度も更新します](https://docs.aws.amazon.com/emulator/latest/userguide/what-is-service.html#what-is-improving)。独自の忠実度テストでカバーされていない動作はリリース間で変更される可能性があるため、固定バージョンが必要な場合（例えばCIなど）は[特定のバージョンをインストール](https://docs.aws.amazon.com/emulator/latest/userguide/versioning.html)してください。
+AWSは[エミュレータを1日に何度も更新します](https://docs.aws.amazon.com/emulator/latest/userguide/what-is-service.html#what-is-improving)。独自の忠実度テストでカバーされていない動作はリリース間で変更される可能性があるため、固定バージョンが必要な場合（例えばCIなど）は[特定のバージョンをインストール](https://docs.aws.amazon.com/emulator/latest/userguide/versioning.html)してください。このページのすべての測定値は、そのため取得されたバージョンを示しています。`emulate`ターゲットが行うことは**1.0.1111**で確認され、さらに下の3つの制限は**1.0.665**で測定されました。
 
 ## ターゲットの実行
 
@@ -104,7 +106,7 @@ curl -sS 'http://127.0.0.1:2022/echo?input=%7B%22message%22%3A%22hello%22%7D'
 ```
 
 ```json
-{"result":{"data":{"result":"hello"}}}
+{"result":{"data":{"message":"hello"}}}
 ```
 
 プロジェクト内で何も変更されていません。`LOCAL_DEV`が未設定の場合、提供されるクライアントはデプロイ時と同じ方法で自身を構築し、AWS SDKとAWS Lambda Powertoolsの両方が環境からエンドポイントを取得します。
@@ -113,17 +115,24 @@ curl -sS 'http://127.0.0.1:2022/echo?input=%7B%22message%22%3A%22hello%22%7D'
 
 | 変数 | デフォルト | 機能 |
 | --- | --- | --- |
-| `AWS_EMULATOR_PORT` | `9297`、エミュレータ自身のデフォルト | エミュレータを見つけるか起動するポート。エミュレータはファイルを`~/.aws/emulator/<port>/`に書き込むため、ポートごとに1つです。 |
+| `AWS_EMULATOR_PORT` | `9297`、エミュレータ自身のデフォルト | エミュレータを見つけるか起動するポート。エミュレータはファイルを`~/.aws/emulator/<port>/`に書き込むため、ポートごとに1つです。正の整数である必要があり、そうでない場合はターゲットが変数名を示して失敗します。 |
 | `AWS_EMULATOR_BINARY` | `aws-emulator` | `PATH`上にないコピーを実行します。 |
+| `AWS_EMULATOR_IDLE_TIMEOUT` | `900`（15分） | ターゲットが起動したエミュレータが自動停止するまでのAPI呼び出しがない秒数。ターゲットが起動したものにのみ適用されます。手動で起動したエミュレータは、指定した値を保持します。 |
+| `AWS_EMULATOR_STARTUP_TIMEOUT` | `60` | 新しく起動したエミュレータがヘルスルートに応答するまで待機する秒数。自分のマシンでの最初の起動がそれより遅い場合は、これを上げてください。 |
+| `AWS_EMULATOR_LOG` | 未設定 | 何かに設定すると、エミュレータがログに記録するもの（API呼び出しごとに1行）をターゲットのstderrにコピーします。このターゲットが起動したエミュレータのみが対象です。アタッチしたものには、ターゲットが知らないログファイルがあります。設定しない場合、ログはファイルにのみ書き込まれます。 |
 | `AWS_REGION` | `us-east-1` | 任意のリージョンが機能し、エミュレータは一度に1つを提供します。AWSは`us-west-2`に対して動作をチェックし、グローバルサービスに対しては`us-east-1`をチェックします（[Limitations](https://docs.aws.amazon.com/emulator/latest/userguide/what-is-service.html#what-is-limits)）。 |
 
 ### 複数のプロジェクト、1つのエミュレータ
 
-最初の`emulate`ターゲットのみがエミュレータを起動します。残りはヘルスルートでそれを見つけてアタッチします。それらは1つの`local-runtime-config`アプリケーションを共有し、各ターゲットは自分が起動したもののみを停止します。手動で起動したエミュレータ、コンテナ内または別のターミナルで起動したエミュレータは、ターゲットによって停止されることはありません。
+最初の`emulate`ターゲットのみがエミュレータを起動します。残りはヘルスルートでそれを見つけてアタッチします。それらは1つの`local-runtime-config`アプリケーションを共有し、**どれもそれを停止することはありません**。起動したものも、別のターミナルやコンテナで手動で起動したものも停止しません。したがって、1つのターゲットを停止しても、他のすべてのターゲットは動作し続けます。
+
+ターゲットが起動したエミュレータを最終的に停止するのは、それ自身のアイドルタイムアウトです。API呼び出しがない状態で15分、または`AWS_EMULATOR_IDLE_TIMEOUT`が指定する時間です。これは、その間にAWSを呼び出すものがない場合、ターゲットがまだ実行中でも発動する可能性があります。次の呼び出しは失敗し、ターゲットを再実行すると新しいエミュレータが起動します。そのような作業方法の場合は、タイムアウトを上げてください。
 
 ワークスペースのルート`package.json`には、`dev`スクリプトの横に`emulate`スクリプトがあるため、ターゲットを持つすべてのプロジェクトを一度に起動できます：
 
 <PackageManagerShortCommand commands={["emulate"]} />
+
+複数を一度に起動しても問題ありません。すべてがヘルスルートを見逃してすべてが1つを起動し、そのうちの1つがポート9297を獲得し、残りは勝者が正常であることを確認してそれにアタッチします。
 
 ## プロジェクトが呼び出すリソース
 
@@ -187,14 +196,34 @@ IPアドレスを使用すると、SDKはバケット名をパスに保持し、
 ## エミュレータができないこと
 
 - **IAMをチェックしません。** 権限はAWSが評価する方法では評価されないため、AWSが拒否する呼び出しがここでは成功する可能性があります。エミュレータに対して実行するものは、生成されたインフラストラクチャの最小権限付与が正しいかどうかについて何も言いません。実際のデプロイのみがそれを行います。
-- **言語モデルを実行しません。** Amazon Bedrockの`Converse`はすべてのプロンプトに対して同じテキストを返し、そう言って、モデルに名前を付けます：`No language model runs in this emulator. <model-id> generated no text for this request. The request carried 1 message(s) and 7 input token(s).` エミュレータを指すエージェントは起動して応答しますが、返信の代わりにその通知があります。
+- **言語モデルを実行しません。** Amazon Bedrockの`Converse`はすべてのプロンプトに対して同じテキストを返し、そう言って、モデルに名前を付けます：`No language model runs in this emulator. <model-id> generated no text for this request. The request carried 1 message(s) and 7 input token(s).` エミュレータを指すエージェントは起動して応答しますが、返信の代わりにその通知があります。1.0.1111で測定されました。
 - **Webサイトのサインインは機能しません。** エミュレータのAmazon Cognito APIはユーザープール、クライアント、ドメインを作成し、`InitiateAuth`は有効なトークンを返しますが、エミュレータ1.0.665では、独自のOpenID Connect検出ドキュメントが宣伝するHosted UIを提供しません。`ts#react-website#auth`がブラウザに送信するサインインリダイレクトは404を返すため、Webサイトはレンダリングされません。
 - **インフラストラクチャをデプロイすることを期待しないでください。** AWSは、[AWS CloudFormation、Terraform、AWS CDKを含むinfrastructure as codeツールのサポートはサービスによって異なる](https://docs.aws.amazon.com/emulator/latest/userguide/fidelity.html#fidelity-terms)と述べており、[各リリース](https://github.com/aws/aws-emulator/releases)でサービスごとの忠実度スコアを公開しています。スタックが作成するサービスについてそこで確認してください。1.0.665で測定すると、`cdk bootstrap`は成功しますが、`ts#infra`が生成するスタックはデプロイに失敗し、`terraform apply`はすべてのS3バケットが失敗する前に52リソース中36を作成しました。`ts#infra`と`terraform#project`は実際のアカウントにデプロイしてください。
-- **停止するとすべてが失われます。** 状態はメモリ内にあり、リセットルートはないため、AppConfigアプリケーション、テーブル、およびそれらのアイテムは、`--idle-timeout`がトリガーする停止を含む停止後に消えます。`emulate`ターゲットは実行ごとにランタイム設定を再公開します。手動で作成したリソースは再度作成する必要があります。
+- **停止するとすべてが失われます。** 状態はメモリ内にあり、リセットルートはないため、AppConfigアプリケーション、テーブル、およびそれらのアイテムは、アイドルタイムアウトがトリガーする停止を含む停止後に消えます。`emulate`ターゲットは変更があった場合にランタイム設定を再公開します。手動で作成したリソースは再度作成する必要があります。
 - **エミュレータごとに1つのアカウントと1つのリージョン。** 複数のリージョンを使用するには、異なるポートでリージョンごとに1つのエミュレータを実行し、`AWS_EMULATOR_PORT`で各ターゲットを1つに向けます。
 
 ## エミュレータの停止
 
-`emulate`ターゲットを停止すると、それが起動したエミュレータが停止します。自分で起動したエミュレータは実行し続けます。そのターミナルで`Ctrl+C`を押すか、`SIGTERM`を送信してください。クリーンに停止し、`~/.aws/emulator/<port>/`の下に書き込んだファイルを削除し、すべてのエミュレートされたリソースを破棄します。`--idle-timeout <seconds>`は、API呼び出しなしでその時間が経過した後に停止します。これは、忘れられたエミュレータが実行し続けないように設定する価値があります。
+`emulate`ターゲットはエミュレータを停止しないため、ターゲットを停止してもエミュレータは実行し続け、自分で停止します。通常望まれる順序で3つの方法があります：
+
+<Steps>
+1. **そのままにする。** API呼び出しがない状態で15分後に自動停止し、`~/.aws/emulator/<port>/`の下に書き込んだファイルを削除し、すべてのエミュレートされたリソースを破棄します。
+
+2. **今すぐ停止する。** ターゲットはエミュレータを起動したときにそのプロセスIDを出力し、`--idle-timeout`は別として、`SIGTERM`がクリーンな停止です：
+
+   ```bash
+   pkill -f 'aws-emulator.*--port 9297'
+   ```
+
+   自分のターミナルで手動で起動したエミュレータは、そこで`Ctrl+C`を受け付けます。コンテナ内のものは`docker stop`を受け付けます。
+
+3. **何も残っていないことを確認する。** エミュレータ自身のファイルが証拠です。クリーンな停止後、`~/.aws/emulator/9297/`は空です。
+
+   ```bash
+   ls ~/.aws/emulator/9297/
+   ```
+</Steps>
+
+どのような種類の停止でもエミュレータ内のすべてが破棄されるため、次の`emulate`実行ではランタイム設定を再公開し、コントリビューターが作成するものを再作成します。手動で作成したリソースは再度作成する必要があります。
 
 パッケージを削除するには、[To uninstall AWS Emulator](https://docs.aws.amazon.com/emulator/latest/userguide/getting-started-linux.html#getting-started-linux-uninstall)を参照してください。

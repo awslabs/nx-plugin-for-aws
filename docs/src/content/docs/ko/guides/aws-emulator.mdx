@@ -22,15 +22,17 @@ import PackageManagerShortCommand from '@components/package-manager-short-comman
 아래의 각 단계는 매번 `serve`를 실행하기 전에 수동으로 수행해야 하는 작업입니다.
 
 <Steps>
-1. **에뮬레이터를 시작하거나 이미 실행 중인 에뮬레이터에 연결합니다.** 먼저 `https://127.0.0.1:9297/__admin/health`에 요청합니다. 에뮬레이터가 응답하면 타겟은 이를 사용하고 종료 시 실행 상태로 둡니다. 따라서 직접 시작한 에뮬레이터는 사용자의 것입니다. 그렇지 않으면 `aws-emulator --telemetry off --bind 127.0.0.1 --port 9297`을 시작하고 종료 시 이를 중지합니다.
+1. **에뮬레이터를 시작하거나 이미 실행 중인 에뮬레이터에 연결합니다.** 먼저 `https://127.0.0.1:9297/__admin/health`에 요청합니다. 에뮬레이터가 응답하면 타겟은 이를 사용합니다. 그렇지 않으면 `aws-emulator --telemetry off --bind 127.0.0.1 --port 9297 --idle-timeout 900`을 시작하며, 타겟에서 분리되고 출력은 `node_modules/.cache/aws-emulator/emulator-9297.log`로 이동합니다.
+
+   **어떤 타겟도 에뮬레이터를 중지하지 않습니다**, 어느 것이 시작했든 상관없이. 여러 타겟이 하나를 공유하며, 에뮬레이터는 중지될 때 자격 증명, 구성 및 인증서를 삭제하므로 중지하면 연결된 다른 모든 것에서 AWS를 제거하게 됩니다. 대신 API 호출 없이 15분 후에 자체적으로 종료됩니다 — 더 빨리 중지하려면 [에뮬레이터 중지](#stop-the-emulator)를 참조하고, 대기 시간을 변경하려면 `AWS_EMULATOR_IDLE_TIMEOUT`을 참조하세요.
 
    포트 **9297**은 에뮬레이터 자체의 기본값이므로 타겟이 수동으로 시작한 에뮬레이터를 찾기 위해 구성이 필요하지 않습니다. 다른 포트를 사용하려면 `AWS_EMULATOR_PORT`를 설정하세요.
 
-2. **프로젝트를 에뮬레이터로 향하게 합니다.** 타겟은 `AWS_ENDPOINT_URL`, 에뮬레이터가 `~/.aws/emulator/9297/` 아래에 생성하는 자격 증명 및 구성 파일, `AWS_CA_BUNDLE`, `NODE_EXTRA_CA_CERTS`, `AWS_EC2_METADATA_DISABLED=true` 및 리전을 설정합니다. 또한 `AWS_PROFILE`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` 및 `AWS_SESSION_TOKEN`을 지워서 셸에 남아 있는 실제 키가 요청에 서명할 수 없도록 하고 `LOCAL_DEV`를 지웁니다.
+2. **프로젝트를 에뮬레이터로 향하게 합니다.** 타겟은 `AWS_ENDPOINT_URL`, 에뮬레이터가 `~/.aws/emulator/9297/` 아래에 생성하는 자격 증명 및 구성 파일, `AWS_CA_BUNDLE`, `NODE_EXTRA_CA_CERTS`, `AWS_EC2_METADATA_DISABLED=true` 및 리전을 설정합니다. 또한 `AWS_PROFILE`, `AWS_DEFAULT_PROFILE`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, 컨테이너 자격 증명 변수 및 모든 `AWS_ENDPOINT_URL_<SERVICE>`를 지웁니다 — 타겟이 자체 AWS 호출을 수행하기 때문에 자체 프로세스와 프로젝트의 프로세스 모두에서 지웁니다. 셸에 남아 있는 이러한 변수는 에뮬레이터가 작성한 자격 증명 파일보다 우선하며, 에뮬레이터는 다른 키로 서명된 요청을 거부합니다. `LOCAL_DEV`도 지웁니다.
 
-3. **프로젝트가 읽는 런타임 구성을 생성합니다.** `local-runtime-config`라는 이름의 AppConfig 애플리케이션, `default`라는 이름의 환경, 그리고 각 런타임 구성 네임스페이스에 대한 구성 프로필, 호스팅된 버전 및 시작된 배포를 생성합니다 — `RuntimeConfig` 구성이 배포하는 것과 동일한 리소스입니다. 애플리케이션의 ID를 `RUNTIME_CONFIG_APP_ID`로 프로젝트에 전달합니다.
+3. **프로젝트가 읽는 런타임 구성을 생성합니다.** `local-runtime-config`라는 이름의 AppConfig 애플리케이션, `default`라는 이름의 환경, 그리고 각 런타임 구성 네임스페이스에 대한 구성 프로필, 호스팅된 버전 및 시작된 배포를 생성합니다 — `RuntimeConfig` 구성이 배포하는 것과 동일한 리소스입니다. 애플리케이션의 ID를 `RUNTIME_CONFIG_APP_ID`로 프로젝트에 전달합니다. 마지막 실행 이후 내용이 변경되지 않은 네임스페이스는 그대로 두므로 타겟을 다시 실행해도 동일한 구성의 두 번째 배포가 대기열에 추가되지 않습니다.
 
-4. **프로젝트의 `serve` 명령을 실행합니다.** 타겟을 중지하면 서버가 중지되고, 타겟이 에뮬레이터를 시작한 경우 에뮬레이터도 중지됩니다.
+4. **프로젝트의 `serve` 명령을 실행합니다.** 타겟을 중지하면 해당 서버가 중지되고 다른 것은 중지되지 않습니다. 에뮬레이터는 다음 타겟을 위해 계속 실행되며, 수동으로 수행하는 AWS CLI 호출을 위해서도 실행됩니다.
 </Steps>
 
 ## 전제 조건
@@ -84,7 +86,7 @@ import PackageManagerShortCommand from '@components/package-manager-short-comman
    ```
 </Steps>
 
-AWS는 [에뮬레이터를 하루에 여러 번 업데이트합니다](https://docs.aws.amazon.com/emulator/latest/userguide/what-is-service.html#what-is-improving). 자체 충실도 테스트가 다루지 않는 동작은 릴리스 간에 변경될 수 있으므로 고정된 버전이 필요한 경우(예: CI에서) [특정 버전을 설치](https://docs.aws.amazon.com/emulator/latest/userguide/versioning.html)하세요.
+AWS는 [에뮬레이터를 하루에 여러 번 업데이트합니다](https://docs.aws.amazon.com/emulator/latest/userguide/what-is-service.html#what-is-improving). 자체 충실도 테스트가 다루지 않는 동작은 릴리스 간에 변경될 수 있으므로 고정된 버전이 필요한 경우(예: CI에서) [특정 버전을 설치](https://docs.aws.amazon.com/emulator/latest/userguide/versioning.html)하세요. 이 페이지의 모든 측정값은 측정된 버전을 명시합니다: `emulate` 타겟이 수행하는 작업은 **1.0.1111**에서 확인되었으며, 아래의 세 가지 제한 사항은 **1.0.665**에서 측정되었습니다.
 
 ## 타겟 실행
 
@@ -104,7 +106,7 @@ curl -sS 'http://127.0.0.1:2022/echo?input=%7B%22message%22%3A%22hello%22%7D'
 ```
 
 ```json
-{"result":{"data":{"result":"hello"}}}
+{"result":{"data":{"message":"hello"}}}
 ```
 
 프로젝트에서 아무것도 변경되지 않았습니다. `LOCAL_DEV`가 설정 해제된 상태에서 제공된 클라이언트는 배포될 때와 동일한 방식으로 자신을 빌드하며, AWS SDK와 AWS Lambda Powertools 모두 환경에서 엔드포인트를 가져옵니다.
@@ -113,17 +115,24 @@ curl -sS 'http://127.0.0.1:2022/echo?input=%7B%22message%22%3A%22hello%22%7D'
 
 | 변수 | 기본값 | 수행 작업 |
 | --- | --- | --- |
-| `AWS_EMULATOR_PORT` | `9297`, 에뮬레이터 자체의 기본값 | 에뮬레이터를 찾거나 시작할 포트입니다. 에뮬레이터는 파일을 `~/.aws/emulator/<port>/`에 작성하므로 포트당 하나씩입니다. |
+| `AWS_EMULATOR_PORT` | `9297`, 에뮬레이터 자체의 기본값 | 에뮬레이터를 찾거나 시작할 포트입니다. 에뮬레이터는 파일을 `~/.aws/emulator/<port>/`에 작성하므로 포트당 하나씩입니다. 양의 정수여야 하며, 그렇지 않으면 타겟이 변수 이름을 지정하며 실패합니다. |
 | `AWS_EMULATOR_BINARY` | `aws-emulator` | `PATH`에 없는 복사본을 실행합니다. |
+| `AWS_EMULATOR_IDLE_TIMEOUT` | `900` (15분) | 타겟이 시작한 에뮬레이터가 자체적으로 중지되기 전 API 호출 없이 대기하는 초입니다. 타겟이 시작한 것에만 적용됩니다. 수동으로 시작한 에뮬레이터는 지정한 값을 유지합니다. |
+| `AWS_EMULATOR_STARTUP_TIMEOUT` | `60` | 새로 시작된 에뮬레이터가 헬스 라우트에 응답할 때까지 대기하는 초입니다. 머신에서 첫 시작이 그보다 느리면 늘리세요. |
+| `AWS_EMULATOR_LOG` | 설정 해제됨 | 에뮬레이터가 로그하는 내용(API 호출당 한 줄)을 타겟의 stderr로 복사하려면 아무 값이나 설정하세요. 이 타겟이 시작한 에뮬레이터에만 해당됩니다: 연결한 에뮬레이터에는 알지 못하는 로그 파일이 있습니다. 설정하지 않으면 로그는 파일에만 작성됩니다. |
 | `AWS_REGION` | `us-east-1` | 모든 리전이 작동하며 에뮬레이터는 한 번에 하나씩 제공합니다. AWS는 `us-west-2`에 대해 동작을 확인하고 글로벌 서비스는 `us-east-1`에 대해 확인합니다([Limitations](https://docs.aws.amazon.com/emulator/latest/userguide/what-is-service.html#what-is-limits)). |
 
 ### 여러 프로젝트, 하나의 에뮬레이터
 
-첫 번째 `emulate` 타겟만 에뮬레이터를 시작합니다. 나머지는 헬스 라우트에서 이를 찾아 연결합니다. 하나의 `local-runtime-config` 애플리케이션을 공유하며 각각은 시작한 것만 중지합니다. 수동으로, 컨테이너에서 또는 다른 터미널에서 시작한 에뮬레이터는 타겟에 의해 중지되지 않습니다.
+첫 번째 `emulate` 타겟만 에뮬레이터를 시작합니다. 나머지는 헬스 라우트에서 이를 찾아 연결합니다. 하나의 `local-runtime-config` 애플리케이션을 공유하며 **그 중 어느 것도 중지하지 않습니다** — 시작한 것도, 다른 터미널이나 컨테이너에서 수동으로 시작한 것도 중지하지 않습니다. 따라서 하나의 타겟을 중지해도 다른 모든 타겟은 계속 작동합니다.
+
+타겟이 시작한 에뮬레이터를 최종적으로 중지하는 것은 자체 유휴 타임아웃입니다: API 호출 없이 15분, 또는 `AWS_EMULATOR_IDLE_TIMEOUT`이 지정한 시간입니다. 그 시간 동안 아무것도 AWS를 호출하지 않으면 타겟이 여전히 실행 중이어도 발생할 수 있습니다 — 그러면 다음 호출이 실패하고 타겟을 다시 실행하면 새 에뮬레이터가 시작됩니다. 그런 방식으로 작업하는 경우 타임아웃을 늘리세요.
 
 워크스페이스의 루트 `package.json`에는 `dev` 스크립트 옆에 `emulate` 스크립트가 있으므로 타겟이 있는 모든 프로젝트를 한 번에 시작할 수 있습니다:
 
 <PackageManagerShortCommand commands={["emulate"]} />
+
+여러 개를 한 번에 시작해도 괜찮습니다: 모두 헬스 라우트를 놓치고 모두 하나를 시작하며, 그 중 하나가 포트 9297을 획득하고 나머지는 승자가 정상임을 확인하고 연결합니다.
 
 ## 프로젝트가 호출하는 리소스
 
@@ -187,14 +196,34 @@ IP 주소를 사용하면 SDK는 버킷 이름을 경로에 유지하고 요청�
 ## 에뮬레이터가 수행하지 않는 것
 
 - **IAM을 확인하지 않습니다.** 권한은 AWS가 평가하는 방식으로 평가되지 않으므로 AWS가 거부할 호출이 여기서 성공할 수 있습니다. 에뮬레이터에 대해 실행하는 것은 생성된 인프라의 최소 권한 부여가 올바른지에 대해 아무것도 말하지 않습니다. 실제 배포만이 그렇게 합니다.
-- **언어 모델을 실행하지 않습니다.** Amazon Bedrock `Converse`는 모든 프롬프트에 대해 동일한 텍스트를 반환하며 모델 이름을 지정하여 이를 알립니다: `No language model runs in this emulator. <model-id> generated no text for this request. The request carried 1 message(s) and 7 input token(s).` 에뮬레이터를 가리키는 에이전트는 시작하고 응답하지만 답변 대신 해당 알림이 표시됩니다.
+- **언어 모델을 실행하지 않습니다.** Amazon Bedrock `Converse`는 모든 프롬프트에 대해 동일한 텍스트를 반환하며 모델 이름을 지정하여 이를 알립니다: `No language model runs in this emulator. <model-id> generated no text for this request. The request carried 1 message(s) and 7 input token(s).` 에뮬레이터를 가리키는 에이전트는 시작하고 응답하지만 답변 대신 해당 알림이 표시됩니다. 1.0.1111에서 측정되었습니다.
 - **웹사이트 로그인이 작동하지 않습니다.** 에뮬레이터의 Amazon Cognito API는 사용자 풀, 클라이언트 및 도메인을 생성하고 `InitiateAuth`는 유효한 토큰을 반환하지만 에뮬레이터 1.0.665에서는 자체 OpenID Connect 검색 문서가 광고하는 Hosted UI를 제공하지 않습니다. `ts#react-website#auth`가 브라우저에 보내는 로그인 리디렉션은 404를 반환하므로 웹사이트가 렌더링되지 않습니다.
 - **인프라를 배포할 것으로 기대하지 마세요.** AWS는 [AWS CloudFormation, Terraform 및 AWS CDK를 포함한 코드형 인프라 도구에 대한 지원이 서비스에 따라 다릅니다](https://docs.aws.amazon.com/emulator/latest/userguide/fidelity.html#fidelity-terms)라고 명시하며, 각 [릴리스](https://github.com/aws/aws-emulator/releases)와 함께 서비스별 충실도 점수를 게시합니다 — 스택이 생성하는 서비스에 대해 확인하세요. 1.0.665에서 측정한 결과 `cdk bootstrap`은 성공하지만 `ts#infra`가 생성하는 스택은 배포에 실패하고, `terraform apply`는 모든 S3 버킷이 실패하기 전에 52개 리소스 중 36개를 생성했습니다. `ts#infra` 및 `terraform#project`를 실제 계정에 배포하세요.
-- **중지되면 모든 것이 손실됩니다.** 상태는 메모리에 있고 재설정 라우트가 없으므로 AppConfig 애플리케이션, 테이블 및 항목은 `--idle-timeout`이 트리거하는 중지를 포함하여 중지 후 사라집니다. `emulate` 타겟은 매번 실행할 때마다 런타임 구성을 다시 게시합니다. 수동으로 생성한 리소스는 다시 생성해야 합니다.
+- **중지되면 모든 것이 손실됩니다.** 상태는 메모리에 있고 재설정 라우트가 없으므로 AppConfig 애플리케이션, 테이블 및 항목은 유휴 타임아웃이 트리거하는 중지를 포함하여 중지 후 사라집니다. `emulate` 타겟은 변경된 경우 런타임 구성을 다시 게시합니다. 수동으로 생성한 리소스는 다시 생성해야 합니다.
 - **에뮬레이터당 하나의 계정과 하나의 리전.** 둘 이상의 리전을 사용하려면 다른 포트에서 리전당 하나의 에뮬레이터를 실행하고 `AWS_EMULATOR_PORT`로 각 타겟을 하나씩 가리키세요.
 
 ## 에뮬레이터 중지
 
-`emulate` 타겟을 중지하면 시작한 에뮬레이터가 중지됩니다. 직접 시작한 에뮬레이터는 계속 실행됩니다: 터미널에서 `Ctrl+C`를 누르거나 `SIGTERM`을 보내세요. 깔끔하게 중지되고 `~/.aws/emulator/<port>/` 아래에 작성한 파일을 삭제하며 모든 에뮬레이트된 리소스를 폐기합니다. `--idle-timeout <seconds>`는 API 호출 없이 그만큼 오래 지나면 중지하며, 잊어버린 에뮬레이터가 계속 실행되지 않도록 설정할 가치가 있습니다.
+어떤 `emulate` 타겟도 에뮬레이터를 중지하지 않으므로 타겟을 중지해도 에뮬레이터는 계속 실행되며 직접 중지해야 합니다. 일반적으로 원하는 순서대로 세 가지 방법이 있습니다:
+
+<Steps>
+1. **그대로 두세요.** API 호출 없이 15분 후에 자체적으로 중지되고, `~/.aws/emulator/<port>/` 아래에 작성한 파일을 삭제하며, 모든 에뮬레이트된 리소스를 폐기합니다.
+
+2. **지금 중지하세요.** 타겟은 에뮬레이터를 시작할 때 프로세스 ID를 출력하며, `--idle-timeout`을 제외하고 `SIGTERM`이 깔끔한 중지입니다:
+
+   ```bash
+   pkill -f 'aws-emulator.*--port 9297'
+   ```
+
+   자체 터미널에서 수동으로 시작한 에뮬레이터는 거기서 `Ctrl+C`를 누르세요. 컨테이너의 에뮬레이터는 `docker stop`을 사용하세요.
+
+3. **아무것도 남지 않았는지 확인하세요.** 에뮬레이터 자체의 파일이 증거입니다: 깔끔한 중지 후 `~/.aws/emulator/9297/`는 비어 있습니다.
+
+   ```bash
+   ls ~/.aws/emulator/9297/
+   ```
+</Steps>
+
+어떤 종류의 중지든 에뮬레이터의 모든 것을 폐기하므로 다음 `emulate` 실행은 런타임 구성을 다시 게시하고 기여자가 생성하는 모든 것을 다시 생성합니다. 수동으로 만든 리소스는 다시 만들어야 합니다.
 
 패키지를 제거하려면 [To uninstall AWS Emulator](https://docs.aws.amazon.com/emulator/latest/userguide/getting-started-linux.html#getting-started-linux-uninstall)를 참조하세요.
