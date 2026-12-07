@@ -1,7 +1,15 @@
 import { spawn, type ChildProcess } from 'child_process';
-import { existsSync, readFileSync } from 'fs';
+import {
+  closeSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  readSync,
+  statSync,
+} from 'fs';
 import { request } from 'https';
-import { homedir } from 'os';
+import { constants, homedir } from 'os';
 import { join } from 'path';
 
 /**
@@ -10,6 +18,50 @@ import { join } from 'path';
  * `AWS_EMULATOR_PORT`, which is also the way to run one emulator per Region.
  */
 export const DEFAULT_EMULATOR_PORT = 9297;
+
+/**
+ * How long an emulator this script starts runs without an API call before it
+ * stops itself. No target ever stops an emulator, because other targets may be
+ * attached to it, so this is what eventually shuts an idle one down. Override
+ * it with `AWS_EMULATOR_IDLE_TIMEOUT`.
+ */
+export const DEFAULT_IDLE_TIMEOUT_SECONDS = 900;
+
+/** Seconds to wait for a newly started emulator to answer its health route. */
+export const DEFAULT_STARTUP_TIMEOUT_SECONDS = 60;
+
+/** A whole-number setting from the environment, so a typo fails by name. */
+export const positiveIntegerFromEnv = (
+  name: string,
+  fallback: number,
+  env: NodeJS.ProcessEnv = process.env,
+): number => {
+  const raw = env[name];
+  if (raw === undefined || raw === '') {
+    return fallback;
+  }
+  const value = Number(raw);
+  if (!Number.isInteger(value) || value <= 0) {
+    throw new Error(`${name} must be a positive integer, but is '${raw}'.`);
+  }
+  return value;
+};
+
+/**
+ * The code a target reports for a child that has exited. A child killed by a
+ * signal carries no exit code, and reporting 0 for it would make a crashed
+ * server look like a clean stop.
+ */
+export const childExitCode = (
+  code: number | null,
+  signal: NodeJS.Signals | null,
+): number => {
+  if (typeof code === 'number') {
+    return code;
+  }
+  const number = signal ? constants.signals[signal] : undefined;
+  return number ? 128 + number : 1;
+};
 
 /** Files the emulator writes while it runs, and deletes when it stops cleanly. */
 export interface EmulatorPaths {
@@ -29,11 +81,12 @@ export const emulatorPaths = (port: number): EmulatorPaths => {
   };
 };
 
-/** An emulator this process can talk to, and whether this process owns it. */
+/** An emulator this process can talk to. No target ever stops one. */
 export interface RunningEmulator {
-  /** True when this process started the emulator, so it is ours to stop. */
+  /** True when this process started the emulator rather than attaching to one. */
   readonly started: boolean;
-  stop(): void;
+  /** Where the emulator writes its output, for one this process started. */
+  readonly logPath?: string;
 }
 
 const HEALTH_TIMEOUT_MS = 2000;
@@ -74,12 +127,6 @@ export const isEmulatorHealthy = async (port: number): Promise<boolean> => {
   });
 };
 
-export interface StartEmulatorOptions {
-  readonly port: number;
-  /** Seconds to wait for a newly started emulator to answer its health route. */
-  readonly startupTimeoutSeconds?: number;
-}
-
 const INSTALL_HINT = [
   'aws-emulator was not found on your PATH.',
   'Install it from https://docs.aws.amazon.com/emulator/latest/userguide/getting-started-linux.html,',
@@ -88,22 +135,42 @@ const INSTALL_HINT = [
   'Set AWS_EMULATOR_BINARY to run a copy that is not on your PATH.',
 ].join('\n');
 
-/**
- * Attaches to an emulator already answering on this port, and starts one only
- * when none is. The caller stops what this started and leaves anything else
- * running, so several targets can share one emulator and the one a user started
- * by hand outlives the target.
- */
-export const startOrReuseEmulator = async ({
-  port,
-  startupTimeoutSeconds = 60,
-}: StartEmulatorOptions): Promise<RunningEmulator> => {
-  if (await isEmulatorHealthy(port)) {
-    console.log(`Reusing the AWS Emulator already running on port ${port}`);
-    return { started: false, stop: () => {} };
-  }
+export interface LaunchEmulatorOptions {
+  readonly port: number;
+  /** Directory the emulator's output is written to. */
+  readonly cacheDir: string;
+  readonly idleTimeoutSeconds: number;
+}
 
+/** An emulator this process started, and what can still be read about it. */
+export interface EmulatorLaunch {
+  readonly binary: string;
+  readonly logPath: string;
+  readonly pid: number | undefined;
+  /** What the emulator has written since this launch. */
+  readLog(): string;
+  hasExited(): boolean;
+  /** The failure to spawn the binary at all, if there was one. */
+  error(): Error | undefined;
+}
+
+/**
+ * Starts the emulator in its own process group, with its output going to a file
+ * rather than to a pipe this process holds. Both are what let it outlive the
+ * target: a pipe would close when the target exits, and `Ctrl+C` in the
+ * target's terminal would otherwise reach the emulator too.
+ */
+export const launchEmulator = ({
+  port,
+  cacheDir,
+  idleTimeoutSeconds,
+}: LaunchEmulatorOptions): EmulatorLaunch => {
   const binary = process.env.AWS_EMULATOR_BINARY || 'aws-emulator';
+  mkdirSync(cacheDir, { recursive: true });
+  const logPath = join(cacheDir, `emulator-${port}.log`);
+  const offset = existsSync(logPath) ? statSync(logPath).size : 0;
+  const logFd = openSync(logPath, 'a');
+
   let child: ChildProcess;
   try {
     child = spawn(
@@ -116,19 +183,19 @@ export const startOrReuseEmulator = async ({
         '127.0.0.1',
         '--port',
         String(port),
+        // Left running for whatever else attaches to it, so it has to stop
+        // itself once nothing is calling it.
+        '--idle-timeout',
+        String(idleTimeoutSeconds),
       ],
-      { stdio: ['ignore', 'pipe', 'pipe'] },
+      { detached: true, stdio: ['ignore', logFd, logFd] },
     );
   } catch {
+    closeSync(logFd);
     throw new Error(INSTALL_HINT);
   }
-
-  let output = '';
-  const collect = (chunk: Buffer) => {
-    output += chunk.toString();
-  };
-  child.stdout?.on('data', collect);
-  child.stderr?.on('data', collect);
+  child.unref();
+  closeSync(logFd);
 
   let spawnError: Error | undefined;
   let exited = false;
@@ -139,30 +206,144 @@ export const startOrReuseEmulator = async ({
     exited = true;
   });
 
+  return {
+    binary,
+    logPath,
+    pid: child.pid,
+    readLog: () => {
+      try {
+        return readFileSync(logPath).subarray(offset).toString().trim();
+      } catch {
+        return '';
+      }
+    },
+    hasExited: () => exited,
+    error: () => spawnError,
+  };
+};
+
+/**
+ * Writes what the emulator logs from here on to this process's stderr, so a
+ * misbehaving emulator can be watched while a target runs. Only an emulator
+ * this process started has a log file it knows about.
+ */
+export const followLog = (logPath: string): void => {
+  let position = existsSync(logPath) ? statSync(logPath).size : 0;
+  const timer = setInterval(() => {
+    let size: number;
+    try {
+      size = statSync(logPath).size;
+    } catch {
+      return;
+    }
+    if (size <= position) {
+      return;
+    }
+    const fd = openSync(logPath, 'r');
+    try {
+      const buffer = Buffer.alloc(size - position);
+      const read = readSync(fd, buffer, 0, buffer.length, position);
+      position = size;
+      process.stderr.write(buffer.subarray(0, read));
+    } finally {
+      closeSync(fd);
+    }
+  }, 500);
+  // Never a reason for the target to stay alive.
+  timer.unref();
+};
+
+export interface StartEmulatorOptions {
+  readonly port: number;
+  /** Directory the emulator's log file is written to. */
+  readonly cacheDir: string;
+  readonly startupTimeoutSeconds?: number;
+  readonly idleTimeoutSeconds?: number;
+  /** The health probe, overridable so the decision below can be tested. */
+  readonly probe?: (port: number) => Promise<boolean>;
+  /** How an emulator is started, overridable for the same reason. */
+  readonly launch?: (options: LaunchEmulatorOptions) => EmulatorLaunch;
+}
+
+/**
+ * Attaches to an emulator already answering on this port, and starts one only
+ * when none is. Nothing here ever stops one: several targets share an emulator,
+ * and it deletes its credentials and certificate when it stops, so stopping it
+ * would take AWS away from every other target attached to it. One this script
+ * starts shuts itself down after `idleTimeoutSeconds` without an API call.
+ */
+export const startOrReuseEmulator = async ({
+  port,
+  cacheDir,
+  startupTimeoutSeconds = positiveIntegerFromEnv(
+    'AWS_EMULATOR_STARTUP_TIMEOUT',
+    DEFAULT_STARTUP_TIMEOUT_SECONDS,
+  ),
+  idleTimeoutSeconds = positiveIntegerFromEnv(
+    'AWS_EMULATOR_IDLE_TIMEOUT',
+    DEFAULT_IDLE_TIMEOUT_SECONDS,
+  ),
+  probe = isEmulatorHealthy,
+  launch = launchEmulator,
+}: StartEmulatorOptions): Promise<RunningEmulator> => {
+  const reuse = (): RunningEmulator => {
+    console.log(`Reusing the AWS Emulator already running on port ${port}`);
+    return { started: false };
+  };
+
+  if (await probe(port)) {
+    return reuse();
+  }
+
+  const emulator = launch({ port, cacheDir, idleTimeoutSeconds });
+
   const deadline = Date.now() + startupTimeoutSeconds * 1000;
   for (;;) {
-    if (await isEmulatorHealthy(port)) {
-      console.log(`AWS Emulator listening on https://127.0.0.1:${port}`);
-      return { started: true, stop: () => child.kill('SIGTERM') };
+    if (await probe(port)) {
+      // An emulator answering after this process's own child is gone belongs to
+      // whoever won the port, so this target has started nothing.
+      if (emulator.hasExited()) {
+        return reuse();
+      }
+      console.log(
+        `AWS Emulator listening on https://127.0.0.1:${port}, stopping itself after ${idleTimeoutSeconds}s with no API call. Its output is in ${emulator.logPath}`,
+      );
+      if (process.env.AWS_EMULATOR_LOG) {
+        followLog(emulator.logPath);
+      }
+      return { started: true, logPath: emulator.logPath };
     }
+
+    const spawnError = emulator.error();
     if (spawnError) {
       throw new Error(
         (spawnError as NodeJS.ErrnoException).code === 'ENOENT'
           ? INSTALL_HINT
-          : `Could not start ${binary}: ${spawnError.message}`,
+          : `Could not start ${emulator.binary}: ${spawnError.message}`,
       );
     }
-    if (exited) {
+
+    if (emulator.hasExited()) {
+      // Two targets starting at once both miss the health route and both spawn
+      // one: the loser exits with the port in use while the winner serves.
+      if (await probe(port)) {
+        return reuse();
+      }
       throw new Error(
-        `${binary} exited before it was ready. Its output was:\n${output.trim()}`,
+        `${emulator.binary} exited before it was ready. Its output was:\n${emulator.readLog()}`,
       );
     }
+
     if (Date.now() > deadline) {
-      child.kill('SIGTERM');
       throw new Error(
-        `${binary} did not answer https://127.0.0.1:${port}/__admin/health within ${startupTimeoutSeconds}s. Its output was:\n${output.trim()}`,
+        [
+          `${emulator.binary} did not answer https://127.0.0.1:${port}/__admin/health within ${startupTimeoutSeconds}s.`,
+          `It was left running as process ${emulator.pid}; raise AWS_EMULATOR_STARTUP_TIMEOUT if it is only slow to start, or stop it with 'kill ${emulator.pid}'.`,
+          `Its output was:\n${emulator.readLog()}`,
+        ].join('\n'),
       );
     }
+
     await new Promise((resolve) => setTimeout(resolve, 500));
   }
 };

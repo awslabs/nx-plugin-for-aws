@@ -3,7 +3,6 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { relative } from 'node:path';
 import {
   generateFiles,
   joinPathFragments,
@@ -19,6 +18,7 @@ import {
 } from './declared-dependencies.js';
 import { addDependenciesToPackageJson } from './dependencies.js';
 import { esmVars } from './module-format.js';
+import { toProjectRelativePath } from './paths.js';
 import {
   PACKAGES_DIR,
   SHARED_SCRIPTS_DIR,
@@ -80,6 +80,27 @@ export async function sharedEmulatorScriptsGenerator<
 const SHELL_SYNTAX = /[|&;<>$`(){}[\]*?!~"'\\]/;
 
 /**
+ * Why this `serve` target cannot be wrapped, or undefined when it can. One
+ * decision for both callers: the generator throws on it, because vending a
+ * target that fails at run time is worse than refusing to write one, and the
+ * migration reports it through `nextSteps` and leaves the project alone,
+ * because a migration must not abort part-way through a workspace.
+ */
+export const emulateTargetBlocker = (
+  serve: TargetConfiguration | undefined,
+): string | undefined => {
+  const commands = serve?.options?.commands;
+  if (!Array.isArray(commands) || commands.length !== 1) {
+    return `its 'serve' target must run exactly one command`;
+  }
+  const [command] = commands;
+  if (typeof command !== 'string' || SHELL_SYNTAX.test(command)) {
+    return `its 'serve' command must be a plain command with no shell syntax, but is '${String(command)}'`;
+  }
+  return undefined;
+};
+
+/**
  * The project's serve command, as an argv the emulator script can spawn without
  * a second shell. A serve target the wrapper cannot carry is a generator bug
  * rather than something to leave half-working in a user's workspace, so this
@@ -89,19 +110,13 @@ const serveCommand = (
   projectName: string,
   serve: TargetConfiguration | undefined,
 ): string => {
-  const commands = serve?.options?.commands;
-  if (!Array.isArray(commands) || commands.length !== 1) {
+  const blocker = emulateTargetBlocker(serve);
+  if (blocker) {
     throw new Error(
-      `Cannot add an '${EMULATE_TARGET}' target to ${projectName}: its 'serve' target must run exactly one command.`,
+      `Cannot add an '${EMULATE_TARGET}' target to ${projectName}: ${blocker}.`,
     );
   }
-  const [command] = commands;
-  if (typeof command !== 'string' || SHELL_SYNTAX.test(command)) {
-    throw new Error(
-      `Cannot add an '${EMULATE_TARGET}' target to ${projectName}: its 'serve' command must be a plain command with no shell syntax, but is '${String(command)}'.`,
-    );
-  }
-  return command;
+  return serve.options.commands[0] as string;
 };
 
 export interface AddEmulateTargetOptions {
@@ -117,9 +132,15 @@ export interface AddEmulateTargetOptions {
  * endpoint, the credentials it generates, its certificate, the AppConfig
  * application the generated code reads, and clearing `LOCAL_DEV` so the vended
  * clients take their deployed branch — is the vended script's job, so a
- * generator adding this target carries none of it.
+ * generator adding this target carries none of it. The script sets those
+ * through the environment, which every AWS SDK reads, so a Python or CLI serve
+ * command reaches the emulator through the same path a Node one does.
  *
  * Call it after any surgery on `serve`, so the command it reads is final.
+ *
+ * The scripts themselves are written `KeepExisting`, so a later change to one
+ * of them does not reach a workspace that already has it: that change needs its
+ * own migration, anchored on the text as shipped (see CONTRIBUTING, Migrations).
  */
 export async function addEmulateTarget<const D extends DependencyDeclaration>(
   tree: Tree,
@@ -134,18 +155,27 @@ export async function addEmulateTarget<const D extends DependencyDeclaration>(
     forDependencies<typeof SHARED_EMULATOR_SCRIPTS_DEPENDENCIES>(declaration),
   );
 
-  const emulatorDir = relative(
-    project.root,
+  // Posix separators whatever the host, so a workspace generated on Windows
+  // commits the same command as one generated on Linux or macOS.
+  const emulatorDir = toProjectRelativePath(
+    project,
     joinPathFragments(PACKAGES_DIR, SHARED_SCRIPTS_DIR, 'src', 'emulator'),
   );
 
+  const existing = project.targets[EMULATE_TARGET];
+
   project.targets[EMULATE_TARGET] = {
-    // Anything a connection generator added, such as a dependsOn fanning out to
-    // a connected project, survives a re-run.
-    ...project.targets[EMULATE_TARGET],
+    // Anything a connection generator added survives a re-run, including an
+    // option of its own and an extra env entry. This generator owns `commands`
+    // and whatever `serve` itself sets.
+    ...existing,
     ...serve,
     options: {
+      ...existing?.options,
       ...serve.options,
+      ...((existing?.options?.env || serve.options?.env) && {
+        env: { ...existing?.options?.env, ...serve.options?.env },
+      }),
       commands: [`tsx ${emulatorDir}/emulate.ts ${command}`],
     },
   };

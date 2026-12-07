@@ -19,6 +19,13 @@ export interface EmulatorContext {
  * A project that needs resources or runtime configuration in the emulator.
  * Each file in \`contributors/\` default-exports one of these, and they run with
  * the emulator healthy and before the runtime configuration is published.
+ *
+ * Contributors are workspace-scoped, not project-scoped: this directory is
+ * shared, so every project's \`emulate\` target runs every contributor in it and
+ * publishes every namespace. One emulator holds one set of resources, which is
+ * what makes a project reach a table another project owns, and it means a
+ * workspace with three APIs and two tables creates each table three times — the
+ * creations are idempotent, so that costs time rather than correctness.
  */
 export interface EmulatorContributor {
   readonly name: string;
@@ -86,10 +93,12 @@ import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { loadContributors, type EmulatorContext } from './contributors.js';
 import {
+  childExitCode,
   DEFAULT_EMULATOR_PORT,
+  positiveIntegerFromEnv,
   startOrReuseEmulator,
 } from './emulator.js';
-import { resolveEnvironment } from './environment.js';
+import { clearAwsEnvironment, resolveEnvironment } from './environment.js';
 import { publishRuntimeConfig } from './runtime-config.js';
 
 const scriptDir = dirname(fileURLToPath(import.meta.url));
@@ -107,78 +116,78 @@ const main = async (): Promise<void> => {
   // AWS_EMULATOR_PORT overrides the emulator's own default of 9297
   // (DEFAULT_EMULATOR_PORT). The emulator keeps its files in
   // ~/.aws/emulator/<port>/, so each port is a separate emulator.
-  const port = Number(process.env.AWS_EMULATOR_PORT || DEFAULT_EMULATOR_PORT);
+  const port = positiveIntegerFromEnv(
+    'AWS_EMULATOR_PORT',
+    DEFAULT_EMULATOR_PORT,
+  );
   const workspaceRoot = process.env.NX_WORKSPACE_ROOT || process.cwd();
   const cacheDir = join(workspaceRoot, 'node_modules', '.cache', 'aws-emulator');
 
-  const emulator = await startOrReuseEmulator({ port });
+  await startOrReuseEmulator({ port, cacheDir });
 
-  try {
-    const { endpoint, region, caCertificate, env } = resolveEnvironment({
-      port,
-      cacheDir,
-      baseEnv: process.env,
-    });
+  const { endpoint, region, caCertificate, env } = resolveEnvironment({
+    port,
+    cacheDir,
+    baseEnv: process.env,
+  });
 
-    // This process makes the AppConfig calls itself, so its own credential and
-    // Region resolution has to point at the emulator too. NODE_EXTRA_CA_CERTS
-    // is read when Node starts, so the certificate goes to the client directly.
-    Object.assign(process.env, {
-      AWS_SHARED_CREDENTIALS_FILE: env.AWS_SHARED_CREDENTIALS_FILE,
-      AWS_CONFIG_FILE: env.AWS_CONFIG_FILE,
-      AWS_EC2_METADATA_DISABLED: 'true',
-    });
-    const client = new AppConfigClient({
-      endpoint,
-      region,
-      requestHandler: { httpsAgent: { ca: caCertificate } },
-    });
+  // This process makes the AppConfig calls itself, so its own environment goes
+  // through the same list as the child's: a key or a profile left in the shell
+  // outranks the credentials file the emulator wrote, and the emulator rejects
+  // a request signed with anything but its own key. NODE_EXTRA_CA_CERTS is read
+  // when Node starts, so the certificate goes to the client directly.
+  clearAwsEnvironment(process.env);
+  Object.assign(process.env, {
+    AWS_SHARED_CREDENTIALS_FILE: env.AWS_SHARED_CREDENTIALS_FILE,
+    AWS_CONFIG_FILE: env.AWS_CONFIG_FILE,
+    AWS_EC2_METADATA_DISABLED: 'true',
+  });
+  const client = new AppConfigClient({
+    endpoint,
+    region,
+    requestHandler: { httpsAgent: { ca: caCertificate } },
+  });
 
-    const context: EmulatorContext = {
-      endpoint,
-      region,
-      caCertificate,
-      runtimeConfig: {},
-    };
-    for (const contributor of await loadContributors(
-      join(scriptDir, 'contributors'),
-    )) {
-      await contributor.contribute(context);
-    }
-
-    const applicationId = await publishRuntimeConfig({
-      client,
-      applicationName: APPLICATION_NAME,
-      namespaces: context.runtimeConfig,
-    });
-
-    const child = spawn(command, args, {
-      stdio: 'inherit',
-      env: { ...env, RUNTIME_CONFIG_APP_ID: applicationId },
-    });
-
-    let stopping = false;
-    const shutdown = (code: number) => {
-      if (stopping) return;
-      stopping = true;
-      child.kill('SIGTERM');
-      // Only an emulator this process started is stopped; one that was already
-      // running belongs to whoever started it.
-      emulator.stop();
-      process.exit(code);
-    };
-    for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) {
-      process.on(signal, () => shutdown(0));
-    }
-    child.on('error', (error) => {
-      console.error(error.message);
-      shutdown(1);
-    });
-    child.on('exit', (code) => shutdown(code ?? 0));
-  } catch (error) {
-    emulator.stop();
-    throw error;
+  const context: EmulatorContext = {
+    endpoint,
+    region,
+    caCertificate,
+    runtimeConfig: {},
+  };
+  for (const contributor of await loadContributors(
+    join(scriptDir, 'contributors'),
+  )) {
+    await contributor.contribute(context);
   }
+
+  const applicationId = await publishRuntimeConfig({
+    client,
+    applicationName: APPLICATION_NAME,
+    namespaces: context.runtimeConfig,
+  });
+
+  const child = spawn(command, args, {
+    stdio: 'inherit',
+    env: { ...env, RUNTIME_CONFIG_APP_ID: applicationId },
+  });
+
+  let stopping = false;
+  // Only the server this target started is stopped. The emulator is left
+  // running for whatever else is attached to it, and stops itself when idle.
+  const shutdown = (code: number) => {
+    if (stopping) return;
+    stopping = true;
+    child.kill('SIGTERM');
+    process.exit(code);
+  };
+  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) {
+    process.on(signal, () => shutdown(0));
+  }
+  child.on('error', (error) => {
+    console.error(error.message);
+    shutdown(1);
+  });
+  child.on('exit', (code, signal) => shutdown(childExitCode(code, signal)));
 };
 
 main().catch((error: unknown) => {
@@ -190,9 +199,17 @@ main().catch((error: unknown) => {
 
 exports[`shared emulator scripts > the vended scripts > should match the vended scripts > packages/common/scripts/src/emulator/emulator.ts 1`] = `
 "import { spawn, type ChildProcess } from 'child_process';
-import { existsSync, readFileSync } from 'fs';
+import {
+  closeSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  readSync,
+  statSync,
+} from 'fs';
 import { request } from 'https';
-import { homedir } from 'os';
+import { constants, homedir } from 'os';
 import { join } from 'path';
 
 /**
@@ -201,6 +218,50 @@ import { join } from 'path';
  * \`AWS_EMULATOR_PORT\`, which is also the way to run one emulator per Region.
  */
 export const DEFAULT_EMULATOR_PORT = 9297;
+
+/**
+ * How long an emulator this script starts runs without an API call before it
+ * stops itself. No target ever stops an emulator, because other targets may be
+ * attached to it, so this is what eventually shuts an idle one down. Override
+ * it with \`AWS_EMULATOR_IDLE_TIMEOUT\`.
+ */
+export const DEFAULT_IDLE_TIMEOUT_SECONDS = 900;
+
+/** Seconds to wait for a newly started emulator to answer its health route. */
+export const DEFAULT_STARTUP_TIMEOUT_SECONDS = 60;
+
+/** A whole-number setting from the environment, so a typo fails by name. */
+export const positiveIntegerFromEnv = (
+  name: string,
+  fallback: number,
+  env: NodeJS.ProcessEnv = process.env,
+): number => {
+  const raw = env[name];
+  if (raw === undefined || raw === '') {
+    return fallback;
+  }
+  const value = Number(raw);
+  if (!Number.isInteger(value) || value <= 0) {
+    throw new Error(\`\${name} must be a positive integer, but is '\${raw}'.\`);
+  }
+  return value;
+};
+
+/**
+ * The code a target reports for a child that has exited. A child killed by a
+ * signal carries no exit code, and reporting 0 for it would make a crashed
+ * server look like a clean stop.
+ */
+export const childExitCode = (
+  code: number | null,
+  signal: NodeJS.Signals | null,
+): number => {
+  if (typeof code === 'number') {
+    return code;
+  }
+  const number = signal ? constants.signals[signal] : undefined;
+  return number ? 128 + number : 1;
+};
 
 /** Files the emulator writes while it runs, and deletes when it stops cleanly. */
 export interface EmulatorPaths {
@@ -220,11 +281,12 @@ export const emulatorPaths = (port: number): EmulatorPaths => {
   };
 };
 
-/** An emulator this process can talk to, and whether this process owns it. */
+/** An emulator this process can talk to. No target ever stops one. */
 export interface RunningEmulator {
-  /** True when this process started the emulator, so it is ours to stop. */
+  /** True when this process started the emulator rather than attaching to one. */
   readonly started: boolean;
-  stop(): void;
+  /** Where the emulator writes its output, for one this process started. */
+  readonly logPath?: string;
 }
 
 const HEALTH_TIMEOUT_MS = 2000;
@@ -265,12 +327,6 @@ export const isEmulatorHealthy = async (port: number): Promise<boolean> => {
   });
 };
 
-export interface StartEmulatorOptions {
-  readonly port: number;
-  /** Seconds to wait for a newly started emulator to answer its health route. */
-  readonly startupTimeoutSeconds?: number;
-}
-
 const INSTALL_HINT = [
   'aws-emulator was not found on your PATH.',
   'Install it from https://docs.aws.amazon.com/emulator/latest/userguide/getting-started-linux.html,',
@@ -279,22 +335,42 @@ const INSTALL_HINT = [
   'Set AWS_EMULATOR_BINARY to run a copy that is not on your PATH.',
 ].join('\\n');
 
-/**
- * Attaches to an emulator already answering on this port, and starts one only
- * when none is. The caller stops what this started and leaves anything else
- * running, so several targets can share one emulator and the one a user started
- * by hand outlives the target.
- */
-export const startOrReuseEmulator = async ({
-  port,
-  startupTimeoutSeconds = 60,
-}: StartEmulatorOptions): Promise<RunningEmulator> => {
-  if (await isEmulatorHealthy(port)) {
-    console.log(\`Reusing the AWS Emulator already running on port \${port}\`);
-    return { started: false, stop: () => {} };
-  }
+export interface LaunchEmulatorOptions {
+  readonly port: number;
+  /** Directory the emulator's output is written to. */
+  readonly cacheDir: string;
+  readonly idleTimeoutSeconds: number;
+}
 
+/** An emulator this process started, and what can still be read about it. */
+export interface EmulatorLaunch {
+  readonly binary: string;
+  readonly logPath: string;
+  readonly pid: number | undefined;
+  /** What the emulator has written since this launch. */
+  readLog(): string;
+  hasExited(): boolean;
+  /** The failure to spawn the binary at all, if there was one. */
+  error(): Error | undefined;
+}
+
+/**
+ * Starts the emulator in its own process group, with its output going to a file
+ * rather than to a pipe this process holds. Both are what let it outlive the
+ * target: a pipe would close when the target exits, and \`Ctrl+C\` in the
+ * target's terminal would otherwise reach the emulator too.
+ */
+export const launchEmulator = ({
+  port,
+  cacheDir,
+  idleTimeoutSeconds,
+}: LaunchEmulatorOptions): EmulatorLaunch => {
   const binary = process.env.AWS_EMULATOR_BINARY || 'aws-emulator';
+  mkdirSync(cacheDir, { recursive: true });
+  const logPath = join(cacheDir, \`emulator-\${port}.log\`);
+  const offset = existsSync(logPath) ? statSync(logPath).size : 0;
+  const logFd = openSync(logPath, 'a');
+
   let child: ChildProcess;
   try {
     child = spawn(
@@ -307,19 +383,19 @@ export const startOrReuseEmulator = async ({
         '127.0.0.1',
         '--port',
         String(port),
+        // Left running for whatever else attaches to it, so it has to stop
+        // itself once nothing is calling it.
+        '--idle-timeout',
+        String(idleTimeoutSeconds),
       ],
-      { stdio: ['ignore', 'pipe', 'pipe'] },
+      { detached: true, stdio: ['ignore', logFd, logFd] },
     );
   } catch {
+    closeSync(logFd);
     throw new Error(INSTALL_HINT);
   }
-
-  let output = '';
-  const collect = (chunk: Buffer) => {
-    output += chunk.toString();
-  };
-  child.stdout?.on('data', collect);
-  child.stderr?.on('data', collect);
+  child.unref();
+  closeSync(logFd);
 
   let spawnError: Error | undefined;
   let exited = false;
@@ -330,30 +406,144 @@ export const startOrReuseEmulator = async ({
     exited = true;
   });
 
+  return {
+    binary,
+    logPath,
+    pid: child.pid,
+    readLog: () => {
+      try {
+        return readFileSync(logPath).subarray(offset).toString().trim();
+      } catch {
+        return '';
+      }
+    },
+    hasExited: () => exited,
+    error: () => spawnError,
+  };
+};
+
+/**
+ * Writes what the emulator logs from here on to this process's stderr, so a
+ * misbehaving emulator can be watched while a target runs. Only an emulator
+ * this process started has a log file it knows about.
+ */
+export const followLog = (logPath: string): void => {
+  let position = existsSync(logPath) ? statSync(logPath).size : 0;
+  const timer = setInterval(() => {
+    let size: number;
+    try {
+      size = statSync(logPath).size;
+    } catch {
+      return;
+    }
+    if (size <= position) {
+      return;
+    }
+    const fd = openSync(logPath, 'r');
+    try {
+      const buffer = Buffer.alloc(size - position);
+      const read = readSync(fd, buffer, 0, buffer.length, position);
+      position = size;
+      process.stderr.write(buffer.subarray(0, read));
+    } finally {
+      closeSync(fd);
+    }
+  }, 500);
+  // Never a reason for the target to stay alive.
+  timer.unref();
+};
+
+export interface StartEmulatorOptions {
+  readonly port: number;
+  /** Directory the emulator's log file is written to. */
+  readonly cacheDir: string;
+  readonly startupTimeoutSeconds?: number;
+  readonly idleTimeoutSeconds?: number;
+  /** The health probe, overridable so the decision below can be tested. */
+  readonly probe?: (port: number) => Promise<boolean>;
+  /** How an emulator is started, overridable for the same reason. */
+  readonly launch?: (options: LaunchEmulatorOptions) => EmulatorLaunch;
+}
+
+/**
+ * Attaches to an emulator already answering on this port, and starts one only
+ * when none is. Nothing here ever stops one: several targets share an emulator,
+ * and it deletes its credentials and certificate when it stops, so stopping it
+ * would take AWS away from every other target attached to it. One this script
+ * starts shuts itself down after \`idleTimeoutSeconds\` without an API call.
+ */
+export const startOrReuseEmulator = async ({
+  port,
+  cacheDir,
+  startupTimeoutSeconds = positiveIntegerFromEnv(
+    'AWS_EMULATOR_STARTUP_TIMEOUT',
+    DEFAULT_STARTUP_TIMEOUT_SECONDS,
+  ),
+  idleTimeoutSeconds = positiveIntegerFromEnv(
+    'AWS_EMULATOR_IDLE_TIMEOUT',
+    DEFAULT_IDLE_TIMEOUT_SECONDS,
+  ),
+  probe = isEmulatorHealthy,
+  launch = launchEmulator,
+}: StartEmulatorOptions): Promise<RunningEmulator> => {
+  const reuse = (): RunningEmulator => {
+    console.log(\`Reusing the AWS Emulator already running on port \${port}\`);
+    return { started: false };
+  };
+
+  if (await probe(port)) {
+    return reuse();
+  }
+
+  const emulator = launch({ port, cacheDir, idleTimeoutSeconds });
+
   const deadline = Date.now() + startupTimeoutSeconds * 1000;
   for (;;) {
-    if (await isEmulatorHealthy(port)) {
-      console.log(\`AWS Emulator listening on https://127.0.0.1:\${port}\`);
-      return { started: true, stop: () => child.kill('SIGTERM') };
+    if (await probe(port)) {
+      // An emulator answering after this process's own child is gone belongs to
+      // whoever won the port, so this target has started nothing.
+      if (emulator.hasExited()) {
+        return reuse();
+      }
+      console.log(
+        \`AWS Emulator listening on https://127.0.0.1:\${port}, stopping itself after \${idleTimeoutSeconds}s with no API call. Its output is in \${emulator.logPath}\`,
+      );
+      if (process.env.AWS_EMULATOR_LOG) {
+        followLog(emulator.logPath);
+      }
+      return { started: true, logPath: emulator.logPath };
     }
+
+    const spawnError = emulator.error();
     if (spawnError) {
       throw new Error(
         (spawnError as NodeJS.ErrnoException).code === 'ENOENT'
           ? INSTALL_HINT
-          : \`Could not start \${binary}: \${spawnError.message}\`,
+          : \`Could not start \${emulator.binary}: \${spawnError.message}\`,
       );
     }
-    if (exited) {
+
+    if (emulator.hasExited()) {
+      // Two targets starting at once both miss the health route and both spawn
+      // one: the loser exits with the port in use while the winner serves.
+      if (await probe(port)) {
+        return reuse();
+      }
       throw new Error(
-        \`\${binary} exited before it was ready. Its output was:\\n\${output.trim()}\`,
+        \`\${emulator.binary} exited before it was ready. Its output was:\\n\${emulator.readLog()}\`,
       );
     }
+
     if (Date.now() > deadline) {
-      child.kill('SIGTERM');
       throw new Error(
-        \`\${binary} did not answer https://127.0.0.1:\${port}/__admin/health within \${startupTimeoutSeconds}s. Its output was:\\n\${output.trim()}\`,
+        [
+          \`\${emulator.binary} did not answer https://127.0.0.1:\${port}/__admin/health within \${startupTimeoutSeconds}s.\`,
+          \`It was left running as process \${emulator.pid}; raise AWS_EMULATOR_STARTUP_TIMEOUT if it is only slow to start, or stop it with 'kill \${emulator.pid}'.\`,
+          \`Its output was:\\n\${emulator.readLog()}\`,
+        ].join('\\n'),
       );
     }
+
     await new Promise((resolve) => setTimeout(resolve, 500));
   }
 };
@@ -361,12 +551,12 @@ export const startOrReuseEmulator = async ({
 `;
 
 exports[`shared emulator scripts > the vended scripts > should match the vended scripts > packages/common/scripts/src/emulator/environment.ts 1`] = `
-"import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
+"import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { emulatorPaths } from './emulator.js';
 
-/** Variables that would send a request to a real account, cleared for the child. */
-const CLEARED = [
+/** Variables that would send a request to a real account rather than the emulator. */
+export const CLEARED = [
   // Chooses the local container rather than the emulator, which is the whole
   // difference between the dev target and this one.
   'LOCAL_DEV',
@@ -375,7 +565,42 @@ const CLEARED = [
   'AWS_ACCESS_KEY_ID',
   'AWS_SECRET_ACCESS_KEY',
   'AWS_SESSION_TOKEN',
+  // Checked before the AWS_EC2_METADATA_DISABLED guard, so that guard alone
+  // does not keep a container's or a build host's role out of the chain.
+  'AWS_CONTAINER_CREDENTIALS_RELATIVE_URI',
+  'AWS_CONTAINER_CREDENTIALS_FULL_URI',
+  'AWS_CONTAINER_AUTHORIZATION_TOKEN',
+  'AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE',
+  // The emulator serves neither, and a FIPS or dual-stack request against a
+  // custom endpoint is rejected by the SDKs' endpoint rules.
+  'AWS_USE_FIPS_ENDPOINT',
+  'AWS_USE_DUALSTACK_ENDPOINT',
 ] as const;
+
+/**
+ * Prefixes every variable of which is cleared. \`AWS_ENDPOINT_URL_<SERVICE>\`
+ * takes precedence over the \`AWS_ENDPOINT_URL\` set below, so one left in the
+ * shell would send that service's calls somewhere other than the emulator.
+ */
+export const CLEARED_PREFIXES = ['AWS_ENDPOINT_URL_'] as const;
+
+export const isCleared = (name: string): boolean =>
+  (CLEARED as readonly string[]).includes(name) ||
+  CLEARED_PREFIXES.some((prefix) => name.startsWith(prefix));
+
+/**
+ * Removes every variable that would reach a real account from an environment,
+ * in place. The process running this script makes AWS calls of its own, so its
+ * own environment goes through the same list as the child's: the names above
+ * outrank the credentials file the emulator writes.
+ */
+export const clearAwsEnvironment = (env: NodeJS.ProcessEnv): void => {
+  for (const name of Object.keys(env)) {
+    if (isCleared(name)) {
+      delete env[name];
+    }
+  }
+};
 
 export const DEFAULT_REGION = 'us-east-1';
 
@@ -394,20 +619,37 @@ export interface ResolvedEnvironment {
   readonly env: Record<string, string>;
 }
 
+/** Where the path the user set is recorded, so a re-entering child finds it. */
+const bundleSourcePath = (bundlePath: string): string => \`\${bundlePath}.source\`;
+
+const readBundleSource = (bundlePath: string): string | undefined => {
+  try {
+    return readFileSync(bundleSourcePath(bundlePath), 'utf-8').trim() || undefined;
+  } catch {
+    return undefined;
+  }
+};
+
 /**
  * Node reads extra certificate authorities from one file, so a value the user
  * already set is kept by writing both into a bundle and pointing at that. The
  * emulator generates a new certificate on every start, so the bundle is
  * rewritten each run.
  */
-const resolveNodeExtraCaCerts = (
+export const resolveNodeExtraCaCerts = (
   port: number,
   cacheDir: string,
   baseEnv: NodeJS.ProcessEnv,
 ): string => {
   const { caCertificate } = emulatorPaths(port);
   const bundlePath = join(cacheDir, \`ca-bundle-\${port}.pem\`);
-  const existing = baseEnv.NODE_EXTRA_CA_CERTS;
+  // A child of this script runs with the bundle in NODE_EXTRA_CA_CERTS, so a
+  // script it runs in turn reads the user's own file from beside the bundle
+  // rather than concatenating the bundle into itself.
+  const existing =
+    baseEnv.NODE_EXTRA_CA_CERTS === bundlePath
+      ? readBundleSource(bundlePath)
+      : baseEnv.NODE_EXTRA_CA_CERTS;
 
   if (!existing || existing === bundlePath || !existsSync(existing)) {
     return caCertificate;
@@ -415,16 +657,24 @@ const resolveNodeExtraCaCerts = (
 
   const userCerts = readFileSync(existing, 'utf-8').replace(/\\n*$/, '\\n');
   mkdirSync(cacheDir, { recursive: true });
+  // Removed first so a symlink left at either path is replaced rather than
+  // written through, and 0600 because this follows the emulator's own files.
+  rmSync(bundlePath, { force: true });
   writeFileSync(
     bundlePath,
     \`\${userCerts}\${readFileSync(caCertificate, 'utf-8')}\`,
+    { mode: 0o600 },
   );
+  rmSync(bundleSourcePath(bundlePath), { force: true });
+  writeFileSync(bundleSourcePath(bundlePath), existing, { mode: 0o600 });
   return bundlePath;
 };
 
 /**
  * The endpoint, credentials, certificate and Region that point a process at the
- * emulator instead of an AWS account.
+ * emulator instead of an AWS account. The variables are read by every AWS SDK
+ * rather than only by the JavaScript one, so a Python or CLI child reaches the
+ * emulator through the same environment.
  */
 export const resolveEnvironment = ({
   port,
@@ -437,7 +687,7 @@ export const resolveEnvironment = ({
 
   const env: Record<string, string> = {};
   for (const [name, value] of Object.entries(baseEnv)) {
-    if (value !== undefined && !(CLEARED as readonly string[]).includes(name)) {
+    if (value !== undefined && !isCleared(name)) {
       env[name] = value;
     }
   }
@@ -472,9 +722,11 @@ exports[`shared emulator scripts > the vended scripts > should match the vended 
   CreateConfigurationProfileCommand,
   CreateEnvironmentCommand,
   CreateHostedConfigurationVersionCommand,
+  GetHostedConfigurationVersionCommand,
   ListApplicationsCommand,
   ListConfigurationProfilesCommand,
   ListEnvironmentsCommand,
+  ListHostedConfigurationVersionsCommand,
   StartDeploymentCommand,
 } from '@aws-sdk/client-appconfig';
 
@@ -559,6 +811,45 @@ const findOrCreateProfile = async (
 };
 
 /**
+ * The content of the newest hosted version of this profile, or undefined when
+ * the profile has none. Used to leave an unchanged namespace alone: a second
+ * deployment while the first is still BAKING is rejected with a
+ * ConflictException, and what is being served is already what the project
+ * wants.
+ */
+const latestPublishedContent = async (
+  client: AppConfigClient,
+  applicationId: string,
+  profileId: string,
+): Promise<string | undefined> => {
+  const { Items } = await client.send(
+    new ListHostedConfigurationVersionsCommand({
+      ApplicationId: applicationId,
+      ConfigurationProfileId: profileId,
+    }),
+  );
+  const latest = (Items ?? []).reduce<number | undefined>(
+    (highest, item) =>
+      item.VersionNumber !== undefined &&
+      (highest === undefined || item.VersionNumber > highest)
+        ? item.VersionNumber
+        : highest,
+    undefined,
+  );
+  if (latest === undefined) {
+    return undefined;
+  }
+  const { Content } = await client.send(
+    new GetHostedConfigurationVersionCommand({
+      ApplicationId: applicationId,
+      ConfigurationProfileId: profileId,
+      VersionNumber: latest,
+    }),
+  );
+  return Content ? new TextDecoder().decode(Content) : undefined;
+};
+
+/**
  * Creates the AppConfig resources the generated code reads, mirroring what the
  * RuntimeConfig construct deploys: one application, an environment named
  * \`default\`, and a profile, hosted version and started deployment per namespace.
@@ -581,23 +872,48 @@ export const publishRuntimeConfig = async ({
       applicationId,
       namespace,
     );
+    const content = JSON.stringify(data);
+    const published = await latestPublishedContent(
+      client,
+      applicationId,
+      profileId,
+    );
+    if (published === content) {
+      console.log(
+        \`Runtime configuration namespace '\${namespace}' is already published\`,
+      );
+      continue;
+    }
     const { VersionNumber } = await client.send(
       new CreateHostedConfigurationVersionCommand({
         ApplicationId: applicationId,
         ConfigurationProfileId: profileId,
         ContentType: 'application/json',
-        Content: new TextEncoder().encode(JSON.stringify(data)),
+        Content: new TextEncoder().encode(content),
       }),
     );
-    await client.send(
-      new StartDeploymentCommand({
-        ApplicationId: applicationId,
-        EnvironmentId: environmentId,
-        ConfigurationProfileId: profileId,
-        ConfigurationVersion: String(VersionNumber),
-        DeploymentStrategyId: DEPLOYMENT_STRATEGY_ID,
-      }),
-    );
+    try {
+      await client.send(
+        new StartDeploymentCommand({
+          ApplicationId: applicationId,
+          EnvironmentId: environmentId,
+          ConfigurationProfileId: profileId,
+          ConfigurationVersion: String(VersionNumber),
+          DeploymentStrategyId: DEPLOYMENT_STRATEGY_ID,
+        }),
+      );
+    } catch (error) {
+      // A deployment of this profile is already in progress: another target
+      // publishing at the same time, or one from a previous run still baking.
+      // The version is published either way, so this is reported, not fatal.
+      if ((error as { name?: string }).name !== 'ConflictException') {
+        throw error;
+      }
+      console.warn(
+        \`Runtime configuration namespace '\${namespace}' was published as version \${VersionNumber}, but AppConfig is already deploying this profile, so the version before it is being served. Re-run this target once that deployment has finished.\`,
+      );
+      continue;
+    }
     console.log(\`Published runtime configuration namespace '\${namespace}'\`);
   }
 

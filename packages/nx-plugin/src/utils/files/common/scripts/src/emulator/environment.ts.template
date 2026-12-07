@@ -1,9 +1,9 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { emulatorPaths } from './emulator<% if (esm) { %>.js<% } %>';
 
-/** Variables that would send a request to a real account, cleared for the child. */
-const CLEARED = [
+/** Variables that would send a request to a real account rather than the emulator. */
+export const CLEARED = [
   // Chooses the local container rather than the emulator, which is the whole
   // difference between the dev target and this one.
   'LOCAL_DEV',
@@ -12,7 +12,42 @@ const CLEARED = [
   'AWS_ACCESS_KEY_ID',
   'AWS_SECRET_ACCESS_KEY',
   'AWS_SESSION_TOKEN',
+  // Checked before the AWS_EC2_METADATA_DISABLED guard, so that guard alone
+  // does not keep a container's or a build host's role out of the chain.
+  'AWS_CONTAINER_CREDENTIALS_RELATIVE_URI',
+  'AWS_CONTAINER_CREDENTIALS_FULL_URI',
+  'AWS_CONTAINER_AUTHORIZATION_TOKEN',
+  'AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE',
+  // The emulator serves neither, and a FIPS or dual-stack request against a
+  // custom endpoint is rejected by the SDKs' endpoint rules.
+  'AWS_USE_FIPS_ENDPOINT',
+  'AWS_USE_DUALSTACK_ENDPOINT',
 ] as const;
+
+/**
+ * Prefixes every variable of which is cleared. `AWS_ENDPOINT_URL_<SERVICE>`
+ * takes precedence over the `AWS_ENDPOINT_URL` set below, so one left in the
+ * shell would send that service's calls somewhere other than the emulator.
+ */
+export const CLEARED_PREFIXES = ['AWS_ENDPOINT_URL_'] as const;
+
+export const isCleared = (name: string): boolean =>
+  (CLEARED as readonly string[]).includes(name) ||
+  CLEARED_PREFIXES.some((prefix) => name.startsWith(prefix));
+
+/**
+ * Removes every variable that would reach a real account from an environment,
+ * in place. The process running this script makes AWS calls of its own, so its
+ * own environment goes through the same list as the child's: the names above
+ * outrank the credentials file the emulator writes.
+ */
+export const clearAwsEnvironment = (env: NodeJS.ProcessEnv): void => {
+  for (const name of Object.keys(env)) {
+    if (isCleared(name)) {
+      delete env[name];
+    }
+  }
+};
 
 export const DEFAULT_REGION = 'us-east-1';
 
@@ -31,20 +66,37 @@ export interface ResolvedEnvironment {
   readonly env: Record<string, string>;
 }
 
+/** Where the path the user set is recorded, so a re-entering child finds it. */
+const bundleSourcePath = (bundlePath: string): string => `${bundlePath}.source`;
+
+const readBundleSource = (bundlePath: string): string | undefined => {
+  try {
+    return readFileSync(bundleSourcePath(bundlePath), 'utf-8').trim() || undefined;
+  } catch {
+    return undefined;
+  }
+};
+
 /**
  * Node reads extra certificate authorities from one file, so a value the user
  * already set is kept by writing both into a bundle and pointing at that. The
  * emulator generates a new certificate on every start, so the bundle is
  * rewritten each run.
  */
-const resolveNodeExtraCaCerts = (
+export const resolveNodeExtraCaCerts = (
   port: number,
   cacheDir: string,
   baseEnv: NodeJS.ProcessEnv,
 ): string => {
   const { caCertificate } = emulatorPaths(port);
   const bundlePath = join(cacheDir, `ca-bundle-${port}.pem`);
-  const existing = baseEnv.NODE_EXTRA_CA_CERTS;
+  // A child of this script runs with the bundle in NODE_EXTRA_CA_CERTS, so a
+  // script it runs in turn reads the user's own file from beside the bundle
+  // rather than concatenating the bundle into itself.
+  const existing =
+    baseEnv.NODE_EXTRA_CA_CERTS === bundlePath
+      ? readBundleSource(bundlePath)
+      : baseEnv.NODE_EXTRA_CA_CERTS;
 
   if (!existing || existing === bundlePath || !existsSync(existing)) {
     return caCertificate;
@@ -52,16 +104,24 @@ const resolveNodeExtraCaCerts = (
 
   const userCerts = readFileSync(existing, 'utf-8').replace(/\n*$/, '\n');
   mkdirSync(cacheDir, { recursive: true });
+  // Removed first so a symlink left at either path is replaced rather than
+  // written through, and 0600 because this follows the emulator's own files.
+  rmSync(bundlePath, { force: true });
   writeFileSync(
     bundlePath,
     `${userCerts}${readFileSync(caCertificate, 'utf-8')}`,
+    { mode: 0o600 },
   );
+  rmSync(bundleSourcePath(bundlePath), { force: true });
+  writeFileSync(bundleSourcePath(bundlePath), existing, { mode: 0o600 });
   return bundlePath;
 };
 
 /**
  * The endpoint, credentials, certificate and Region that point a process at the
- * emulator instead of an AWS account.
+ * emulator instead of an AWS account. The variables are read by every AWS SDK
+ * rather than only by the JavaScript one, so a Python or CLI child reaches the
+ * emulator through the same environment.
  */
 export const resolveEnvironment = ({
   port,
@@ -74,7 +134,7 @@ export const resolveEnvironment = ({
 
   const env: Record<string, string> = {};
   for (const [name, value] of Object.entries(baseEnv)) {
-    if (value !== undefined && !(CLEARED as readonly string[]).includes(name)) {
+    if (value !== undefined && !isCleared(name)) {
       env[name] = value;
     }
   }

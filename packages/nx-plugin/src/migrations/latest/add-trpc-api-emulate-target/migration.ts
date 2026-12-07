@@ -16,6 +16,7 @@ import { sortObjectKeys } from '../../../utils/object.js';
 import {
   addEmulateTarget,
   EMULATE_TARGET,
+  emulateTargetBlocker,
   SHARED_EMULATOR_SCRIPTS_DEPENDENCIES,
 } from '../../../utils/shared-emulator-scripts.js';
 
@@ -34,7 +35,7 @@ import {
 
 /**
  * The generator ids a workspace can have recorded for a tRPC API. The generator
- * was renamed from `trpc#api` in v0.10.0, but projects only began recording
+ * was renamed from `trpc#backend` in v0.7.0, but projects only began recording
  * their generator id in v0.28.0, so no workspace holds the old one.
  */
 const TRPC_API_GENERATOR_IDS = ['ts#trpc-api'];
@@ -48,14 +49,18 @@ const DEPENDENCIES = declareDependencies()({
   ts: [...SHARED_EMULATOR_SCRIPTS_DEPENDENCIES],
 });
 
-/** Whether `serve` still looks like the target the generator wrote. */
-const isGeneratedServeTarget = (
+/**
+ * Why this project's `serve` target cannot be wrapped, or undefined when it
+ * can. The command shape is decided by `emulateTargetBlocker`, the same
+ * function the generator throws on, so the two cannot drift: a project this
+ * says nothing about is one `addEmulateTarget` will accept.
+ */
+const serveBlocker = (
   serve: TargetConfiguration | undefined,
-): boolean =>
-  serve?.executor === 'nx:run-commands' &&
-  Array.isArray(serve.options?.commands) &&
-  serve.options.commands.length === 1 &&
-  typeof serve.options.commands[0] === 'string';
+): string | undefined =>
+  serve?.executor === 'nx:run-commands'
+    ? emulateTargetBlocker(serve)
+    : `its 'serve' target is not an 'nx:run-commands' target`;
 
 export default async function migration(
   tree: Tree,
@@ -70,9 +75,10 @@ export default async function migration(
     // Already migrated, so a re-run changes nothing.
     if (project.targets?.[EMULATE_TARGET]) continue;
 
-    if (!isGeneratedServeTarget(project.targets?.serve)) {
+    const blocker = serveBlocker(project.targets?.serve);
+    if (blocker) {
       nextSteps.push(
-        `Add an '${EMULATE_TARGET}' target to ${projectName} by hand if you want to run it against AWS Emulator — its 'serve' target no longer matches the shape the generator produced, so the command to wrap could not be read.`,
+        `Add an '${EMULATE_TARGET}' target to ${projectName} by hand if you want to run it against AWS Emulator — its 'serve' target no longer matches the shape the generator produced, so the command to wrap could not be read (${blocker}).`,
       );
       continue;
     }

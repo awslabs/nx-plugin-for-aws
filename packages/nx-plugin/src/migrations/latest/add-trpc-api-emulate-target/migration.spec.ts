@@ -182,6 +182,44 @@ describe('add-trpc-api-emulate-target migration', () => {
     expect(tree.exists(EMULATOR_DIR)).toBe(false);
   });
 
+  it('should report a serve command that needs a shell, rather than failing the run', async () => {
+    await withoutEmulateTarget(tree);
+    const project = readProjectConfiguration(tree, API_PROJECT);
+    // A hand-edited command the wrapper cannot spawn as an argv. The generator
+    // throws on this shape, so the migration has to catch it before calling in
+    // — a throw here would abort `nx migrate --run-migrations` part-way.
+    project.targets.serve.options.commands = [
+      'NODE_OPTIONS=$NODE_OPTIONS tsx --watch src/local-server.ts',
+    ];
+    updateProjectConfiguration(tree, API_PROJECT, project);
+
+    const { nextSteps } = await migration(tree);
+
+    const migrated = readProjectConfiguration(tree, API_PROJECT);
+    expect(migrated.targets.emulate).toBeUndefined();
+    expect(migrated.targets.serve.options.commands).toEqual([
+      'NODE_OPTIONS=$NODE_OPTIONS tsx --watch src/local-server.ts',
+    ]);
+    expect(nextSteps).toHaveLength(1);
+    expect(nextSteps[0]).toContain('no shell syntax');
+    expect(tree.exists(EMULATOR_DIR)).toBe(false);
+  });
+
+  it('should report a serve target another executor now runs', async () => {
+    await withoutEmulateTarget(tree);
+    const project = readProjectConfiguration(tree, API_PROJECT);
+    project.targets.serve.executor = '@nxlv/python:run-commands';
+    updateProjectConfiguration(tree, API_PROJECT, project);
+
+    const { nextSteps } = await migration(tree);
+
+    expect(
+      readProjectConfiguration(tree, API_PROJECT).targets.emulate,
+    ).toBeUndefined();
+    expect(nextSteps).toHaveLength(1);
+    expect(nextSteps[0]).toContain('nx:run-commands');
+  });
+
   it('should report a project whose serve target is gone', async () => {
     await withoutEmulateTarget(tree);
     const project = readProjectConfiguration(tree, API_PROJECT);

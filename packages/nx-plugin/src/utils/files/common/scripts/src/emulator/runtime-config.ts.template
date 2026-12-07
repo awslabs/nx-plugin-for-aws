@@ -4,9 +4,11 @@ import {
   CreateConfigurationProfileCommand,
   CreateEnvironmentCommand,
   CreateHostedConfigurationVersionCommand,
+  GetHostedConfigurationVersionCommand,
   ListApplicationsCommand,
   ListConfigurationProfilesCommand,
   ListEnvironmentsCommand,
+  ListHostedConfigurationVersionsCommand,
   StartDeploymentCommand,
 } from '@aws-sdk/client-appconfig';
 
@@ -91,6 +93,45 @@ const findOrCreateProfile = async (
 };
 
 /**
+ * The content of the newest hosted version of this profile, or undefined when
+ * the profile has none. Used to leave an unchanged namespace alone: a second
+ * deployment while the first is still BAKING is rejected with a
+ * ConflictException, and what is being served is already what the project
+ * wants.
+ */
+const latestPublishedContent = async (
+  client: AppConfigClient,
+  applicationId: string,
+  profileId: string,
+): Promise<string | undefined> => {
+  const { Items } = await client.send(
+    new ListHostedConfigurationVersionsCommand({
+      ApplicationId: applicationId,
+      ConfigurationProfileId: profileId,
+    }),
+  );
+  const latest = (Items ?? []).reduce<number | undefined>(
+    (highest, item) =>
+      item.VersionNumber !== undefined &&
+      (highest === undefined || item.VersionNumber > highest)
+        ? item.VersionNumber
+        : highest,
+    undefined,
+  );
+  if (latest === undefined) {
+    return undefined;
+  }
+  const { Content } = await client.send(
+    new GetHostedConfigurationVersionCommand({
+      ApplicationId: applicationId,
+      ConfigurationProfileId: profileId,
+      VersionNumber: latest,
+    }),
+  );
+  return Content ? new TextDecoder().decode(Content) : undefined;
+};
+
+/**
  * Creates the AppConfig resources the generated code reads, mirroring what the
  * RuntimeConfig construct deploys: one application, an environment named
  * `default`, and a profile, hosted version and started deployment per namespace.
@@ -113,23 +154,48 @@ export const publishRuntimeConfig = async ({
       applicationId,
       namespace,
     );
+    const content = JSON.stringify(data);
+    const published = await latestPublishedContent(
+      client,
+      applicationId,
+      profileId,
+    );
+    if (published === content) {
+      console.log(
+        `Runtime configuration namespace '${namespace}' is already published`,
+      );
+      continue;
+    }
     const { VersionNumber } = await client.send(
       new CreateHostedConfigurationVersionCommand({
         ApplicationId: applicationId,
         ConfigurationProfileId: profileId,
         ContentType: 'application/json',
-        Content: new TextEncoder().encode(JSON.stringify(data)),
+        Content: new TextEncoder().encode(content),
       }),
     );
-    await client.send(
-      new StartDeploymentCommand({
-        ApplicationId: applicationId,
-        EnvironmentId: environmentId,
-        ConfigurationProfileId: profileId,
-        ConfigurationVersion: String(VersionNumber),
-        DeploymentStrategyId: DEPLOYMENT_STRATEGY_ID,
-      }),
-    );
+    try {
+      await client.send(
+        new StartDeploymentCommand({
+          ApplicationId: applicationId,
+          EnvironmentId: environmentId,
+          ConfigurationProfileId: profileId,
+          ConfigurationVersion: String(VersionNumber),
+          DeploymentStrategyId: DEPLOYMENT_STRATEGY_ID,
+        }),
+      );
+    } catch (error) {
+      // A deployment of this profile is already in progress: another target
+      // publishing at the same time, or one from a previous run still baking.
+      // The version is published either way, so this is reported, not fatal.
+      if ((error as { name?: string }).name !== 'ConflictException') {
+        throw error;
+      }
+      console.warn(
+        `Runtime configuration namespace '${namespace}' was published as version ${VersionNumber}, but AppConfig is already deploying this profile, so the version before it is being served. Re-run this target once that deployment has finished.`,
+      );
+      continue;
+    }
     console.log(`Published runtime configuration namespace '${namespace}'`);
   }
 
