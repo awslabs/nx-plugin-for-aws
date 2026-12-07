@@ -1,0 +1,137 @@
+import {
+  type AppConfigClient,
+  CreateApplicationCommand,
+  CreateConfigurationProfileCommand,
+  CreateEnvironmentCommand,
+  CreateHostedConfigurationVersionCommand,
+  ListApplicationsCommand,
+  ListConfigurationProfilesCommand,
+  ListEnvironmentsCommand,
+  StartDeploymentCommand,
+} from '@aws-sdk/client-appconfig';
+
+/** The name the generated code passes to AWS Lambda Powertools. */
+export const ENVIRONMENT_NAME = 'default';
+
+/** Predefined by AppConfig, so there is no strategy to create. */
+export const DEPLOYMENT_STRATEGY_ID = 'AppConfig.AllAtOnce';
+
+/** One configuration profile per namespace, each holding that namespace's JSON. */
+export type RuntimeConfigNamespaces = Record<string, Record<string, unknown>>;
+
+export interface PublishRuntimeConfigOptions {
+  readonly client: AppConfigClient;
+  readonly applicationName: string;
+  readonly namespaces: RuntimeConfigNamespaces;
+}
+
+const findOrCreateApplication = async (
+  client: AppConfigClient,
+  name: string,
+): Promise<string> => {
+  const { Items } = await client.send(new ListApplicationsCommand({}));
+  const existing = Items?.find((item) => item.Name === name)?.Id;
+  if (existing) {
+    return existing;
+  }
+  const { Id } = await client.send(new CreateApplicationCommand({ Name: name }));
+  if (!Id) {
+    throw new Error(`AppConfig returned no id for application ${name}`);
+  }
+  return Id;
+};
+
+const findOrCreateEnvironment = async (
+  client: AppConfigClient,
+  applicationId: string,
+): Promise<string> => {
+  const { Items } = await client.send(
+    new ListEnvironmentsCommand({ ApplicationId: applicationId }),
+  );
+  const existing = Items?.find((item) => item.Name === ENVIRONMENT_NAME)?.Id;
+  if (existing) {
+    return existing;
+  }
+  const { Id } = await client.send(
+    new CreateEnvironmentCommand({
+      ApplicationId: applicationId,
+      Name: ENVIRONMENT_NAME,
+    }),
+  );
+  if (!Id) {
+    throw new Error(`AppConfig returned no id for the ${ENVIRONMENT_NAME} environment`);
+  }
+  return Id;
+};
+
+const findOrCreateProfile = async (
+  client: AppConfigClient,
+  applicationId: string,
+  namespace: string,
+): Promise<string> => {
+  const { Items } = await client.send(
+    new ListConfigurationProfilesCommand({ ApplicationId: applicationId }),
+  );
+  const existing = Items?.find((item) => item.Name === namespace)?.Id;
+  if (existing) {
+    return existing;
+  }
+  const { Id } = await client.send(
+    new CreateConfigurationProfileCommand({
+      ApplicationId: applicationId,
+      Name: namespace,
+      LocationUri: 'hosted',
+      Type: 'AWS.Freeform',
+    }),
+  );
+  if (!Id) {
+    throw new Error(`AppConfig returned no id for the ${namespace} profile`);
+  }
+  return Id;
+};
+
+/**
+ * Creates the AppConfig resources the generated code reads, mirroring what the
+ * RuntimeConfig construct deploys: one application, an environment named
+ * `default`, and a profile, hosted version and started deployment per namespace.
+ * Returns the application id, which the code reads as RUNTIME_CONFIG_APP_ID.
+ *
+ * The deployment sits in BAKING once it is complete, and the configuration is
+ * served while it bakes, so there is nothing to wait for.
+ */
+export const publishRuntimeConfig = async ({
+  client,
+  applicationName,
+  namespaces,
+}: PublishRuntimeConfigOptions): Promise<string> => {
+  const applicationId = await findOrCreateApplication(client, applicationName);
+  const environmentId = await findOrCreateEnvironment(client, applicationId);
+
+  for (const [namespace, data] of Object.entries(namespaces)) {
+    const profileId = await findOrCreateProfile(
+      client,
+      applicationId,
+      namespace,
+    );
+    const { VersionNumber } = await client.send(
+      new CreateHostedConfigurationVersionCommand({
+        ApplicationId: applicationId,
+        ConfigurationProfileId: profileId,
+        ContentType: 'application/json',
+        Content: new TextEncoder().encode(JSON.stringify(data)),
+      }),
+    );
+    await client.send(
+      new StartDeploymentCommand({
+        ApplicationId: applicationId,
+        EnvironmentId: environmentId,
+        ConfigurationProfileId: profileId,
+        ConfigurationVersion: String(VersionNumber),
+        DeploymentStrategyId: DEPLOYMENT_STRATEGY_ID,
+      }),
+    );
+    console.log(`Published runtime configuration namespace '${namespace}'`);
+  }
+
+  return applicationId;
+};

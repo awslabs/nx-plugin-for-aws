@@ -1,0 +1,163 @@
+import { spawn, type ChildProcess } from 'child_process';
+import { existsSync, readFileSync } from 'fs';
+import { request } from 'https';
+import { homedir } from 'os';
+import { join } from 'path';
+
+export const DEFAULT_EMULATOR_PORT = 9297;
+
+/** Files the emulator writes while it runs, and deletes when it stops cleanly. */
+export interface EmulatorPaths {
+  readonly directory: string;
+  readonly caCertificate: string;
+  readonly credentials: string;
+  readonly config: string;
+}
+
+export const emulatorPaths = (port: number): EmulatorPaths => {
+  const directory = join(homedir(), '.aws', 'emulator', String(port));
+  return {
+    directory,
+    caCertificate: join(directory, 'ca.pem'),
+    credentials: join(directory, 'emulator_credentials'),
+    config: join(directory, 'config'),
+  };
+};
+
+/** An emulator this process can talk to, and whether this process owns it. */
+export interface RunningEmulator {
+  /** True when this process started the emulator, so it is ours to stop. */
+  readonly started: boolean;
+  stop(): void;
+}
+
+const HEALTH_TIMEOUT_MS = 2000;
+
+/**
+ * True when an emulator on this port answers its health route. The certificate
+ * is read on every probe because the emulator generates a new one each start.
+ */
+export const isEmulatorHealthy = async (port: number): Promise<boolean> => {
+  const { caCertificate } = emulatorPaths(port);
+  if (!existsSync(caCertificate)) {
+    return false;
+  }
+  const ca = readFileSync(caCertificate);
+  return new Promise<boolean>((resolve) => {
+    const probe = request(
+      {
+        // The certificate covers the loopback address; a DNS name would send
+        // S3 requests to a virtual host that is not on it.
+        host: '127.0.0.1',
+        port,
+        path: '/__admin/health',
+        method: 'GET',
+        ca,
+        timeout: HEALTH_TIMEOUT_MS,
+      },
+      (response) => {
+        response.resume();
+        resolve(response.statusCode === 200);
+      },
+    );
+    probe.on('error', () => resolve(false));
+    probe.on('timeout', () => {
+      probe.destroy();
+      resolve(false);
+    });
+    probe.end();
+  });
+};
+
+export interface StartEmulatorOptions {
+  readonly port: number;
+  /** Seconds to wait for a newly started emulator to answer its health route. */
+  readonly startupTimeoutSeconds?: number;
+}
+
+const INSTALL_HINT = [
+  'aws-emulator was not found on your PATH.',
+  'Install it from https://docs.aws.amazon.com/emulator/latest/userguide/getting-started-linux.html,',
+  'or on macOS and Windows run it in a container and start it before this target:',
+  'https://docs.aws.amazon.com/emulator/latest/userguide/getting-started-docker.html',
+  'Set AWS_EMULATOR_BINARY to run a copy that is not on your PATH.',
+].join('\n');
+
+/**
+ * Attaches to an emulator already answering on this port, and starts one only
+ * when none is. The caller stops what this started and leaves anything else
+ * running, so several targets can share one emulator and the one a user started
+ * by hand outlives the target.
+ */
+export const startOrReuseEmulator = async ({
+  port,
+  startupTimeoutSeconds = 60,
+}: StartEmulatorOptions): Promise<RunningEmulator> => {
+  if (await isEmulatorHealthy(port)) {
+    console.log(`Reusing the AWS Emulator already running on port ${port}`);
+    return { started: false, stop: () => {} };
+  }
+
+  const binary = process.env.AWS_EMULATOR_BINARY || 'aws-emulator';
+  let child: ChildProcess;
+  try {
+    child = spawn(
+      binary,
+      [
+        '--telemetry',
+        'off',
+        // Loopback only, so nothing outside this machine reaches the emulator.
+        '--bind',
+        '127.0.0.1',
+        '--port',
+        String(port),
+      ],
+      { stdio: ['ignore', 'pipe', 'pipe'] },
+    );
+  } catch {
+    throw new Error(INSTALL_HINT);
+  }
+
+  let output = '';
+  const collect = (chunk: Buffer) => {
+    output += chunk.toString();
+  };
+  child.stdout?.on('data', collect);
+  child.stderr?.on('data', collect);
+
+  let spawnError: Error | undefined;
+  let exited = false;
+  child.on('error', (error) => {
+    spawnError = error;
+  });
+  child.on('exit', () => {
+    exited = true;
+  });
+
+  const deadline = Date.now() + startupTimeoutSeconds * 1000;
+  for (;;) {
+    if (await isEmulatorHealthy(port)) {
+      console.log(`AWS Emulator listening on https://127.0.0.1:${port}`);
+      return { started: true, stop: () => child.kill('SIGTERM') };
+    }
+    if (spawnError) {
+      throw new Error(
+        (spawnError as NodeJS.ErrnoException).code === 'ENOENT'
+          ? INSTALL_HINT
+          : `Could not start ${binary}: ${spawnError.message}`,
+      );
+    }
+    if (exited) {
+      throw new Error(
+        `${binary} exited before it was ready. Its output was:\n${output.trim()}`,
+      );
+    }
+    if (Date.now() > deadline) {
+      child.kill('SIGTERM');
+      throw new Error(
+        `${binary} did not answer https://127.0.0.1:${port}/__admin/health within ${startupTimeoutSeconds}s. Its output was:\n${output.trim()}`,
+      );
+    }
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+};

@@ -1,0 +1,62 @@
+import { readdirSync } from 'fs';
+import { join } from 'path';
+import { pathToFileURL } from 'url';
+import type { RuntimeConfigNamespaces } from './runtime-config<% if (esm) { %>.js<% } %>';
+
+/** What a contributor is given: a healthy emulator and the config about to be published. */
+export interface EmulatorContext {
+  readonly endpoint: string;
+  readonly region: string;
+  readonly caCertificate: Buffer;
+  /** Namespace entries to publish. A contributor adds its own keys here. */
+  readonly runtimeConfig: RuntimeConfigNamespaces;
+}
+
+/**
+ * A project that needs resources or runtime configuration in the emulator.
+ * Each file in `contributors/` default-exports one of these, and they run with
+ * the emulator healthy and before the runtime configuration is published.
+ */
+export interface EmulatorContributor {
+  readonly name: string;
+  contribute(context: EmulatorContext): void | Promise<void>;
+}
+
+const isContributor = (value: unknown): value is EmulatorContributor =>
+  typeof value === 'object' &&
+  value !== null &&
+  typeof (value as EmulatorContributor).name === 'string' &&
+  typeof (value as EmulatorContributor).contribute === 'function';
+
+/** Loads every contributor in the directory, in file-name order. */
+export const loadContributors = async (
+  directory: string,
+): Promise<EmulatorContributor[]> => {
+  let entries: string[];
+  try {
+    entries = readdirSync(directory);
+  } catch {
+    return [];
+  }
+
+  const files = entries
+    .filter(
+      (entry) =>
+        (entry.endsWith('.ts') || entry.endsWith('.js')) &&
+        !entry.endsWith('.d.ts'),
+    )
+    .sort();
+
+  const contributors: EmulatorContributor[] = [];
+  for (const file of files) {
+    const module = await import(pathToFileURL(join(directory, file)).href);
+    const contributor = module.default;
+    if (!isContributor(contributor)) {
+      throw new Error(
+        `${file} must default-export an EmulatorContributor: an object with a name and a contribute function.`,
+      );
+    }
+    contributors.push(contributor);
+  }
+  return contributors;
+};

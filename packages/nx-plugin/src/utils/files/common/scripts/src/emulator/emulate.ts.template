@@ -1,0 +1,108 @@
+import { AppConfigClient } from '@aws-sdk/client-appconfig';
+import { spawn } from 'child_process';
+import { join<% if (esm) { %>, dirname<% } %> } from 'path';
+<%_ if (esm) { _%>
+import { fileURLToPath } from 'url';
+<%_ } _%>
+import { loadContributors, type EmulatorContext } from './contributors<% if (esm) { %>.js<% } %>';
+import {
+  DEFAULT_EMULATOR_PORT,
+  startOrReuseEmulator,
+} from './emulator<% if (esm) { %>.js<% } %>';
+import { resolveEnvironment } from './environment<% if (esm) { %>.js<% } %>';
+import { publishRuntimeConfig } from './runtime-config<% if (esm) { %>.js<% } %>';
+
+<%_ if (esm) { _%>
+const scriptDir = dirname(fileURLToPath(import.meta.url));
+<%_ } else { _%>
+const scriptDir = __dirname;
+<%_ } _%>
+
+/** One application per workspace: the emulator serves a single account and Region. */
+const APPLICATION_NAME = 'local-runtime-config';
+
+const main = async (): Promise<void> => {
+  // The project's own serve command, as the argv the generator wrote.
+  const [command, ...args] = process.argv.slice(2);
+  if (!command) {
+    throw new Error('Usage: emulate.ts <command> [args...]');
+  }
+
+  const port = Number(process.env.AWS_EMULATOR_PORT || DEFAULT_EMULATOR_PORT);
+  const workspaceRoot = process.env.NX_WORKSPACE_ROOT || process.cwd();
+  const cacheDir = join(workspaceRoot, 'node_modules', '.cache', 'aws-emulator');
+
+  const emulator = await startOrReuseEmulator({ port });
+
+  try {
+    const { endpoint, region, caCertificate, env } = resolveEnvironment({
+      port,
+      cacheDir,
+      baseEnv: process.env,
+    });
+
+    // This process makes the AppConfig calls itself, so its own credential and
+    // Region resolution has to point at the emulator too. NODE_EXTRA_CA_CERTS
+    // is read when Node starts, so the certificate goes to the client directly.
+    Object.assign(process.env, {
+      AWS_SHARED_CREDENTIALS_FILE: env.AWS_SHARED_CREDENTIALS_FILE,
+      AWS_CONFIG_FILE: env.AWS_CONFIG_FILE,
+      AWS_EC2_METADATA_DISABLED: 'true',
+    });
+    const client = new AppConfigClient({
+      endpoint,
+      region,
+      requestHandler: { httpsAgent: { ca: caCertificate } },
+    });
+
+    const context: EmulatorContext = {
+      endpoint,
+      region,
+      caCertificate,
+      runtimeConfig: {},
+    };
+    for (const contributor of await loadContributors(
+      join(scriptDir, 'contributors'),
+    )) {
+      await contributor.contribute(context);
+    }
+
+    const applicationId = await publishRuntimeConfig({
+      client,
+      applicationName: APPLICATION_NAME,
+      namespaces: context.runtimeConfig,
+    });
+
+    const child = spawn(command, args, {
+      stdio: 'inherit',
+      env: { ...env, RUNTIME_CONFIG_APP_ID: applicationId },
+    });
+
+    let stopping = false;
+    const shutdown = (code: number) => {
+      if (stopping) return;
+      stopping = true;
+      child.kill('SIGTERM');
+      // Only an emulator this process started is stopped; one that was already
+      // running belongs to whoever started it.
+      emulator.stop();
+      process.exit(code);
+    };
+    for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) {
+      process.on(signal, () => shutdown(0));
+    }
+    child.on('error', (error) => {
+      console.error(error.message);
+      shutdown(1);
+    });
+    child.on('exit', (code) => shutdown(code ?? 0));
+  } catch (error) {
+    emulator.stop();
+    throw error;
+  }
+};
+
+main().catch((error: unknown) => {
+  console.error(error instanceof Error ? error.message : error);
+  process.exit(1);
+});

@@ -52,6 +52,7 @@ export const TS_VERSIONS = {
   '@aws-lambda-powertools/parameters': '2.37.0',
   '@aws-lambda-powertools/tracer': '2.37.0',
   '@aws-lambda-powertools/parser': '2.37.0',
+  '@aws-sdk/client-appconfig': '3.1185.0',
   '@aws-sdk/client-appconfigdata': '3.1185.0',
   '@middy/core': '7.9.2',
   '@nxlv/python': '23.6.0',

@@ -1,0 +1,101 @@
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
+import { join } from 'path';
+import { emulatorPaths } from './emulator<% if (esm) { %>.js<% } %>';
+
+/** Variables that would send a request to a real account, cleared for the child. */
+const CLEARED = [
+  // Chooses the local container rather than the emulator, which is the whole
+  // difference between the dev target and this one.
+  'LOCAL_DEV',
+  'AWS_PROFILE',
+  'AWS_DEFAULT_PROFILE',
+  'AWS_ACCESS_KEY_ID',
+  'AWS_SECRET_ACCESS_KEY',
+  'AWS_SESSION_TOKEN',
+] as const;
+
+export const DEFAULT_REGION = 'us-east-1';
+
+export interface ResolveEnvironmentOptions {
+  readonly port: number;
+  /** Directory the concatenated certificate bundle is written to. */
+  readonly cacheDir: string;
+  readonly baseEnv: NodeJS.ProcessEnv;
+}
+
+export interface ResolvedEnvironment {
+  readonly endpoint: string;
+  readonly region: string;
+  readonly caCertificate: Buffer;
+  /** Complete environment for a process that talks to the emulator. */
+  readonly env: Record<string, string>;
+}
+
+/**
+ * Node reads extra certificate authorities from one file, so a value the user
+ * already set is kept by writing both into a bundle and pointing at that. The
+ * emulator generates a new certificate on every start, so the bundle is
+ * rewritten each run.
+ */
+const resolveNodeExtraCaCerts = (
+  port: number,
+  cacheDir: string,
+  baseEnv: NodeJS.ProcessEnv,
+): string => {
+  const { caCertificate } = emulatorPaths(port);
+  const bundlePath = join(cacheDir, `ca-bundle-${port}.pem`);
+  const existing = baseEnv.NODE_EXTRA_CA_CERTS;
+
+  if (!existing || existing === bundlePath || !existsSync(existing)) {
+    return caCertificate;
+  }
+
+  const userCerts = readFileSync(existing, 'utf-8').replace(/\n*$/, '\n');
+  mkdirSync(cacheDir, { recursive: true });
+  writeFileSync(
+    bundlePath,
+    `${userCerts}${readFileSync(caCertificate, 'utf-8')}`,
+  );
+  return bundlePath;
+};
+
+/**
+ * The endpoint, credentials, certificate and Region that point a process at the
+ * emulator instead of an AWS account.
+ */
+export const resolveEnvironment = ({
+  port,
+  cacheDir,
+  baseEnv,
+}: ResolveEnvironmentOptions): ResolvedEnvironment => {
+  const paths = emulatorPaths(port);
+  const endpoint = `https://127.0.0.1:${port}`;
+  const region = baseEnv.AWS_REGION || baseEnv.AWS_DEFAULT_REGION || DEFAULT_REGION;
+
+  const env: Record<string, string> = {};
+  for (const [name, value] of Object.entries(baseEnv)) {
+    if (value !== undefined && !(CLEARED as readonly string[]).includes(name)) {
+      env[name] = value;
+    }
+  }
+
+  env.AWS_ENDPOINT_URL = endpoint;
+  env.AWS_SHARED_CREDENTIALS_FILE = paths.credentials;
+  env.AWS_CONFIG_FILE = paths.config;
+  env.AWS_CA_BUNDLE = paths.caCertificate;
+  env.NODE_EXTRA_CA_CERTS = resolveNodeExtraCaCerts(port, cacheDir, baseEnv);
+  // Without this the credential chain reaches the instance metadata service and
+  // signs requests with a development machine's real instance role.
+  env.AWS_EC2_METADATA_DISABLED = 'true';
+  // Covers the AWS CLI and Boto3, which the AWS SDK for JavaScript ignores.
+  env.AWS_DISABLE_HOST_PREFIX_INJECTION = 'true';
+  env.AWS_REGION = region;
+  env.AWS_DEFAULT_REGION = region;
+
+  return {
+    endpoint,
+    region,
+    caCertificate: readFileSync(paths.caCertificate),
+    env,
+  };
+};
