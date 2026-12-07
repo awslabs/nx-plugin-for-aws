@@ -13,12 +13,20 @@ export type HostState = 'set' | 'addable' | 'conflict' | 'unrecognised';
 
 export interface HostCarrier {
   readonly state: (tree: Tree, file: string) => Promise<HostState>;
-  readonly add: (tree: Tree, file: string) => Promise<void>;
+  readonly add: (tree: Tree, file: string) => Promise<boolean>;
 }
 
 const OPEN_HOST = '0.0.0.0';
 const OPEN_HOST_VALUES = [OPEN_HOST, `'${OPEN_HOST}'`, `"${OPEN_HOST}"`];
-const unquote = (value: string) => value.replace(/^['"]|['"]$/g, '');
+
+const hostsState = (hosts: string[]): HostState => {
+  if (hosts.length === 0) {
+    return 'addable';
+  }
+  return hosts.every((host) => OPEN_HOST_VALUES.includes(host))
+    ? 'set'
+    : 'conflict';
+};
 
 const objectHostState = async (
   tree: Tree,
@@ -29,33 +37,27 @@ const objectHostState = async (
   if ((await captureAllGritQL(tree, file, object)).length !== 1) {
     return 'unrecognised';
   }
-  const hosts =
+  return hostsState(
     (await captureAllGritQLVariable(
       tree,
       file,
       `${object} where { $entries <: contains ${hostEntry} }`,
       'host',
-    )) ?? [];
-  if (hosts.length === 0) {
-    return 'addable';
-  }
-  return hosts.every((host) => OPEN_HOST_VALUES.includes(host))
-    ? 'set'
-    : 'conflict';
+    )) ?? [],
+  );
 };
 
 const CDK_ENV = '`environmentVariables: { $entries }`';
 
 export const CDK_RUNTIME: HostCarrier = {
   state: (tree, file) => objectHostState(tree, file, CDK_ENV, '`HOST: $host`'),
-  add: async (tree, file) => {
-    await insertViaGritQL(
+  add: (tree, file) =>
+    insertViaGritQL(
       tree,
       file,
       `${CDK_ENV} where { $entries <: [$first, $...], $first => \`__GRIT_INSERT_PLACEHOLDER__\n$first\` }`,
       `HOST: '${OPEN_HOST}',`,
-    );
-  },
+    ),
 };
 
 const hcl = (pattern: string) => `language hcl\n${pattern}`;
@@ -75,7 +77,7 @@ export const TERRAFORM_RUNTIME: HostCarrier = {
         'key',
       )) ?? [];
     const width = Math.max('HOST'.length, ...keys.map((key) => key.length));
-    await insertViaGritQL(
+    return insertViaGritQL(
       tree,
       file,
       hcl(
@@ -139,32 +141,22 @@ export const PY_DOCKERFILE: DockerfileAnchor = {
   ],
 };
 
-export const dockerfileHostState = (
-  tree: Tree,
-  file: string,
-  anchor: DockerfileAnchor,
-): HostState => {
-  const lines = (tree.read(file, 'utf-8') ?? '').split('\n');
-  const hosts = hostValues(lines);
-  if (hosts.length > 0) {
-    return hosts.every((host) => OPEN_HOST_VALUES.includes(host))
-      ? 'set'
-      : 'conflict';
-  }
-  return instructions(lines).some(anchor.matches) ? 'addable' : 'unrecognised';
-};
+export const dockerfileHostState = (tree: Tree, file: string): HostState =>
+  hostsState(hostValues((tree.read(file, 'utf-8') ?? '').split('\n')));
 
 export const addDockerfileHost = (
   tree: Tree,
   file: string,
   anchor: DockerfileAnchor,
-) => {
+): boolean => {
   const lines = (tree.read(file, 'utf-8') ?? '').split('\n');
   const target = instructions(lines).find(anchor.matches);
   if (!target) {
-    return;
+    return false;
   }
+  const ending = lines[target.line].endsWith('\r') ? '\r' : '';
   const at = anchor.position === 'before' ? target.line : target.line + 1;
-  lines.splice(at, 0, ...anchor.lines);
+  lines.splice(at, 0, ...anchor.lines.map((line) => line + ending));
   tree.write(file, lines.join('\n'));
+  return true;
 };

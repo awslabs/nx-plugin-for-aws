@@ -135,6 +135,7 @@ const componentServers = (
         entry: joinPathFragments(dir, spec.entry),
         shapes: spec.shapes,
         python: spec.python,
+        // safe without infra recorded: no iac and no Dockerfile means no runtime was generated to reach it
         expectsRuntime: component.infra
           ? component.infra !== 'none'
           : Boolean(component.iac) || hasDockerfile,

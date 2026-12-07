@@ -330,7 +330,7 @@ describe('agent-mcp-loopback-bind', () => {
     const { nextSteps } = await migration(tree);
 
     expect(snapshotOf(tree, files)).toEqual(generated);
-    expect(nextSteps).toHaveLength(3);
+    expect(nextSteps).toHaveLength(1);
     expect(nextSteps).toMatchSnapshot();
   });
 
@@ -431,11 +431,14 @@ describe('agent-mcp-loopback-bind', () => {
     const server = `${PY_MCP_DIR}/server.py`;
     regress(tree, server, PY_SERVER);
     regress(tree, CDK_PY_MCP, [["HOST: '0.0.0.0'", "HOST: '127.0.0.1'"]]);
+    regressUvicorn(tree);
     const before = tree.read(server, 'utf-8');
+    const commands = uvicornCommands(tree);
 
     const { nextSteps } = await migration(tree);
 
     expect(tree.read(server, 'utf-8')).toEqual(before);
+    expect(uvicornCommands(tree)).toEqual(commands);
     expect(nextSteps).toHaveLength(1);
     expect(nextSteps?.[0]).toContain(server);
     expect(nextSteps?.[0]).toContain('Host header check');
@@ -563,6 +566,30 @@ describe('agent-mcp-loopback-bind', () => {
     expect(snapshotOf(tree, [AGENT_ENTRY, CDK_AGENT])).toEqual(generated);
   });
 
+  it('should leave the entry file alone when HOST cannot be written to its runtime', async () => {
+    await tsAgentGenerator(tree, {
+      project: 'ts-project',
+      name: 'agent',
+      iac: 'cdk',
+    });
+    regress(tree, AGENT_ENTRY, LISTEN);
+    tree.write(
+      CDK_AGENT,
+      (tree.read(CDK_AGENT, 'utf-8') ?? '').replace(
+        /environmentVariables: \{[\s\S]*?\n {6}\},/,
+        'environmentVariables: {},',
+      ),
+    );
+    const before = snapshotOf(tree, [AGENT_ENTRY, CDK_AGENT]);
+
+    const { nextSteps } = await migration(tree);
+
+    expect(snapshotOf(tree, [AGENT_ENTRY, CDK_AGENT])).toEqual(before);
+    expect(nextSteps).toHaveLength(1);
+    expect(nextSteps?.[0]).toContain(`${AGENT_ENTRY} was left alone`);
+    expect(nextSteps?.[0]).toContain(CDK_AGENT);
+  });
+
   it('should report a runtime it cannot write for an entry file already bound by hand', async () => {
     await pyMcpServerGenerator(tree, {
       project: 'proj.py_project',
@@ -580,6 +607,108 @@ describe('agent-mcp-loopback-bind', () => {
     expect(nextSteps?.[0]).toContain(`${server} reads HOST`);
     expect(nextSteps?.[0]).toContain('Host header check');
   });
+
+  it.each([
+    {
+      reason: 'has an unrecognised shape',
+      change: (tree: Tree, server: string) =>
+        regress(tree, server, [[PY_HOST, 'host="::"']]),
+    },
+    {
+      reason: 'is missing',
+      change: (tree: Tree, server: string) => tree.delete(server),
+    },
+  ])(
+    'should keep the uvicorn host of a server.py that $reason',
+    async ({ change }) => {
+      await pyMcpServerGenerator(tree, {
+        project: 'proj.py_project',
+        name: 'py-mcp',
+        iac: 'cdk',
+      });
+      change(tree, `${PY_MCP_DIR}/server.py`);
+      regress(tree, CDK_PY_MCP, CDK_ENV);
+      regressUvicorn(tree);
+      const commands = uvicornCommands(tree);
+      const runtime = tree.read(CDK_PY_MCP, 'utf-8');
+
+      await migration(tree);
+
+      expect(uvicornCommands(tree)).toEqual(commands);
+      expect(tree.read(CDK_PY_MCP, 'utf-8')).toEqual(runtime);
+    },
+  );
+
+  it('should keep the line endings of a CRLF Dockerfile', async () => {
+    await tsAgentGenerator(tree, {
+      project: 'ts-project',
+      name: 'agent',
+      iac: 'cdk',
+      infra: 'agentcore-ecr',
+    });
+    const dockerfile = 'apps/ts-project/src/agent/Dockerfile';
+    const generated = tree.read(dockerfile, 'utf-8') ?? '';
+    regress(tree, AGENT_ENTRY, LISTEN);
+    regress(tree, CDK_AGENT, CDK_ENV);
+    regress(tree, dockerfile, TS_DOCKERFILE);
+    tree.write(
+      dockerfile,
+      (tree.read(dockerfile, 'utf-8') ?? '').replaceAll('\n', '\r\n'),
+    );
+
+    await migration(tree);
+
+    expect(tree.read(dockerfile, 'utf-8')).toEqual(
+      generated.replaceAll('\n', '\r\n'),
+    );
+  });
+
+  it('should report a Dockerfile that sets another HOST and still bind the entry file', async () => {
+    await tsAgentGenerator(tree, {
+      project: 'ts-project',
+      name: 'agent',
+      iac: 'cdk',
+      infra: 'agentcore-ecr',
+    });
+    const dockerfile = 'apps/ts-project/src/agent/Dockerfile';
+    regress(tree, AGENT_ENTRY, LISTEN);
+    regress(tree, CDK_AGENT, CDK_ENV);
+    regress(tree, dockerfile, [['ENV HOST=0.0.0.0', 'ENV HOST=::']]);
+    const before = tree.read(dockerfile, 'utf-8');
+
+    const { nextSteps } = await migration(tree);
+
+    expect(tree.read(AGENT_ENTRY, 'utf-8')).toContain(TS_HOST);
+    expect(tree.read(dockerfile, 'utf-8')).toEqual(before);
+    expect(nextSteps).toHaveLength(2);
+    expect(nextSteps?.[1]).toContain(dockerfile);
+  });
+
+  it.each([
+    { recorded: 'iac', changes: { infra: undefined }, bound: false },
+    {
+      recorded: 'neither infra nor iac',
+      changes: { infra: undefined, iac: undefined },
+      bound: true,
+    },
+  ])(
+    'should decide from $recorded whether an agent with no runtime file is deployed',
+    async ({ changes, bound }) => {
+      await tsAgentGenerator(tree, {
+        project: 'ts-project',
+        name: 'agent',
+        iac: 'cdk',
+      });
+      regress(tree, AGENT_ENTRY, LISTEN);
+      tree.delete(CDK_AGENT);
+      recordComponent(tree, 'ts-project', changes);
+
+      const { nextSteps } = await migration(tree);
+
+      expect(tree.read(AGENT_ENTRY, 'utf-8')?.includes(TS_HOST)).toBe(bound);
+      expect(nextSteps).toHaveLength(1);
+    },
+  );
 
   it.each([
     { recorded: 'another generator', changes: { generator: 'ts#nx-plugin' } },
@@ -603,4 +732,26 @@ describe('agent-mcp-loopback-bind', () => {
       expect(nextSteps).toEqual([]);
     },
   );
+
+  it('should read a Dockerfile HOST set in the legacy ENV form', async () => {
+    await tsAgentGenerator(tree, {
+      project: 'ts-project',
+      name: 'agent',
+      iac: 'cdk',
+      infra: 'agentcore-ecr',
+    });
+    const dockerfile = 'apps/ts-project/src/agent/Dockerfile';
+    regress(tree, AGENT_ENTRY, LISTEN);
+    regress(tree, CDK_AGENT, CDK_ENV);
+    regress(tree, dockerfile, [
+      ['ENV HOST=0.0.0.0', 'ENV NODE_ENV production\nENV HOST 0.0.0.0'],
+    ]);
+    const before = tree.read(dockerfile, 'utf-8');
+
+    const { nextSteps } = await migration(tree);
+
+    expect(tree.read(AGENT_ENTRY, 'utf-8')).toContain(TS_HOST);
+    expect(tree.read(dockerfile, 'utf-8')).toEqual(before);
+    expect(nextSteps).toHaveLength(1);
+  });
 });
