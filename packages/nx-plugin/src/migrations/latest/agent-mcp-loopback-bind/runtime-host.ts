@@ -43,7 +43,7 @@ const objectHostState = async (
       file,
       `${object} where { $entries <: contains ${hostEntry} }`,
       'host',
-    )) ?? [],
+    ))!,
   );
 };
 
@@ -67,15 +67,14 @@ const TF_ATTRIBUTE = '`$key = $value`';
 export const TERRAFORM_RUNTIME: HostCarrier = {
   state: (tree, file) => objectHostState(tree, file, TF_ENV, '`HOST = $host`'),
   add: async (tree, file) => {
-    const keys =
-      (await captureAllGritQLVariable(
-        tree,
-        file,
-        hcl(
-          `\`env = merge({ $entries }, $overrides)\` where { $entries <: contains ${TF_ATTRIBUTE} }`,
-        ),
-        'key',
-      )) ?? [];
+    const keys = (await captureAllGritQLVariable(
+      tree,
+      file,
+      hcl(
+        `\`env = merge({ $entries }, $overrides)\` where { $entries <: contains ${TF_ATTRIBUTE} }`,
+      ),
+      'key',
+    ))!;
     const width = Math.max('HOST'.length, ...keys.map((key) => key.length));
     return insertViaGritQL(
       tree,
@@ -142,14 +141,14 @@ export const PY_DOCKERFILE: DockerfileAnchor = {
 };
 
 export const dockerfileHostState = (tree: Tree, file: string): HostState =>
-  hostsState(hostValues((tree.read(file, 'utf-8') ?? '').split('\n')));
+  hostsState(hostValues(tree.read(file, 'utf-8')!.split('\n')));
 
 export const addDockerfileHost = (
   tree: Tree,
   file: string,
   anchor: DockerfileAnchor,
 ): boolean => {
-  const lines = (tree.read(file, 'utf-8') ?? '').split('\n');
+  const lines = tree.read(file, 'utf-8')!.split('\n');
   const target = instructions(lines).find(anchor.matches);
   if (!target) {
     return false;
