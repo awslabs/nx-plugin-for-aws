@@ -32,7 +32,7 @@ import {
 } from './runtime-host.js';
 
 interface RuntimeComponent {
-  readonly generator: string;
+  readonly generators: readonly string[];
   readonly entry: string;
   readonly shapes: readonly EntryShape[];
   readonly appDirectory: string;
@@ -54,7 +54,7 @@ export interface Server {
 
 const RUNTIME_COMPONENTS: readonly RuntimeComponent[] = [
   {
-    generator: 'ts#agent',
+    generators: ['ts#agent', 'ts#strands-agent'],
     entry: 'index.ts',
     shapes: [OPEN_HOST_CONSTANT_SHAPE, LISTEN_WITHOUT_HOST_SHAPE],
     appDirectory: 'agents',
@@ -64,7 +64,7 @@ const RUNTIME_COMPONENTS: readonly RuntimeComponent[] = [
     python: false,
   },
   {
-    generator: 'ts#mcp-server',
+    generators: ['ts#mcp-server'],
     entry: 'http.ts',
     shapes: [LISTEN_WITH_CALLBACK_SHAPE],
     appDirectory: 'mcp-servers',
@@ -74,7 +74,7 @@ const RUNTIME_COMPONENTS: readonly RuntimeComponent[] = [
     python: false,
   },
   {
-    generator: 'py#mcp-server',
+    generators: ['py#mcp-server'],
     entry: 'server.py',
     shapes: [FAST_MCP_HOST_SHAPE],
     appDirectory: 'mcp-servers',
@@ -86,17 +86,18 @@ const RUNTIME_COMPONENTS: readonly RuntimeComponent[] = [
 ];
 
 const runtimeName = (
-  project: ProjectConfiguration,
-  component: ComponentMetadata,
+  projectName: string,
+  name: string,
+  rc: string | undefined,
   spec: RuntimeComponent,
 ): string => {
-  const name = component.name ?? spec.defaultName;
-  if (name !== spec.defaultName) {
+  if (name !== spec.defaultName || kebabCase(rc ?? '') === name) {
     return name;
   }
-  const named = component.rc && kebabCase(component.rc) === spec.defaultName;
-  const base = (project.name ?? '').split(spec.projectSeparator).pop() ?? '';
-  return named ? spec.defaultName : `${kebabCase(base)}-${spec.defaultName}`;
+  const base = projectName.slice(
+    projectName.lastIndexOf(spec.projectSeparator) + 1,
+  );
+  return `${kebabCase(base)}-${name}`;
 };
 
 const IAC_RUNTIMES = [
@@ -106,28 +107,21 @@ const IAC_RUNTIMES = [
 
 const runtimeFiles = (tree: Tree, appDirectory: string, name: string) =>
   IAC_RUNTIMES.map(({ dir, extension, carrier }) => ({
-    file: joinPathFragments(
-      PACKAGES_DIR,
-      dir,
-      'src',
-      'app',
-      appDirectory,
-      name,
-      `${name}.${extension}`,
-    ),
+    file: `${PACKAGES_DIR}/${dir}/src/app/${appDirectory}/${name}/${name}.${extension}`,
     carrier,
   })).filter(({ file }) => tree.exists(file));
 
 const componentServers = (
   tree: Tree,
+  projectName: string,
   project: ProjectConfiguration,
 ): Server[] => {
   const components: ComponentMetadata[] =
     (project.metadata as { components?: ComponentMetadata[] } | undefined)
       ?.components ?? [];
   return components.flatMap((component) => {
-    const spec = RUNTIME_COMPONENTS.find(
-      (s) => s.generator === component.generator,
+    const spec = RUNTIME_COMPONENTS.find((s) =>
+      s.generators.includes(component.generator),
     );
     if (!spec || !component.path) {
       return [];
@@ -135,7 +129,7 @@ const componentServers = (
     const dir = joinPathFragments(project.root, component.path);
     const dockerfile = joinPathFragments(dir, 'Dockerfile');
     const hasDockerfile = tree.exists(dockerfile);
-    const prefix = component.name ?? spec.defaultName;
+    const name = component.name ?? spec.defaultName;
     return [
       {
         entry: joinPathFragments(dir, spec.entry),
@@ -147,15 +141,15 @@ const componentServers = (
         runtimes: runtimeFiles(
           tree,
           spec.appDirectory,
-          runtimeName(project, component, spec),
+          runtimeName(projectName, name, component.rc, spec),
         ),
         dockerfile: hasDockerfile
           ? { file: dockerfile, anchor: spec.dockerfile }
           : undefined,
         uvicornTargets: spec.python
           ? {
-              project: project.name ?? '',
-              targets: [`${prefix}-serve`, `${prefix}-dev`],
+              project: projectName,
+              targets: [`${name}-serve`, `${name}-dev`],
             }
           : undefined,
       },
@@ -163,16 +157,18 @@ const componentServers = (
   });
 };
 
-const localServer = (project: ProjectConfiguration): Server | undefined => {
+const localServers = (project: ProjectConfiguration): Server[] => {
   const generator = (project.metadata as { generator?: string } | undefined)
     ?.generator;
-  const local = (entry: string, shape: EntryShape): Server => ({
-    entry,
-    shapes: [shape],
-    python: false,
-    expectsRuntime: false,
-    runtimes: [],
-  });
+  const local = (entry: string, shape: EntryShape): Server[] => [
+    {
+      entry,
+      shapes: [shape],
+      python: false,
+      expectsRuntime: false,
+      runtimes: [],
+    },
+  ];
   if (generator === 'ts#smithy-api') {
     return local(
       joinPathFragments(
@@ -188,11 +184,11 @@ const localServer = (project: ProjectConfiguration): Server | undefined => {
       LISTEN_WITH_CALLBACK_SHAPE,
     );
   }
-  return undefined;
+  return [];
 };
 
 export const findServers = (tree: Tree): Server[] =>
-  [...getProjects(tree).values()].flatMap((project) => {
-    const local = localServer(project);
-    return [...componentServers(tree, project), ...(local ? [local] : [])];
-  });
+  [...getProjects(tree)].flatMap(([projectName, project]) => [
+    ...componentServers(tree, projectName, project),
+    ...localServers(project),
+  ]);
