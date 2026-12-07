@@ -1,0 +1,200 @@
+---
+title: AWS Emulator
+description: emulate 타겟을 사용하여 자신의 머신에서 AWS API에 대해 프로젝트를 로컬로 실행하기
+---
+import { Tabs, TabItem, Steps } from '@astrojs/starlight/components';
+import Link from '@components/link.astro';
+import NxCommands from '@components/nx-commands.astro';
+import PackageManagerShortCommand from '@components/package-manager-short-command.astro';
+
+[AWS Emulator](https://docs.aws.amazon.com/emulator/latest/userguide/what-is-service.html)는 자신의 머신에서 실행하여 HTTPS를 통해 AWS API를 제공하는 프로세스입니다. 프로젝트의 AWS SDK 호출을 이 에뮬레이터로 향하게 하면 프로젝트는 AWS 계정이 아닌 자신의 머신에서 구성과 데이터를 읽습니다.
+
+`emulate` 타겟이 이를 대신 수행합니다. 이는 <Link path="guides/local-development">`serve` 및 `dev`</Link>와 함께 세 번째 로컬 개발 타겟입니다:
+
+- `serve`는 하나의 프로젝트를 로컬로 실행하며 연결된 모든 것이 **배포**되어 있기를 기대합니다. 서버 측 프로젝트는 `RUNTIME_CONFIG_APP_ID`로 명명된 배포된 AWS AppConfig 애플리케이션에서 <Link path="guides/runtime-config">런타임 구성</Link>을 읽으므로 `serve`가 작동하려면 배포가 필요합니다.
+- `dev`는 프로젝트와 연결된 모든 것을 `LOCAL_DEV=true`로 로컬에서 실행합니다. 제공된 데이터 클라이언트는 이 변수를 읽고 AWS가 아닌 로컬 컨테이너와 통신하므로 배포된 프로젝트가 취하는 코드 경로를 실행하지 않습니다.
+- `emulate`는 `serve`와 동일한 명령을 실행하지만 `LOCAL_DEV`를 **설정 해제**하고 모든 AWS 엔드포인트를 에뮬레이터로 향하게 합니다. 프로젝트는 배포 없이 그리고 AWS 자격 증명 없이 자신의 머신의 프로세스에 대해 배포된 코드 경로(AppConfig 조회, 실제 SDK 클라이언트)를 취합니다.
+
+에뮬레이터는 배포를 대체하는 것이 아닙니다. IAM 정책을 평가하지 않고, 언어 모델을 실행하지 않으며, AWS와 얼마나 가깝게 일치하는지는 서비스에 따라 다르며 코드형 인프라에 대한 지원도 포함됩니다 — 이에 의존하기 전에 [에뮬레이터가 수행하지 않는 것](#what-the-emulator-does-not-do)을 읽어보세요.
+
+## 타겟이 수행하는 작업
+
+아래의 각 단계는 매번 `serve`를 실행하기 전에 수동으로 수행해야 하는 작업입니다.
+
+<Steps>
+1. **에뮬레이터를 시작하거나 이미 실행 중인 에뮬레이터에 연결합니다.** 먼저 `https://127.0.0.1:9297/__admin/health`에 요청합니다. 에뮬레이터가 응답하면 타겟은 이를 사용하고 종료 시 실행 상태로 둡니다. 따라서 직접 시작한 에뮬레이터는 사용자의 것입니다. 그렇지 않으면 `aws-emulator --telemetry off --bind 127.0.0.1 --port 9297`을 시작하고 종료 시 이를 중지합니다.
+
+   포트 **9297**은 에뮬레이터 자체의 기본값이므로 타겟이 수동으로 시작한 에뮬레이터를 찾기 위해 구성이 필요하지 않습니다. 다른 포트를 사용하려면 `AWS_EMULATOR_PORT`를 설정하세요.
+
+2. **프로젝트를 에뮬레이터로 향하게 합니다.** 타겟은 `AWS_ENDPOINT_URL`, 에뮬레이터가 `~/.aws/emulator/9297/` 아래에 생성하는 자격 증명 및 구성 파일, `AWS_CA_BUNDLE`, `NODE_EXTRA_CA_CERTS`, `AWS_EC2_METADATA_DISABLED=true` 및 리전을 설정합니다. 또한 `AWS_PROFILE`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` 및 `AWS_SESSION_TOKEN`을 지워서 셸에 남아 있는 실제 키가 요청에 서명할 수 없도록 하고 `LOCAL_DEV`를 지웁니다.
+
+3. **프로젝트가 읽는 런타임 구성을 생성합니다.** `local-runtime-config`라는 이름의 AppConfig 애플리케이션, `default`라는 이름의 환경, 그리고 각 런타임 구성 네임스페이스에 대한 구성 프로필, 호스팅된 버전 및 시작된 배포를 생성합니다 — `RuntimeConfig` 구성이 배포하는 것과 동일한 리소스입니다. 애플리케이션의 ID를 `RUNTIME_CONFIG_APP_ID`로 프로젝트에 전달합니다.
+
+4. **프로젝트의 `serve` 명령을 실행합니다.** 타겟을 중지하면 서버가 중지되고, 타겟이 에뮬레이터를 시작한 경우 에뮬레이터도 중지됩니다.
+</Steps>
+
+## 전제 조건
+
+에뮬레이터는 Linux에서 네이티브 패키지로 설치됩니다. macOS 및 Windows에서는 컨테이너에서 실행하며, [Getting started with Docker](https://docs.aws.amazon.com/emulator/latest/userguide/getting-started-docker.html)의 Dockerfile에서 빌드합니다 — AWS는 이미지를 게시하지 않습니다. 컨테이너에서는 타겟을 실행하기 전에 에뮬레이터를 직접 시작하세요: 타겟이 헬스 라우트에서 이를 찾아 연결합니다.
+
+`127.0.0.1`에서 포트 9297을 게시하는 것만으로는 충분하지 않습니다. 컨테이너는 또한 `~/.aws/emulator`를 머신과 공유해야 하므로 SDK가 에뮬레이터가 거기에 작성하는 자격 증명과 인증서를 읽을 수 있습니다. macOS 및 Linux에서 `docker run` 라인은 `-e HOME`도 전달하므로 에뮬레이터가 출력하는 경로가 머신의 경로이며, Linux에서는 `--user`를 전달하여 파일이 사용자에게 속하도록 합니다. Windows에서는 마운트가 컨테이너 내부의 `/home/emulator/.aws/emulator`에 위치하므로 에뮬레이터는 컨테이너 경로를 출력하는 반면 타겟은 호스트에서 `%USERPROFILE%\.aws\emulator\9297\...`를 읽습니다. 정확한 명령은 [To run AWS Emulator in a container](https://docs.aws.amazon.com/emulator/latest/userguide/getting-started-docker.html#getting-started-docker-run)를 따르세요.
+
+### 네이티브 패키지 설치
+
+<Steps>
+1. 프로세서에 맞는 패키지를 설치하세요:
+
+   <Tabs>
+     <TabItem label="RPM (x86_64)">
+     ```bash
+     sudo dnf install -y https://downloads.aws.com/aws-emulator/packages/aws-emulator/LTS/latest/aws-emulator-x86_64.rpm
+     ```
+     </TabItem>
+     <TabItem label="RPM (aarch64)">
+     ```bash
+     sudo dnf install -y https://downloads.aws.com/aws-emulator/packages/aws-emulator/LTS/latest/aws-emulator-aarch64.rpm
+     ```
+     </TabItem>
+     <TabItem label="Debian (amd64)">
+     ```bash
+     curl -fsSLo aws-emulator.deb https://downloads.aws.com/aws-emulator/packages/aws-emulator/LTS/latest/aws-emulator_amd64.deb
+     sudo apt-get install -y ./aws-emulator.deb
+     ```
+     </TabItem>
+     <TabItem label="Debian (arm64)">
+     ```bash
+     curl -fsSLo aws-emulator.deb https://downloads.aws.com/aws-emulator/packages/aws-emulator/LTS/latest/aws-emulator_arm64.deb
+     sudo apt-get install -y ./aws-emulator.deb
+     ```
+     </TabItem>
+   </Tabs>
+
+   Amazon Linux 2에서는 `dnf` 대신 `yum`을 사용하세요.
+
+2. 실행되는지 확인하세요:
+
+   ```bash
+   aws-emulator -v
+   ```
+
+   ```
+   Version: 1.0.1111
+   Release date: 2026.12.07
+   Commit: 7d0260587a02c6a9e6674cc59cf5a1d07cc170dc
+   ```
+</Steps>
+
+AWS는 [에뮬레이터를 하루에 여러 번 업데이트합니다](https://docs.aws.amazon.com/emulator/latest/userguide/what-is-service.html#what-is-improving). 자체 충실도 테스트가 다루지 않는 동작은 릴리스 간에 변경될 수 있으므로 고정된 버전이 필요한 경우(예: CI에서) [특정 버전을 설치](https://docs.aws.amazon.com/emulator/latest/userguide/versioning.html)하세요.
+
+## 타겟 실행
+
+<Link path="guides/trpc">tRPC API</Link>에는 `emulate` 타겟이 있습니다. `serve`처럼 실행하세요:
+
+<NxCommands commands={['emulate api']} />
+
+```
+Reusing the AWS Emulator already running on port 9297
+Local TRPC server listening on 127.0.0.1:2022
+```
+
+평소처럼 API를 호출하세요. 생성된 tRPC API는 하나의 프로시저 `echo`를 제공합니다:
+
+```bash
+curl -sS 'http://127.0.0.1:2022/echo?input=%7B%22message%22%3A%22hello%22%7D'
+```
+
+```json
+{"result":{"data":{"result":"hello"}}}
+```
+
+프로젝트에서 아무것도 변경되지 않았습니다. `LOCAL_DEV`가 설정 해제된 상태에서 제공된 클라이언트는 배포될 때와 동일한 방식으로 자신을 빌드하며, AWS SDK와 AWS Lambda Powertools 모두 환경에서 엔드포인트를 가져옵니다.
+
+### 변경할 수 있는 설정
+
+| 변수 | 기본값 | 수행 작업 |
+| --- | --- | --- |
+| `AWS_EMULATOR_PORT` | `9297`, 에뮬레이터 자체의 기본값 | 에뮬레이터를 찾거나 시작할 포트입니다. 에뮬레이터는 파일을 `~/.aws/emulator/<port>/`에 작성하므로 포트당 하나씩입니다. |
+| `AWS_EMULATOR_BINARY` | `aws-emulator` | `PATH`에 없는 복사본을 실행합니다. |
+| `AWS_REGION` | `us-east-1` | 모든 리전이 작동하며 에뮬레이터는 한 번에 하나씩 제공합니다. AWS는 `us-west-2`에 대해 동작을 확인하고 글로벌 서비스는 `us-east-1`에 대해 확인합니다([Limitations](https://docs.aws.amazon.com/emulator/latest/userguide/what-is-service.html#what-is-limits)). |
+
+### 여러 프로젝트, 하나의 에뮬레이터
+
+첫 번째 `emulate` 타겟만 에뮬레이터를 시작합니다. 나머지는 헬스 라우트에서 이를 찾아 연결합니다. 하나의 `local-runtime-config` 애플리케이션을 공유하며 각각은 시작한 것만 중지합니다. 수동으로, 컨테이너에서 또는 다른 터미널에서 시작한 에뮬레이터는 타겟에 의해 중지되지 않습니다.
+
+워크스페이스의 루트 `package.json`에는 `dev` 스크립트 옆에 `emulate` 스크립트가 있으므로 타겟이 있는 모든 프로젝트를 한 번에 시작할 수 있습니다:
+
+<PackageManagerShortCommand commands={["emulate"]} />
+
+## 프로젝트가 호출하는 리소스
+
+런타임 구성은 리소스의 이름을 지정합니다. 리소스는 에뮬레이터에도 존재해야 하며 에뮬레이터는 비어 있는 상태로 시작됩니다. 현재 `emulate` 타겟은 리소스를 생성하지 않으므로 <Link path="guides/ts-dynamodb">DynamoDB 테이블</Link>에 연결된 프로젝트는 런타임 구성의 이름으로 에뮬레이터 실행당 한 번 테이블을 생성해야 합니다:
+
+```bash
+aws dynamodb create-table --table-name my-table \
+  --attribute-definitions \
+      AttributeName=pk,AttributeType=S AttributeName=sk,AttributeType=S \
+      AttributeName=gsi1pk,AttributeType=S AttributeName=gsi1sk,AttributeType=S \
+      AttributeName=gsi2pk,AttributeType=S AttributeName=gsi2sk,AttributeType=S \
+  --key-schema AttributeName=pk,KeyType=HASH AttributeName=sk,KeyType=RANGE \
+  --global-secondary-indexes \
+      'IndexName=gsi1pk-gsi1sk-index,KeySchema=[{AttributeName=gsi1pk,KeyType=HASH},{AttributeName=gsi1sk,KeyType=RANGE}],Projection={ProjectionType=ALL}' \
+      'IndexName=gsi2pk-gsi2sk-index,KeySchema=[{AttributeName=gsi2pk,KeyType=HASH},{AttributeName=gsi2sk,KeyType=RANGE}],Projection={ProjectionType=ALL}' \
+  --billing-mode PAY_PER_REQUEST
+```
+
+에뮬레이터를 가리키는 셸에서 실행하세요. 즉, `AWS_ENDPOINT_URL=https://127.0.0.1:9297`, `~/.aws/emulator/9297/`의 `AWS_SHARED_CREDENTIALS_FILE` 및 `AWS_CONFIG_FILE`, 그리고 해당 디렉터리의 `ca.pem`으로 설정된 `AWS_CA_BUNDLE`을 의미합니다.
+
+DynamoDB 프로젝트의 `dev` 타겟이 실행하는 `create-local-table` 스크립트는 이를 수행할 수 없습니다: `config.json`에서 `http://localhost:<port>`에 대해 자체 클라이언트를 빌드하므로 DynamoDB Local과 통신하며 에뮬레이터와는 통신하지 않습니다.
+
+프로젝트는 또한 런타임 구성이 게시되어야 하며, 타겟은 무언가가 기여하는 네임스페이스에 대해서만 이를 수행합니다. 공유 스크립트 패키지에는 이를 위한 장소가 있습니다: `packages/common/scripts/src/emulator/contributors/`의 파일이 `EmulatorContributor`를 기본 내보내기하고, 타겟은 에뮬레이터가 정상이고 게시하기 전에 모든 기여자를 실행합니다. 기여자는 프로젝트의 리소스를 생성하고 네임스페이스 항목을 추가하므로 하나의 `emulate` 실행이 프로젝트가 도달하는 모든 것을 설정합니다.
+
+## `dev` 타겟은 에뮬레이터를 사용하지 않습니다
+
+`dev`는 `LOCAL_DEV=true`를 설정하고, 제공된 데이터 클라이언트는 이 변수를 읽어 로컬 컨테이너를 선택합니다:
+
+- `getDynamoDBClient()`는 `http://localhost:<port>`의 명시적 `endpoint`로 클라이언트를 빌드하여 프로젝트의 `dev` 타겟이 시작하는 DynamoDB Local 컨테이너를 가리킵니다.
+- `ts#rdb` 및 `py#rdb`는 동일한 방식으로 로컬 Postgres 또는 MySQL 컨테이너에 연결합니다.
+
+클라이언트의 명시적 엔드포인트는 `AWS_ENDPOINT_URL`을 이기므로 에뮬레이터의 변수가 동일한 셸에 설정되어 있어도 이러한 호출은 컨테이너로 이동합니다. 이것이 `emulate`가 자체 변수를 추가하는 대신 `LOCAL_DEV`를 지우는 이유입니다. 에뮬레이터와 함께 `emulate`를 사용하고 컨테이너와 함께 `dev`를 사용하세요. 이들을 혼합해도 크게 실패하지 않습니다 — 클라이언트가 선택한 저장소에 데이터를 작성합니다.
+
+## 다른 인증서도 신뢰하는 프로젝트
+
+`NODE_EXTRA_CA_CERTS`는 **하나의** 파일 경로를 보유하므로 Node는 해당 파일에서만 추가 인증서를 읽습니다. 여전히 함께 제공되는 인증 기관을 신뢰합니다: 변수는 이를 대체하는 것이 아니라 추가하며, 이는 [Node를 SDK 중 예외로 만듭니다](https://docs.aws.amazon.com/emulator/latest/userguide/point-sdk-to-emulator.html#point-sdk-ca-both). 하나의 경로만 맞으며, 이것이 문제입니다.
+
+`emulate` 타겟이 이를 처리합니다: 이미 `NODE_EXTRA_CA_CERTS`가 설정되어 있으면 사용자의 인증서와 에뮬레이터의 인증서를 모두 `node_modules/.cache/aws-emulator/ca-bundle-<port>.pem`에 작성하고 변수를 거기로 향하게 합니다. 에뮬레이터는 시작할 때마다 새 인증서를 생성하므로 해당 파일은 매번 실행할 때마다 다시 작성됩니다.
+
+이는 <Link path="guides/ts-rdb">`ts#rdb`</Link> 데이터베이스에 연결된 Node 프로젝트에 중요합니다. Dockerfile은 Amazon RDS 인증서 번들을 다운로드하고 `/usr/local/share/ca-certificates/rds-bundle.crt`에 설치하며 `NODE_EXTRA_CA_CERTS`를 이로 설정하므로 Aurora에 대한 TLS 연결이 신뢰됩니다. 해당 `ENV` 라인은 이미지 내부에 적용되므로 충돌은 타겟이 실행되는 셸이 아닌 컨테이너화된 서비스에 속합니다. 컨테이너 외부에서 동일한 경우를 발생시키려면 번들을 다운로드하고 타겟을 실행하기 전에 변수를 설정하면 타겟이 이를 연결합니다:
+
+```bash
+curl -fsSL https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem \
+  -o ~/.aws/rds-global-bundle.pem
+export NODE_EXTRA_CA_CERTS=$HOME/.aws/rds-global-bundle.pem
+```
+
+## localhost가 아닌 127.0.0.1 사용
+
+에뮬레이터의 인증서는 `127.0.0.1`뿐만 아니라 `localhost`도 포함하므로 대부분의 호출은 둘 중 하나로 작동하며 `emulate` 타겟은 주소를 사용합니다. Amazon S3가 그 이유입니다: DNS 이름이 주어지면 [JavaScript, Java 및 Go용 AWS SDK는 기본적으로 버킷 이름을 호스트 이름에 넣습니다](https://docs.aws.amazon.com/emulator/latest/userguide/point-sdk-to-emulator.html#point-sdk-host-names). 그러면 요청이 존재하지 않고 인증서에도 없는 호스트로 이동합니다. 이것이 AWS SDK for JavaScript가 보고하는 내용입니다:
+
+```
+Hostname/IP does not match certificate's altnames:
+Host: my-bucket.localhost. is not in the cert's altnames: DNS:localhost, IP Address:127.0.0.1, ...
+```
+
+IP 주소를 사용하면 SDK는 버킷 이름을 경로에 유지하고 요청이 에뮬레이터에 도달합니다. AWS CLI는 둘 다에 대해 경로 형식을 사용하므로 CLI 확인은 이를 재현하지 않습니다.
+
+같은 이유로 몇 가지 작업은 호스트 이름에 접두사를 넣습니다 — AWS CloudWatch Logs `StartLiveTail` 및 AWS Step Functions `StartSyncExecution` 등이 있습니다. 타겟은 `AWS_DISABLE_HOST_PREFIX_INJECTION=true`를 설정하며, 이는 AWS CLI 및 Boto3를 포함합니다. AWS SDK for JavaScript는 대신 클라이언트에서 `disableHostPrefix: true`가 필요합니다. [Host names that your SDK changes](https://docs.aws.amazon.com/emulator/latest/userguide/point-sdk-to-emulator.html#point-sdk-host-names)를 참조하세요.
+
+## 에뮬레이터가 수행하지 않는 것
+
+- **IAM을 확인하지 않습니다.** 권한은 AWS가 평가하는 방식으로 평가되지 않으므로 AWS가 거부할 호출이 여기서 성공할 수 있습니다. 에뮬레이터에 대해 실행하는 것은 생성된 인프라의 최소 권한 부여가 올바른지에 대해 아무것도 말하지 않습니다. 실제 배포만이 그렇게 합니다.
+- **언어 모델을 실행하지 않습니다.** Amazon Bedrock `Converse`는 모든 프롬프트에 대해 동일한 텍스트를 반환하며 모델 이름을 지정하여 이를 알립니다: `No language model runs in this emulator. <model-id> generated no text for this request. The request carried 1 message(s) and 7 input token(s).` 에뮬레이터를 가리키는 에이전트는 시작하고 응답하지만 답변 대신 해당 알림이 표시됩니다.
+- **웹사이트 로그인이 작동하지 않습니다.** 에뮬레이터의 Amazon Cognito API는 사용자 풀, 클라이언트 및 도메인을 생성하고 `InitiateAuth`는 유효한 토큰을 반환하지만 에뮬레이터 1.0.665에서는 자체 OpenID Connect 검색 문서가 광고하는 Hosted UI를 제공하지 않습니다. `ts#react-website#auth`가 브라우저에 보내는 로그인 리디렉션은 404를 반환하므로 웹사이트가 렌더링되지 않습니다.
+- **인프라를 배포할 것으로 기대하지 마세요.** AWS는 [AWS CloudFormation, Terraform 및 AWS CDK를 포함한 코드형 인프라 도구에 대한 지원이 서비스에 따라 다릅니다](https://docs.aws.amazon.com/emulator/latest/userguide/fidelity.html#fidelity-terms)라고 명시하며, 각 [릴리스](https://github.com/aws/aws-emulator/releases)와 함께 서비스별 충실도 점수를 게시합니다 — 스택이 생성하는 서비스에 대해 확인하세요. 1.0.665에서 측정한 결과 `cdk bootstrap`은 성공하지만 `ts#infra`가 생성하는 스택은 배포에 실패하고, `terraform apply`는 모든 S3 버킷이 실패하기 전에 52개 리소스 중 36개를 생성했습니다. `ts#infra` 및 `terraform#project`를 실제 계정에 배포하세요.
+- **중지되면 모든 것이 손실됩니다.** 상태는 메모리에 있고 재설정 라우트가 없으므로 AppConfig 애플리케이션, 테이블 및 항목은 `--idle-timeout`이 트리거하는 중지를 포함하여 중지 후 사라집니다. `emulate` 타겟은 매번 실행할 때마다 런타임 구성을 다시 게시합니다. 수동으로 생성한 리소스는 다시 생성해야 합니다.
+- **에뮬레이터당 하나의 계정과 하나의 리전.** 둘 이상의 리전을 사용하려면 다른 포트에서 리전당 하나의 에뮬레이터를 실행하고 `AWS_EMULATOR_PORT`로 각 타겟을 하나씩 가리키세요.
+
+## 에뮬레이터 중지
+
+`emulate` 타겟을 중지하면 시작한 에뮬레이터가 중지됩니다. 직접 시작한 에뮬레이터는 계속 실행됩니다: 터미널에서 `Ctrl+C`를 누르거나 `SIGTERM`을 보내세요. 깔끔하게 중지되고 `~/.aws/emulator/<port>/` 아래에 작성한 파일을 삭제하며 모든 에뮬레이트된 리소스를 폐기합니다. `--idle-timeout <seconds>`는 API 호출 없이 그만큼 오래 지나면 중지하며, 잊어버린 에뮬레이터가 계속 실행되지 않도록 설정할 가치가 있습니다.
+
+패키지를 제거하려면 [To uninstall AWS Emulator](https://docs.aws.amazon.com/emulator/latest/userguide/getting-started-linux.html#getting-started-linux-uninstall)를 참조하세요.
