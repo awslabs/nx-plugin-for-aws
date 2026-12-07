@@ -273,7 +273,9 @@ describe('agent-mcp-loopback-bind', () => {
       'packages/my-gateway/local-dev.ts',
     ];
     const generated = snapshotOf(tree, files);
-    files.forEach((file) => regress(tree, file, LISTEN));
+    for (const file of files) {
+      regress(tree, file, LISTEN);
+    }
 
     await migration(tree);
 
@@ -323,9 +325,9 @@ describe('agent-mcp-loopback-bind', () => {
     regress(tree, AGENT_ENTRY, LISTEN);
     regress(tree, TS_MCP_ENTRY, LISTEN);
     regress(tree, `${PY_MCP_DIR}/server.py`, PY_SERVER);
-    [CDK_AGENT, CDK_TS_MCP, CDK_PY_MCP].forEach((file) =>
-      regress(tree, file, CDK_ENV),
-    );
+    for (const file of [CDK_AGENT, CDK_TS_MCP, CDK_PY_MCP]) {
+      regress(tree, file, CDK_ENV);
+    }
 
     const { nextSteps } = await migration(tree);
 
@@ -383,20 +385,62 @@ describe('agent-mcp-loopback-bind', () => {
     expect(nextSteps).toEqual([]);
   });
 
-  it('should be a no op when run twice', async () => {
-    await tsAgentGenerator(tree, {
-      project: 'ts-project',
-      name: 'agent',
-      iac: 'cdk',
-    });
-    regress(tree, AGENT_ENTRY, LISTEN);
-    regress(tree, CDK_AGENT, CDK_ENV);
+  it.each([
+    {
+      path: 'a CDK ts#agent',
+      setup: async (tree: Tree) => {
+        await tsAgentGenerator(tree, {
+          project: 'ts-project',
+          name: 'agent',
+          iac: 'cdk',
+        });
+        regress(tree, AGENT_ENTRY, LISTEN);
+        regress(tree, CDK_AGENT, CDK_ENV);
+        return [AGENT_ENTRY, CDK_AGENT];
+      },
+    },
+    {
+      path: 'a Terraform ts#agent container',
+      setup: async (tree: Tree) => {
+        await tsAgentGenerator(tree, {
+          project: 'ts-project',
+          name: 'agent',
+          iac: 'terraform',
+          infra: 'agentcore-ecr',
+        });
+        const dockerfile = 'apps/ts-project/src/agent/Dockerfile';
+        regress(tree, AGENT_ENTRY, LISTEN);
+        regress(tree, TF_AGENT, TF_ENV);
+        regress(tree, dockerfile, TS_DOCKERFILE);
+        return [AGENT_ENTRY, TF_AGENT, dockerfile];
+      },
+    },
+    {
+      path: 'a py#mcp-server container',
+      setup: async (tree: Tree) => {
+        await pyMcpServerGenerator(tree, {
+          project: 'proj.py_project',
+          name: 'py-mcp',
+          iac: 'cdk',
+          infra: 'agentcore-ecr',
+        });
+        const server = `${PY_MCP_DIR}/server.py`;
+        const dockerfile = `${PY_MCP_DIR}/Dockerfile`;
+        regress(tree, server, PY_SERVER);
+        regress(tree, CDK_PY_MCP, CDK_ENV);
+        regress(tree, dockerfile, PY_DOCKERFILE);
+        regressUvicorn(tree);
+        return [server, CDK_PY_MCP, dockerfile, 'apps/py-project/project.json'];
+      },
+    },
+  ])('should be a no op when run twice on $path', async ({ setup }) => {
+    const files = await setup(tree);
     await migration(tree);
-    const once = snapshotOf(tree, [AGENT_ENTRY, CDK_AGENT]);
+    const once = snapshotOf(tree, files);
 
     const { nextSteps } = await migration(tree);
 
-    expect(snapshotOf(tree, [AGENT_ENTRY, CDK_AGENT])).toEqual(once);
+    expect(snapshotOf(tree, files)).toEqual(once);
     expect(nextSteps).toEqual([]);
   });
 
@@ -638,6 +682,46 @@ describe('agent-mcp-loopback-bind', () => {
       expect(tree.read(CDK_PY_MCP, 'utf-8')).toEqual(runtime);
     },
   );
+
+  it('should drop the open uvicorn host from every command form', async () => {
+    await pyMcpServerGenerator(tree, {
+      project: 'proj.py_project',
+      name: 'py-mcp',
+      iac: 'cdk',
+    });
+    const uvicorn = 'uv run uvicorn proj_py_project.py_mcp.http:app';
+    const project = readProjectConfiguration(tree, 'proj.py_project');
+    updateProjectConfiguration(tree, 'proj.py_project', {
+      ...project,
+      targets: {
+        ...project.targets,
+        'py-mcp-serve': {
+          executor: 'nx:run-commands',
+          options: {
+            commands: [
+              { command: `${uvicorn} --host 0.0.0.0 --port 8000` },
+              'echo --host 0.0.0.0',
+            ],
+          },
+        },
+        'py-mcp-dev': {
+          executor: 'nx:run-commands',
+          options: { command: `${uvicorn} --host=0.0.0.0 --port 8000` },
+        },
+      },
+    });
+
+    await migration(tree);
+
+    const { targets } = readProjectConfiguration(tree, 'proj.py_project');
+    expect(targets?.['py-mcp-serve'].options.commands).toEqual([
+      { command: `${uvicorn} --port 8000` },
+      'echo --host 0.0.0.0',
+    ]);
+    expect(targets?.['py-mcp-dev'].options.command).toEqual(
+      `${uvicorn} --port 8000`,
+    );
+  });
 
   it('should keep the line endings of a CRLF Dockerfile', async () => {
     await tsAgentGenerator(tree, {
