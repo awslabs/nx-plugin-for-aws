@@ -86,7 +86,7 @@ Publishing port 9297 on `127.0.0.1` is not enough on its own. The container also
    ```
 </Steps>
 
-AWS [updates the emulator many times a day](https://docs.aws.amazon.com/emulator/latest/userguide/what-is-service.html#what-is-improving). Behaviour its own fidelity tests do not cover can change between releases, so [install a specific version](https://docs.aws.amazon.com/emulator/latest/userguide/versioning.html) if you need a fixed one, for example in CI. Every measurement on this page names the version it was taken on, because of that: what the `emulate` target does was checked on **1.0.1111**, and the three limits further down were measured on **1.0.665**.
+AWS [updates the emulator many times a day](https://docs.aws.amazon.com/emulator/latest/userguide/what-is-service.html#what-is-improving). Behaviour its own fidelity tests do not cover can change between releases, so [install a specific version](https://docs.aws.amazon.com/emulator/latest/userguide/versioning.html) if you need a fixed one, for example in CI. Every measurement on this page names the version it was taken on, because of that: what the `emulate` target does was checked on **1.0.1111**, and each limit further down names its own version.
 
 ## Run the target
 
@@ -157,6 +157,16 @@ The `create-local-table` script a DynamoDB project's `dev` target runs cannot do
 
 Projects also need their runtime configuration published, which the target only does for namespaces something contributes. The shared scripts package has a place for that: a file in `packages/common/scripts/src/emulator/contributors/` default-exports an `EmulatorContributor`, and the target runs every one of them once the emulator is healthy and before it publishes. A contributor creates its project's resources and adds its namespace entries, so one `emulate` run sets up everything a project reaches.
 
+A contributor runs inside the target's own process, which is already pointed at the emulator: `AWS_ENDPOINT_URL`, the Region and the emulator's credentials are in the environment, and every variable that could reach a real account has been cleared. So an AWS SDK client needs no endpoint of its own. A **JavaScript** client does need the certificate, because Node reads `NODE_EXTRA_CA_CERTS` only when it starts:
+
+```ts
+new DynamoDBClient({
+  requestHandler: { httpsAgent: { ca: context.caCertificate } },
+});
+```
+
+Every emulating project runs every contributor, at the same time, so a contributor has to be idempotent and has to cope with another project's copy of it creating the same resource at the same moment. `contributors.ts` says what that means in full.
+
 ## The `dev` target does not use the emulator
 
 `dev` sets `LOCAL_DEV=true`, and the vended data clients read that variable to choose a local container:
@@ -209,10 +219,11 @@ No `emulate` target stops the emulator, so stopping the target leaves it running
 <Steps>
 1. **Leave it.** It stops itself after 15 minutes with no API call, deletes the files it wrote under `~/.aws/emulator/<port>/`, and discards every emulated resource.
 
-2. **Stop it now.** The target prints the emulator's process id when it starts one, and `--idle-timeout` aside, `SIGTERM` is the clean stop:
+2. **Stop it now.** The target prints the emulator's process id on the line that says it is listening, and `SIGTERM` is the clean stop:
 
    ```bash
-   pkill -f 'aws-emulator.*--port 9297'
+   kill 31337                              # the process id the target printed
+   pkill -f 'aws-emulator.*--port 9297'    # or by port, if you did not keep it
    ```
 
    An emulator you started by hand in its own terminal takes `Ctrl+C` there. One in a container takes `docker stop`.
