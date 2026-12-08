@@ -69,7 +69,7 @@ pnpm nx g @aws/nx-plugin:observability#langfuse \
   --host=https://langfuse.example.com
 ```
 
-这里 `LANGFUSE_SECRET_ARN` 仅包含 ARN，而不是密钥。CDK 在该 ARN 上授予 `secretsmanager:GetSecretValue`。应用程序在进程启动时加载两个密钥一次，并在内存中构造基本身份验证。在轮换密钥时安排运行时重启；未更改的 CDK 部署不会刷新正在运行的进程。
+这里 `LANGFUSE_SECRET_ARN` 仅包含 ARN，而不是密钥。CDK 在该 ARN 上授予 `secretsmanager:GetSecretValue`。应用程序在进程启动时加载两个密钥一次——在进程启动时，或者如果运行时配置尚不可读，则在第一次调用时——并在内存中构造基本身份验证。在轮换密钥时安排运行时重启；未更改的 CDK 部署不会刷新正在运行的进程。
 
 CDK 助手将主机和密钥 ARN 写入 AppConfig 的 `agentcore.langfuse.<AgentClass>`，保留其他代理的条目。已部署的启动通过 `get_agentcore_runtime_config()` 读取此条目，使用代理现有的 AppConfig 读取授权。生成的运行时设置 `DISABLE_ADOT_OBSERVABILITY=true`，以便 AgentCore 的托管 ADOT 管道将跟踪留给应用程序；主机和密钥 ARN 不是运行时环境变量。
 
@@ -87,7 +87,7 @@ pnpm nx run my_agent:dev
 
 代理的 `dev` 和 `serve` 目标通过 Uvicorn 运行 `langfuse_dev.py`，并启用自动重新加载。它仅存储主机和密钥 ARN，从 Secrets Manager 读取密钥，并在导入代理之前初始化跟踪。**启动本地跟踪不需要已部署的 AppConfig 应用程序。** 分配的本地端口会被保留。密钥永远不会从本地 `.env` 文件或 Langfuse 环境变量中读取。
 
-**本地开发可以在没有 Langfuse 密钥访问权限的情况下运行。** 如果无法加载其配置或凭证，启动会记录警告，本地代理会继续运行而不导出 Langfuse。请求不会重试密钥查找。修复您的 AWS 凭证、密钥读取权限或配置，然后重启 `dev`/`serve` 以启用跟踪。您的代理仍需要其正常的模型和工具权限。当无法加载 Langfuse 凭证时，已部署的代理会继续启动失败。
+**本地开发可以在没有 Langfuse 密钥访问权限的情况下运行。** 如果无法加载其配置或凭证，启动会记录警告，本地代理会继续运行而不导出 Langfuse。请求不会重试密钥查找。修复您的 AWS 凭证、密钥读取权限或配置，然后重启 `dev`/`serve` 以启用跟踪。您的代理仍需要其正常的模型和工具权限。当无法在启动时加载凭证时，已部署的代理会记录警告并继续运行，然后在其第一次调用时重试：AgentCore 在创建读取它的运行时之后发布保存这些凭证的运行时配置，因此在那里退出会导致运行时 CREATE 失败。重试再次失败的调用将在没有跟踪的情况下提供服务，之后的调用会重试。
 
 使用其生成的聊天客户端或 HTTP 端点调用本地代理。本地和已部署的调用使用相同的 Langfuse 目标和会话映射。代理的本地 HTTP 服务器保持其正常行为；HTTPS 要求适用于 Langfuse 目标。不支持仅限笔记本电脑的 Langfuse 端点，例如 `http://localhost:3000`。
 

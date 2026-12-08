@@ -502,7 +502,7 @@ Refer to tools as your 'spellbook'.
     )
 ```
 
-Điều này tạo ra một Strands agent mẫu và định nghĩa một công cụ trừ. `log_model_errors` và `log_tool_errors` là các hook từ dự án `dungeon_adventure_agent_connection` dùng chung ghi lại các lỗi model/tool thay vì để chúng thất bại im lặng.
+Điều này tạo ra một Strands agent mẫu và định nghĩa hai công cụ: `current_time`, trả về thời gian UTC hiện tại, và một công cụ trừ. `log_model_errors` và `log_tool_errors` là các hook từ dự án `dungeon_adventure_agent_connection` dùng chung ghi lại các lỗi model/tool thay vì để chúng thất bại im lặng.
 
 ```python
 # agent/middleware/session_id_middleware.py
@@ -531,7 +531,7 @@ class SessionIdMiddleware(BaseHTTPMiddleware):
 # agent/main.py
 import logging
 import uuid
-from contextlib import asynccontextmanager
+from contextlib import ExitStack, asynccontextmanager
 
 from ag_ui.core import EventType, RunAgentInput, RunErrorEvent
 from ag_ui.encoder import EventEncoder
@@ -548,10 +548,24 @@ from .session import get_session_manager
 logging.basicConfig(level=logging.INFO)
 
 
-@asynccontextmanager
-async def lifespan(app: FastAPI):
-    with get_agent() as agent:
-        app.state.agui_agent = StrandsAgent(
+# Entered once and held for the life of the process, so a connected MCP client
+# stays usable after the request that built the agent has finished.
+_agent_stack = ExitStack()
+_agui_agent: StrandsAgent | None = None
+
+
+def get_agui_agent() -> StrandsAgent:
+    """Returns the AG-UI agent, built on the first call and reused after that.
+    Deferred so that runtime configuration is read on the first request rather
+    than at startup; only a successful build is cached, so a build that raises
+    is retried on the next request.
+    """
+    global _agui_agent
+    if _agui_agent is not None:
+        return _agui_agent
+    with ExitStack() as stack:
+        agent = stack.enter_context(get_agent())
+        agui_agent = StrandsAgent(
             agent=agent,
             name="StoryAgent",
             description="A Strands Agent exposed via the AG-UI protocol.",
@@ -563,7 +577,18 @@ async def lifespan(app: FastAPI):
             # registered and model/tool failures go unreported.
             hooks=AGENT_HOOKS,
         )
-        yield
+        # The agent's context moves to the process-lifetime stack only once the
+        # agent is built, so a constructor that raises unwinds it here instead
+        # of leaking it for the life of the process.
+        _agent_stack.push(stack.pop_all())
+    _agui_agent = agui_agent
+    return _agui_agent
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    yield
+    _agent_stack.close()
 
 
 app = FastAPI(title="AWS Strands - StoryAgent", lifespan=lifespan)
@@ -594,10 +619,21 @@ async def invocations(request: Request):
 
     session_id = request.headers.get(SESSION_ID_HEADER) or get_current_session_id()
 
+    try:
+        agui_agent = get_agui_agent()
+    except Exception as exc:
+        logging.exception("Failed to build the agent")
+        message = f"Agent unavailable: {str(exc)[:200]}"
+
+        async def _unavailable():
+            yield encoder.encode(RunErrorEvent(type=EventType.RUN_ERROR, message=message, code="AGENT_ERROR"))
+
+        return StreamingResponse(_unavailable(), media_type=encoder.get_content_type())
+
     async def event_generator():
         # Re-bind the session: the streaming body runs outside the middleware.
         with session_id_context(session_id or str(uuid.uuid4())):
-            async for event in request.app.state.agui_agent.run(input_data):
+            async for event in agui_agent.run(input_data):
                 try:
                     yield encoder.encode(event)
                 except Exception as e:
@@ -617,7 +653,7 @@ async def ping():
     return {"status": "healthy"}
 ```
 
-Đây là điểm vào cho agent. Vì chúng ta đã chọn `--protocol=ag-ui`, generator bọc Strands `Agent` của chúng ta với `StrandsAgent` từ [`ag_ui_strands`](https://docs.copilotkit.ai/aws-strands/integration) và gắn nó vào một ứng dụng FastAPI sử dụng [giao thức AG-UI](https://docs.copilotkit.ai/aws-strands/protocol) — đây là thứ CopilotKit sẽ nói chuyện từ website React. Agent được xây dựng bên trong một handler `lifespan` — không phải tại thời điểm import — vì vậy việc khởi động container, không phải import module, sở hữu việc xây dựng, và mỗi phiên AgentCore nhận được container riêng của nó. `SessionIdMiddleware` mà chúng ta đã thấy ở trên chuyển tiếp session ID runtime AgentCore đến để bất kỳ client MCP/A2A nào chúng ta kết nối sau này (ví dụ: Inventory MCP server trong <Link path="get_started/tutorials/dungeon-game/2">Module 2</Link>) tự động chuyển tiếp nó trên các cuộc gọi đi. Vì AG-UI lưu trữ một Strands agent cho mỗi `thread_id`, chúng ta cắm vào một `session_manager_provider` thay vì session manager của template agent — điều này cung cấp cho mỗi thread `SessionManager` riêng của nó để lịch sử hội thoại được duy trì qua các lượt. Hàm `get_session_manager()` đó đến từ một `session.py` được tạo ra: khi triển khai, nó trả về một `strands.session.S3SessionManager` được hỗ trợ bởi một S3 bucket mà generator cung cấp tự động; trong `agent-dev` (`LOCAL_DEV=true`) nó luôn trả về một `FileSessionManager` ghi vào một thư mục tạm cục bộ thay thế, bất kể cấu hình triển khai.
+Đây là điểm vào cho agent. Vì chúng ta đã chọn `--protocol=ag-ui`, generator bọc Strands `Agent` của chúng ta với `StrandsAgent` từ [`ag_ui_strands`](https://docs.copilotkit.ai/aws-strands/integration) và gắn nó vào một ứng dụng FastAPI sử dụng [giao thức AG-UI](https://docs.copilotkit.ai/aws-strands/protocol) — đây là thứ CopilotKit sẽ nói chuyện từ website React. Agent được xây dựng bởi yêu cầu đầu tiên cần nó thay vì trong khi quá trình khởi động: việc xây dựng nó đọc cấu hình runtime, và AgentCore xuất bản cấu hình đó sau khi tạo runtime đọc nó, vì vậy một bản build tại thời điểm khởi động sẽ thoát quá trình và thất bại runtime CREATE. Chỉ một bản build thành công được lưu vào bộ nhớ đệm, vì vậy một yêu cầu thất bại trong việc xây dựng agent báo cáo một `RUN_ERROR` AG-UI và yêu cầu tiếp theo thử lại, và `ExitStack` giữ ngữ cảnh của agent mở trong suốt vòng đời của quá trình để một MCP client được kết nối tồn tại lâu hơn yêu cầu đã xây dựng nó. `SessionIdMiddleware` mà chúng ta đã thấy ở trên chuyển tiếp session ID runtime AgentCore đến để bất kỳ client MCP/A2A nào chúng ta kết nối sau này (ví dụ: Inventory MCP server trong <Link path="get_started/tutorials/dungeon-game/2">Module 2</Link>) tự động chuyển tiếp nó trên các cuộc gọi đi. Vì AG-UI lưu trữ một Strands agent cho mỗi `thread_id`, chúng ta cắm vào một `session_manager_provider` thay vì session manager của template agent — điều này cung cấp cho mỗi thread `SessionManager` riêng của nó để lịch sử hội thoại được duy trì qua các lượt. Hàm `get_session_manager()` đó đến từ một `session.py` được tạo ra: khi triển khai, nó trả về một `strands.session.S3SessionManager` được hỗ trợ bởi một S3 bucket mà generator cung cấp tự động; trong `agent-dev` (`LOCAL_DEV=true`) nó luôn trả về một `FileSessionManager` ghi vào một thư mục tạm cục bộ thay thế, bất kể cấu hình triển khai.
 
 ```ts
 // common/constructs/src/app/agents/story-agent/story-agent.ts
