@@ -8,7 +8,13 @@ export const withSessionId = (factory: () => Promise<Agent>): Agent => {
     const sid = getCurrentSessionId() ?? 'default';
     let pending = agents.get(sid);
     if (!pending) {
-      pending = factory();
+      // A build that rejects is dropped rather than cached, so the next call
+      // for this session builds again. Building reads runtime configuration,
+      // which is not yet deployed while AgentCore creates this runtime.
+      pending = factory().catch((error) => {
+        agents.delete(sid);
+        throw error;
+      });
       agents.set(sid, pending);
     }
     return pending;
