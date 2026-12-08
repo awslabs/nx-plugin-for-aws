@@ -168,9 +168,14 @@ dev-dependencies = []
     expect(mainContent).not.toMatch(/^\s*app\.state\./m);
 
     // A build failure is reported as an AG-UI RUN_ERROR event, resolved before
-    // the streaming response starts rather than part-way through it.
+    // the streaming response starts rather than part-way through it, and
+    // logged: the except sits outside the handler, so uvicorn never sees the
+    // exception and without this the failure reaches only the AG-UI client.
     expect(mainContent).toContain('agui_agent = get_agui_agent()');
     expect(mainContent).toContain('code="AGENT_ERROR"');
+    expect(mainContent).toContain(
+      'logging.exception("Failed to build the agent")',
+    );
     expect(mainContent).toContain('async for event in agui_agent.run(');
   });
 
@@ -530,6 +535,14 @@ dev-dependencies = []
       );
       expect(mainContent).toContain('graph=get_cached_agent(),');
       expect(mainContent).toContain('get_agui_agent().run(input_data)');
+
+      // That build runs inside the handler's blanket `except`, which encodes
+      // the failure into a RUN_ERROR event and would otherwise swallow it. The
+      // log line is the only place a runtime-config failure reaches the
+      // runtime's log group.
+      expect(mainContent).toContain(
+        'logging.exception("Failed to build or run the agent")',
+      );
 
       // The session ID is still bound for downstream forwarding, via the
       // shared middleware module rather than an inline class.

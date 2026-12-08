@@ -211,6 +211,7 @@ async def lifespan(app: FastAPI):
     try:
         agui_agent = get_agui_agent()
     except Exception as exc:
+        logging.exception("Failed to build the agent")
         message = f"Agent unavailable: {str(exc)[:200]}"
 
         async def _unavailable():
