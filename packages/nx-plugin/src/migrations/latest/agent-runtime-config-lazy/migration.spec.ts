@@ -285,10 +285,14 @@ const count = (content: string, text: string) => content.split(text).length - 1;
 const toCrlf = (tree: Tree, file: string) =>
   tree.write(file, (tree.read(file, 'utf-8') ?? '').replace(/\n/g, '\r\n'));
 
-const recordComponentGenerator = (
+/**
+ * Rewrite the project's first component entry, standing in for the way an
+ * earlier release recorded it.
+ */
+const patchComponent = (
   tree: Tree,
   projectName: string,
-  generator: string,
+  patch: (component: ComponentMetadata) => ComponentMetadata,
 ) => {
   const project = readProjectConfiguration(tree, projectName);
   const metadata = project.metadata as { components: ComponentMetadata[] };
@@ -297,7 +301,26 @@ const recordComponentGenerator = (
     ...project,
     metadata: {
       ...metadata,
-      components: [{ ...component, generator }, ...rest],
+      components: [patch(component), ...rest],
+    },
+  });
+};
+
+/** Record one more component against a project, keeping the ones already there. */
+const addComponent = (
+  tree: Tree,
+  projectName: string,
+  component: ComponentMetadata,
+) => {
+  const project = readProjectConfiguration(tree, projectName);
+  const metadata = (project.metadata ?? {}) as {
+    components?: ComponentMetadata[];
+  };
+  updateProjectConfiguration(tree, projectName, {
+    ...project,
+    metadata: {
+      ...metadata,
+      components: [...(metadata.components ?? []), component],
     },
   });
 };
@@ -447,7 +470,10 @@ describe('agent-runtime-config-lazy', () => {
     // that shape exists — see the comment on PY_AGENT_GENERATORS.
     it('should match a freshly generated agent recorded under py#strands-agent', async () => {
       await addPyAgent(framework, protocol);
-      recordComponentGenerator(tree, 'py-project', 'py#strands-agent');
+      patchComponent(tree, 'py-project', (component) => ({
+        ...component,
+        generator: 'py#strands-agent',
+      }));
       const generated = snapshotOf(tree, files);
       await regressAll(tree, files, edits);
 
@@ -504,6 +530,89 @@ describe('agent-runtime-config-lazy', () => {
         expect(nextSteps[0]).toContain('exits during CREATE');
       },
     );
+
+    // A component whose module the user has since deleted or renamed. There is
+    // nothing to rewrite, and nothing for them to do by hand either, so this
+    // reports nothing rather than claiming the module has diverged.
+    it('should leave a component whose files are gone alone', async () => {
+      addComponent(tree, 'py-project', {
+        generator: 'py#agent',
+        name: AGENT_NAME,
+        path: 'proj_py_project/removed',
+        framework,
+        protocol,
+      });
+
+      const { nextSteps } = await migration(tree);
+
+      expect(nextSteps).toEqual([]);
+    });
+  });
+
+  describe('py#agent recorded metadata', () => {
+    const { files, edits } = PY_FILES['strands-ag-ui'];
+
+    // The cohort recorded before the generator offered a framework records no
+    // `framework` at all, and every agent in it is a Strands agent — so the
+    // default has to be Strands rather than skipping the agent for want of a
+    // field.
+    it('should match an agent recorded without a framework', async () => {
+      await addPyAgent('strands', 'ag-ui');
+      patchComponent(tree, 'py-project', ({ framework: _, ...rest }) => rest);
+      const generated = snapshotOf(tree, files);
+      await regressAll(tree, files, edits);
+
+      const { nextSteps } = await migration(tree);
+
+      expect(snapshotOf(tree, files)).toEqual(generated);
+      expect(nextSteps).toHaveLength(1);
+      expect(nextSteps[0]).toContain('on the first request that needs them');
+    });
+
+    // `protocol` reaches this migration from project.json, which users and
+    // older releases write, so a value none of the LangChain branches
+    // recognise — the uppercase form releases before generator options were
+    // kebab-cased recorded, say — has to leave the agent alone rather than be
+    // rewritten for one of the protocols it does recognise.
+    it('should leave a langchain agent with an unrecognised protocol alone', async () => {
+      const aguiAgent = PY_FILES['langchain-ag-ui'];
+      await addPyAgent('langchain', 'ag-ui');
+      await regressAll(tree, aguiAgent.files, aguiAgent.edits);
+      patchComponent(tree, 'py-project', (component) => ({
+        ...component,
+        protocol: 'AG-UI',
+      }));
+
+      const { nextSteps } = await migration(tree);
+
+      for (const file of aguiAgent.files) {
+        for (const mark of aguiAgent.marks) {
+          expect(
+            tree.read(file, 'utf-8'),
+            `${file} has no ${mark}`,
+          ).not.toContain(mark);
+        }
+      }
+      expect(nextSteps).toEqual([]);
+    });
+
+    // `path` is optional on a component entry, and the directory every rewrite
+    // is resolved against comes from it, so an entry without one is skipped
+    // rather than taking the rest of the migration down with it.
+    it('should skip a component recorded without a path', async () => {
+      await addPyAgent('strands', 'ag-ui');
+      const generated = snapshotOf(tree, files);
+      await regressAll(tree, files, edits);
+      addComponent(tree, 'py-project', {
+        generator: 'py#agent',
+        name: 'pathless',
+      });
+
+      const { nextSteps } = await migration(tree);
+
+      expect(snapshotOf(tree, files)).toEqual(generated);
+      expect(nextSteps).toHaveLength(1);
+    });
   });
 
   describe('ts#agent ag-ui', () => {
@@ -531,7 +640,10 @@ describe('agent-runtime-config-lazy', () => {
 
     it('should match a freshly generated agent recorded under ts#strands-agent', async () => {
       await addTsAgent('ag-ui');
-      recordComponentGenerator(tree, 'ts-project', 'ts#strands-agent');
+      patchComponent(tree, 'ts-project', (component) => ({
+        ...component,
+        generator: 'ts#strands-agent',
+      }));
       const generated = snapshotOf(tree, files);
       regress(tree, TS_ENTRY, TS_AGUI_ENTRY);
       regress(tree, SESSION_CACHE, SESSION_CACHE_RETRY);
@@ -647,6 +759,21 @@ describe('agent-runtime-config-lazy', () => {
       expect(snapshotOf(tree, [entry, SESSION_CACHE])).toEqual(generated);
       expect(nextSteps).toEqual([]);
     });
+
+    // A component whose entry point the user has since deleted or renamed, as
+    // for a Python agent: nothing to rewrite, and nothing to report.
+    it('should leave a component whose entry point is gone alone', async () => {
+      addComponent(tree, 'ts-project', {
+        generator: 'ts#agent',
+        name: AGENT_NAME,
+        path: 'src/removed',
+        protocol: 'ag-ui',
+      });
+
+      const { nextSteps } = await migration(tree);
+
+      expect(nextSteps).toEqual([]);
+    });
   });
 
   it('should be a no-op in a workspace with no agents', async () => {
@@ -654,41 +781,80 @@ describe('agent-runtime-config-lazy', () => {
     expect(nextSteps).toEqual([]);
   });
 
-  it('should name the files to regenerate for an experimental langfuse agent', async () => {
-    await addPyAgent('strands', 'http');
-    const project = readProjectConfiguration(tree, 'py-project');
-    const metadata = project.metadata as { components: ComponentMetadata[] };
-    updateProjectConfiguration(tree, 'py-project', {
-      ...project,
-      metadata: {
-        ...metadata,
-        components: [
-          ...metadata.components,
-          {
-            generator: 'observability#langfuse',
-            name: 'agent',
-            path: 'proj_py_project/agent',
-          } as ComponentMetadata,
-        ],
-      },
-    });
-    tree.write(
-      `${PY_DIR}/langfuse_telemetry.py`,
-      'raise RuntimeError("Could not load Langfuse credentials. ...")\n',
-    );
+  // The summary counts the agents it rewrote, which reads differently for one
+  // than for several.
+  it('should count every agent it rewrote across the workspace', async () => {
+    const httpAgent = PY_FILES['langchain-http'];
+    await addPyAgent('langchain', 'http');
+    await addTsAgent('ag-ui');
+    await regressAll(tree, httpAgent.files, httpAgent.edits);
+    regress(tree, TS_ENTRY, TS_AGUI_ENTRY);
+    regress(tree, SESSION_CACHE, SESSION_CACHE_RETRY);
 
     const { nextSteps } = await migration(tree);
 
     expect(nextSteps).toHaveLength(1);
-    expect(nextSteps[0]).toContain(`${PY_DIR}/langfuse_telemetry.py`);
-    // All three paths are workspace-root relative, so the user can act on them
-    // from one place.
-    expect(nextSteps[0]).toContain(
-      'apps/py-project/package/agent/langfuse_main.py',
-    );
-    expect(nextSteps[0]).toContain(
-      'apps/py-project/tests/test_agent_langfuse.py',
-    );
-    expect(nextSteps[0]).toContain('observability#langfuse is experimental');
+    // The shared session cache is rewritten too, and is deliberately not one
+    // of the agents counted here.
+    expect(nextSteps[0]).toContain('2 agents in this workspace now build');
+  });
+
+  describe('observability#langfuse', () => {
+    const recordLangfuse = (tree: Tree) =>
+      addComponent(tree, 'py-project', {
+        generator: 'observability#langfuse',
+        name: 'agent',
+        path: 'proj_py_project/agent',
+      });
+
+    it('should name the files to regenerate for an experimental langfuse agent', async () => {
+      await addPyAgent('strands', 'http');
+      recordLangfuse(tree);
+      tree.write(
+        `${PY_DIR}/langfuse_telemetry.py`,
+        'raise RuntimeError("Could not load Langfuse credentials. ...")\n',
+      );
+
+      const { nextSteps } = await migration(tree);
+
+      expect(nextSteps).toHaveLength(1);
+      expect(nextSteps[0]).toContain(`${PY_DIR}/langfuse_telemetry.py`);
+      // All three paths are workspace-root relative, so the user can act on
+      // them from one place.
+      expect(nextSteps[0]).toContain(
+        'apps/py-project/package/agent/langfuse_main.py',
+      );
+      expect(nextSteps[0]).toContain(
+        'apps/py-project/tests/test_agent_langfuse.py',
+      );
+      expect(nextSteps[0]).toContain('observability#langfuse is experimental');
+    });
+
+    // A workspace that has already regenerated these files holds telemetry
+    // that tolerates the startup failure, so there is nothing left to ask for.
+    it('should say nothing about telemetry that already tolerates the failure', async () => {
+      await addPyAgent('strands', 'http');
+      recordLangfuse(tree);
+      tree.write(
+        `${PY_DIR}/langfuse_telemetry.py`,
+        'def initialize():\n    pass\n',
+      );
+
+      const { nextSteps } = await migration(tree);
+
+      expect(nextSteps).toEqual([]);
+    });
+
+    // The component is recorded against the project, not the file, so a
+    // workspace that has deleted the telemetry outright still reaches here.
+    it('should say nothing about telemetry that is gone', async () => {
+      await addPyAgent('strands', 'http');
+      recordLangfuse(tree);
+
+      const { nextSteps } = await migration(tree);
+
+      expect(tree.exists(`${PY_DIR}/langfuse_telemetry.py`)).toBe(false);
+      expect(nextSteps).toEqual([]);
+    });
   });
 });

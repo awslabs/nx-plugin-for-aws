@@ -138,7 +138,7 @@ export default async function migration(
             langfuseNote(
               project.root,
               dir,
-              component.path.split(/[\\/]/).pop() ?? 'agent',
+              component.path.split(/[\\/]/).pop(),
             ),
           );
         }
