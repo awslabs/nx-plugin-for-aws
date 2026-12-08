@@ -52,3 +52,23 @@ export const PY_AGENT_GUARDRAIL_VERIFIER_DEPENDENCIES: string[] = [
   ]),
   `ruff${PY_VERSIONS.ruff}`,
 ];
+
+/**
+ * The packages the lazily built agents import, at the versions the generator
+ * vends: a LangChain agent module with its S3 checkpointer, and the Strands
+ * AG-UI server module with its AG-UI adapter and the FastAPI app it builds.
+ */
+export const PY_AGENT_LAZY_BUILD_VERIFIER_DEPENDENCIES: string[] =
+  withPyVersions(PY_AGENT_DEPENDENCIES, [
+    'ag-ui-protocol',
+    'ag-ui-strands',
+    'aiosqlite',
+    'aws-lambda-powertools',
+    'boto3',
+    'fastapi',
+    'langchain',
+    'langchain-aws',
+    'langgraph',
+    'langgraph-checkpoint-sqlite',
+    'strands-agents',
+  ]);
