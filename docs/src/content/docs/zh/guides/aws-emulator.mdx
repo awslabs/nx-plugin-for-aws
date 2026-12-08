@@ -86,7 +86,7 @@ import PackageManagerShortCommand from '@components/package-manager-short-comman
    ```
 </Steps>
 
-AWS [每天多次更新模拟器](https://docs.aws.amazon.com/emulator/latest/userguide/what-is-service.html#what-is-improving)。其自身的保真度测试未涵盖的行为可能在版本之间发生变化，因此如果您需要固定版本（例如在 CI 中），请[安装特定版本](https://docs.aws.amazon.com/emulator/latest/userguide/versioning.html)。此页面上的每个测量都标明了测量时的版本，因为：`emulate` 目标的功能在 **1.0.1111** 上进行了检查，下面的三个限制在 **1.0.665** 上进行了测量。
+AWS [每天多次更新模拟器](https://docs.aws.amazon.com/emulator/latest/userguide/what-is-service.html#what-is-improving)。其自身的保真度测试未涵盖的行为可能在版本之间发生变化，因此如果您需要固定版本（例如在 CI 中），请[安装特定版本](https://docs.aws.amazon.com/emulator/latest/userguide/versioning.html)。此页面上的每个测量都标明了测量时的版本，因为：`emulate` 目标的功能在 **1.0.1111** 上进行了检查，下面的每个限制都标明了其自己的版本。
 
 ## 运行目标
 
@@ -157,6 +157,16 @@ DynamoDB 项目的 `dev` 目标运行的 `create-local-table` 脚本无法为您
 
 项目还需要发布其运行时配置，目标仅对某些内容贡献的命名空间执行此操作。共享脚本包有一个位置：`packages/common/scripts/src/emulator/contributors/` 中的文件默认导出一个 `EmulatorContributor`，目标在模拟器健康且发布之前运行每一个。贡献者创建其项目的资源并添加其命名空间条目，因此一次 `emulate` 运行设置项目到达的所有内容。
 
+贡献者在目标自己的进程内运行，该进程已经指向模拟器：`AWS_ENDPOINT_URL`、区域和模拟器的凭证都在环境中，并且可能到达真实账户的每个变量都已被清除。因此 AWS SDK 客户端不需要自己的端点。**JavaScript** 客户端确实需要证书，因为 Node 仅在启动时读取 `NODE_EXTRA_CA_CERTS`：
+
+```ts
+new DynamoDBClient({
+  requestHandler: { httpsAgent: { ca: context.caCertificate } },
+});
+```
+
+每个模拟项目同时运行每个贡献者，因此贡献者必须是幂等的，并且必须应对另一个项目的副本在同一时刻创建相同资源的情况。`contributors.ts` 完整说明了这意味着什么。
+
 ## `dev` 目标不使用模拟器
 
 `dev` 设置 `LOCAL_DEV=true`，提供的数据客户端读取该变量以选择本地容器：
@@ -209,10 +219,11 @@ Host: my-bucket.localhost. is not in the cert's altnames: DNS:localhost, IP Addr
 <Steps>
 1. **不管它。** 它在 15 分钟没有 API 调用后自行停止，删除它在 `~/.aws/emulator/<port>/` 下写入的文件，并丢弃每个模拟的资源。
 
-2. **立即停止它。** 目标在启动模拟器时打印模拟器的进程 id，除了 `--idle-timeout` 之外，`SIGTERM` 是干净的停止：
+2. **立即停止它。** 目标在说明它正在监听的行上打印模拟器的进程 id，`SIGTERM` 是干净的停止：
 
    ```bash
-   pkill -f 'aws-emulator.*--port 9297'
+   kill 31337                              # the process id the target printed
+   pkill -f 'aws-emulator.*--port 9297'    # or by port, if you did not keep it
    ```
 
    您在自己的终端中手动启动的模拟器在那里接受 `Ctrl+C`。容器中的模拟器接受 `docker stop`。

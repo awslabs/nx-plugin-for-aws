@@ -86,7 +86,7 @@ Xuất bản port 9297 trên `127.0.0.1` không đủ. Container cũng phải ch
    ```
 </Steps>
 
-AWS [cập nhật emulator nhiều lần mỗi ngày](https://docs.aws.amazon.com/emulator/latest/userguide/what-is-service.html#what-is-improving). Hành vi mà các bài kiểm tra fidelity của chính nó không bao phủ có thể thay đổi giữa các bản phát hành, vì vậy [cài đặt một phiên bản cụ thể](https://docs.aws.amazon.com/emulator/latest/userguide/versioning.html) nếu bạn cần một phiên bản cố định, ví dụ trong CI. Mọi phép đo trên trang này đều ghi tên phiên bản mà nó được thực hiện, vì lý do đó: những gì target `emulate` làm đã được kiểm tra trên **1.0.1111**, và ba giới hạn ở phía dưới được đo trên **1.0.665**.
+AWS [cập nhật emulator nhiều lần mỗi ngày](https://docs.aws.amazon.com/emulator/latest/userguide/what-is-service.html#what-is-improving). Hành vi mà các bài kiểm tra fidelity của chính nó không bao phủ có thể thay đổi giữa các bản phát hành, vì vậy [cài đặt một phiên bản cụ thể](https://docs.aws.amazon.com/emulator/latest/userguide/versioning.html) nếu bạn cần một phiên bản cố định, ví dụ trong CI. Mọi phép đo trên trang này đều ghi tên phiên bản mà nó được thực hiện, vì lý do đó: những gì target `emulate` làm đã được kiểm tra trên **1.0.1111**, và mỗi giới hạn ở phía dưới đều ghi tên phiên bản của riêng nó.
 
 ## Chạy target
 
@@ -157,6 +157,16 @@ Script `create-local-table` mà target `dev` của dự án DynamoDB chạy khô
 
 Các dự án cũng cần cấu hình runtime của chúng được xuất bản, mà target chỉ làm cho các namespace mà có thứ gì đó đóng góp. Gói shared scripts có một chỗ cho điều đó: một tệp trong `packages/common/scripts/src/emulator/contributors/` default-export một `EmulatorContributor`, và target chạy mọi contributor một lần khi emulator khỏe mạnh và trước khi nó xuất bản. Một contributor tạo các tài nguyên của dự án và thêm các mục namespace của nó, vì vậy một lần chạy `emulate` thiết lập mọi thứ mà dự án tiếp cận.
 
+Một contributor chạy bên trong tiến trình của chính target, đã được hướng đến emulator: `AWS_ENDPOINT_URL`, Region và credentials của emulator đều có trong môi trường, và mọi biến có thể tiếp cận tài khoản thực đã được xóa. Vì vậy một AWS SDK client không cần endpoint riêng. Một client **JavaScript** cần certificate, vì Node chỉ đọc `NODE_EXTRA_CA_CERTS` khi nó khởi động:
+
+```ts
+new DynamoDBClient({
+  requestHandler: { httpsAgent: { ca: context.caCertificate } },
+});
+```
+
+Mọi dự án emulating đều chạy mọi contributor, cùng lúc, vì vậy một contributor phải là idempotent và phải đối phó với bản sao của nó từ dự án khác tạo cùng tài nguyên vào cùng thời điểm. `contributors.ts` nói đầy đủ điều đó có nghĩa là gì.
+
 ## Target `dev` không sử dụng emulator
 
 `dev` đặt `LOCAL_DEV=true`, và các data client được cung cấp đọc biến đó để chọn container cục bộ:
@@ -209,10 +219,11 @@ Không có target `emulate` nào dừng emulator, vì vậy việc dừng target
 <Steps>
 1. **Để nó đó.** Nó tự dừng sau 15 phút không có lệnh gọi API, xóa các tệp nó đã ghi dưới `~/.aws/emulator/<port>/`, và loại bỏ mọi tài nguyên được mô phỏng.
 
-2. **Dừng nó ngay bây giờ.** Target in process id của emulator khi nó khởi động một emulator, và ngoài `--idle-timeout`, `SIGTERM` là cách dừng sạch sẽ:
+2. **Dừng nó ngay bây giờ.** Target in process id của emulator trên dòng nói rằng nó đang lắng nghe, và `SIGTERM` là cách dừng sạch sẽ:
 
    ```bash
-   pkill -f 'aws-emulator.*--port 9297'
+   kill 31337                              # the process id the target printed
+   pkill -f 'aws-emulator.*--port 9297'    # or by port, if you did not keep it
    ```
 
    Một emulator bạn khởi động thủ công trong terminal riêng của nó nhận `Ctrl+C` ở đó. Một emulator trong container nhận `docker stop`.

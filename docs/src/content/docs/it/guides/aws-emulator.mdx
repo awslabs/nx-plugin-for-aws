@@ -86,7 +86,7 @@ Pubblicare la porta 9297 su `127.0.0.1` non è sufficiente da solo. Il container
    ```
 </Steps>
 
-AWS [aggiorna l'emulatore molte volte al giorno](https://docs.aws.amazon.com/emulator/latest/userguide/what-is-service.html#what-is-improving). Il comportamento che i suoi stessi test di fedeltà non coprono può cambiare tra le release, quindi [installa una versione specifica](https://docs.aws.amazon.com/emulator/latest/userguide/versioning.html) se ne hai bisogno di una fissa, ad esempio in CI. Ogni misurazione su questa pagina nomina la versione su cui è stata presa, per questo motivo: ciò che il target `emulate` fa è stato verificato su **1.0.1111**, e i tre limiti più avanti sono stati misurati su **1.0.665**.
+AWS [aggiorna l'emulatore molte volte al giorno](https://docs.aws.amazon.com/emulator/latest/userguide/what-is-service.html#what-is-improving). Il comportamento che i suoi stessi test di fedeltà non coprono può cambiare tra le release, quindi [installa una versione specifica](https://docs.aws.amazon.com/emulator/latest/userguide/versioning.html) se ne hai bisogno di una fissa, ad esempio in CI. Ogni misurazione su questa pagina nomina la versione su cui è stata presa, per questo motivo: ciò che il target `emulate` fa è stato verificato su **1.0.1111**, e ogni limite più avanti nomina la sua versione.
 
 ## Esegui il target
 
@@ -157,6 +157,16 @@ Lo script `create-local-table` che il target `dev` di un progetto DynamoDB esegu
 
 I progetti hanno anche bisogno della loro configurazione runtime pubblicata, cosa che il target fa solo per i namespace a cui qualcosa contribuisce. Il pacchetto di script condivisi ha un posto per questo: un file in `packages/common/scripts/src/emulator/contributors/` esporta di default un `EmulatorContributor`, e il target esegue ognuno di essi una volta che l'emulatore è sano e prima di pubblicare. Un contributore crea le risorse del suo progetto e aggiunge le sue voci di namespace, così un'esecuzione di `emulate` configura tutto ciò che un progetto raggiunge.
 
+Un contributore viene eseguito all'interno del processo del target stesso, che è già puntato all'emulatore: `AWS_ENDPOINT_URL`, la Region e le credenziali dell'emulatore sono nell'ambiente, e ogni variabile che potrebbe raggiungere un account reale è stata cancellata. Quindi un client AWS SDK non ha bisogno di un endpoint proprio. Un client **JavaScript** ha bisogno del certificato, perché Node legge `NODE_EXTRA_CA_CERTS` solo quando si avvia:
+
+```ts
+new DynamoDBClient({
+  requestHandler: { httpsAgent: { ca: context.caCertificate } },
+});
+```
+
+Ogni progetto che emula esegue ogni contributore, allo stesso tempo, quindi un contributore deve essere idempotente e deve gestire la copia di un altro progetto che crea la stessa risorsa nello stesso momento. `contributors.ts` dice cosa significa questo in dettaglio.
+
 ## Il target `dev` non usa l'emulatore
 
 `dev` imposta `LOCAL_DEV=true`, e i client di dati forniti leggono quella variabile per scegliere un container locale:
@@ -209,10 +219,11 @@ Nessun target `emulate` ferma l'emulatore, quindi fermare il target lo lascia in
 <Steps>
 1. **Lascialo.** Si ferma da solo dopo 15 minuti senza alcuna chiamata API, elimina i file che ha scritto sotto `~/.aws/emulator/<port>/`, e scarta ogni risorsa emulata.
 
-2. **Fermalo ora.** Il target stampa l'id del processo dell'emulatore quando ne avvia uno, e a parte `--idle-timeout`, `SIGTERM` è l'arresto pulito:
+2. **Fermalo ora.** Il target stampa l'id del processo dell'emulatore sulla riga che dice che è in ascolto, e `SIGTERM` è l'arresto pulito:
 
    ```bash
-   pkill -f 'aws-emulator.*--port 9297'
+   kill 31337                              # the process id the target printed
+   pkill -f 'aws-emulator.*--port 9297'    # or by port, if you did not keep it
    ```
 
    Un emulatore che hai avviato manualmente nel suo terminale prende `Ctrl+C` lì. Uno in un container prende `docker stop`.

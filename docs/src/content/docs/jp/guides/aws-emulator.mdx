@@ -86,7 +86,7 @@ import PackageManagerShortCommand from '@components/package-manager-short-comman
    ```
 </Steps>
 
-AWSは[エミュレータを1日に何度も更新します](https://docs.aws.amazon.com/emulator/latest/userguide/what-is-service.html#what-is-improving)。独自の忠実度テストでカバーされていない動作はリリース間で変更される可能性があるため、固定バージョンが必要な場合（例えばCIなど）は[特定のバージョンをインストール](https://docs.aws.amazon.com/emulator/latest/userguide/versioning.html)してください。このページのすべての測定値は、そのため取得されたバージョンを示しています。`emulate`ターゲットが行うことは**1.0.1111**で確認され、さらに下の3つの制限は**1.0.665**で測定されました。
+AWSは[エミュレータを1日に何度も更新します](https://docs.aws.amazon.com/emulator/latest/userguide/what-is-service.html#what-is-improving)。独自の忠実度テストでカバーされていない動作はリリース間で変更される可能性があるため、固定バージョンが必要な場合（例えばCIなど）は[特定のバージョンをインストール](https://docs.aws.amazon.com/emulator/latest/userguide/versioning.html)してください。このページのすべての測定値は、そのため取得されたバージョンを示しています。`emulate`ターゲットが行うことは**1.0.1111**で確認され、さらに下の各制限はそれぞれ独自のバージョンを示しています。
 
 ## ターゲットの実行
 
@@ -157,6 +157,16 @@ DynamoDBプロジェクトの`dev`ターゲットが実行する`create-local-ta
 
 プロジェクトはランタイム設定も公開する必要がありますが、ターゲットは何かが貢献する名前空間に対してのみそれを行います。共有スクリプトパッケージにはそのための場所があります：`packages/common/scripts/src/emulator/contributors/`内のファイルが`EmulatorContributor`をデフォルトエクスポートし、ターゲットはエミュレータが正常になり、公開する前にそれらすべてを1回実行します。コントリビューターはプロジェクトのリソースを作成し、名前空間エントリを追加するため、1回の`emulate`実行でプロジェクトが到達するすべてをセットアップします。
 
+コントリビューターはターゲット自身のプロセス内で実行され、すでにエミュレータを指しています。`AWS_ENDPOINT_URL`、リージョン、エミュレータの認証情報が環境にあり、実際のアカウントに到達する可能性のあるすべての変数はクリアされています。したがって、AWS SDKクライアントは独自のエンドポイントを必要としません。**JavaScript**クライアントは証明書が必要です。Nodeは起動時にのみ`NODE_EXTRA_CA_CERTS`を読み取るためです：
+
+```ts
+new DynamoDBClient({
+  requestHandler: { httpsAgent: { ca: context.caCertificate } },
+});
+```
+
+すべてのエミュレートするプロジェクトは、同時にすべてのコントリビューターを実行するため、コントリビューターは冪等である必要があり、別のプロジェクトのコピーが同じ瞬間に同じリソースを作成することに対処する必要があります。`contributors.ts`はそれが完全に何を意味するかを述べています。
+
 ## `dev`ターゲットはエミュレータを使用しない
 
 `dev`は`LOCAL_DEV=true`を設定し、提供されるデータクライアントはその変数を読み取ってローカルコンテナを選択します：
@@ -209,10 +219,11 @@ IPアドレスを使用すると、SDKはバケット名をパスに保持し、
 <Steps>
 1. **そのままにする。** API呼び出しがない状態で15分後に自動停止し、`~/.aws/emulator/<port>/`の下に書き込んだファイルを削除し、すべてのエミュレートされたリソースを破棄します。
 
-2. **今すぐ停止する。** ターゲットはエミュレータを起動したときにそのプロセスIDを出力し、`--idle-timeout`は別として、`SIGTERM`がクリーンな停止です：
+2. **今すぐ停止する。** ターゲットはリスニングしていることを示す行にエミュレータのプロセスIDを出力し、`SIGTERM`がクリーンな停止です：
 
    ```bash
-   pkill -f 'aws-emulator.*--port 9297'
+   kill 31337                              # the process id the target printed
+   pkill -f 'aws-emulator.*--port 9297'    # or by port, if you did not keep it
    ```
 
    自分のターミナルで手動で起動したエミュレータは、そこで`Ctrl+C`を受け付けます。コンテナ内のものは`docker stop`を受け付けます。
