@@ -1362,6 +1362,58 @@ describe('ts#agent generator', () => {
     expect(projectConfig.metadata.components[0].protocol).toBe('ag-ui');
   });
 
+  // Bedrock AgentCore starts the runtime process while it creates the runtime,
+  // before the `agentcore` runtime-config namespace holding the runtime ARNs is
+  // deployed. Building the agent reads that namespace (any connected MCP /
+  // gateway / A2A client does), so an agent built before `listen` makes the
+  // process exit and runtime CREATE fail.
+  it('should build the AG-UI agent on the first request, not at startup', async () => {
+    await tsAgentGenerator(tree, {
+      project: 'test-project',
+      protocol: 'ag-ui',
+      infra: 'none',
+      iac: 'cdk',
+    });
+
+    const indexContent = tree.read(
+      'apps/test-project/src/agent/index.ts',
+      'utf-8',
+    );
+
+    // The server listens at module scope, so /ping answers before any agent
+    // exists. Nothing awaits the agent on the way there.
+    expect(indexContent).not.toContain('void (async () => {');
+    expect(indexContent).toMatch(/^app\.listen\(PORT, HOST/m);
+    expect(indexContent).toContain("addPing(app, '/ping')");
+
+    // The agent, and the app holding its endpoints, are built by the first
+    // request that needs them and reused after that.
+    expect(indexContent).toContain('const buildAgentApp = async ()');
+    expect(indexContent).toContain('await getAgent()');
+    expect(indexContent).toContain('await agent.initialize()');
+    expect(indexContent).toContain(
+      'pendingAgentApp ??= buildAgentApp().catch(',
+    );
+    expect(indexContent).toContain('(agentApp) => agentApp(req, res, next),');
+
+    // Registered for the method and path pairs the agent sub-app owns, so a
+    // request it cannot serve answers 404 without spending a build.
+    expect(indexContent).toContain("app.post('/invocations', serveFromAgent);");
+    expect(indexContent).toContain("app.get('/capabilities', serveFromAgent);");
+
+    // A rejected build is logged as well as handed to express, whose default
+    // handler omits the stack when NODE_ENV=production — so the failure
+    // reaches the runtime log group rather than only the AG-UI client.
+    expect(indexContent).toContain(
+      "console.error('Failed to build the agent', error);",
+    );
+    expect(indexContent).toContain('next(error);');
+
+    // A failed build is discarded, so the next request builds again rather
+    // than replaying the failure for the life of the process.
+    expect(indexContent).toContain('pendingAgentApp = undefined;');
+  });
+
   it('should vend a standalone chat script for AG-UI', async () => {
     await tsAgentGenerator(tree, {
       project: 'test-project',

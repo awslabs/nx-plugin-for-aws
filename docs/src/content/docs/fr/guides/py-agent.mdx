@@ -474,8 +474,10 @@ La plupart des utilisateurs n'auront pas besoin de modifier ce fichier ; éditez
 
 Le `main.py` généré expose un seul point de terminaison POST qui diffuse des événements [AG-UI](https://docs.ag-ui.com/) via Server-Sent Events (SSE), ainsi que `/ping` pour la vérification de santé du runtime AgentCore. Le câblage dépend du framework :
 
-- **Strands** : enveloppe votre `Agent` dans un `ag_ui_strands.StrandsAgent`, construit à l'intérieur d'un gestionnaire `lifespan` FastAPI (de sorte que la construction se produit au démarrage du conteneur/session plutôt qu'au moment de l'importation), et servi à partir d'une boucle `/invocations` FastAPI faite à la main.
-- **LangChain** : enveloppe le graphe compilé dans un `ag_ui_langgraph.LangGraphAgent`, construit de la même manière à l'intérieur de `lifespan`, et servi à partir d'une boucle `/invocations` FastAPI faite à la main.
+- **Strands** : enveloppe votre `Agent` dans un `ag_ui_strands.StrandsAgent`, construit par la première requête qui en a besoin et servi à partir d'une boucle `/invocations` FastAPI faite à la main.
+- **LangChain** : enveloppe le graphe compilé dans un `ag_ui_langgraph.LangGraphAgent`, construit de la même manière, et servi à partir d'une boucle `/invocations` FastAPI faite à la main.
+
+La construction de l'agent lit la configuration du runtime, et AgentCore publie cette configuration après avoir créé le runtime qui la lit, donc la construction est différée à la première requête plutôt que d'être exécutée pendant le démarrage du processus. `/ping` répond donc avant que l'agent n'existe, et seule une construction réussie est mise en cache : une requête qui échoue à construire l'agent signale une `RUN_ERROR` AG-UI et la suivante réessaie.
 
 La plupart des utilisateurs n'auront pas besoin de modifier ce fichier — éditez `agent.py` pour changer les outils ou le prompt système.
 

@@ -474,8 +474,10 @@ FastAPI 中有一个[原生支持的开放功能请求](https://github.com/fasta
 
 生成的 `main.py` 公开了一个通过服务器发送事件（SSE）流式传输 [AG-UI](https://docs.ag-ui.com/) 事件的单个 POST 端点，以及用于 AgentCore 运行时健康检查的 `/ping`。连接取决于框架：
 
-- **Strands**：将您的 `Agent` 包装在 `ag_ui_strands.StrandsAgent` 中，在 FastAPI `lifespan` 处理程序内构建（因此构建发生在容器/会话启动时而不是导入时），并从手工编写的 FastAPI `/invocations` 循环中提供服务。
-- **LangChain**：将编译的图包装在 `ag_ui_langgraph.LangGraphAgent` 中，以相同的方式在 `lifespan` 内构建，并从手工编写的 FastAPI `/invocations` 循环中提供服务。
+- **Strands**：将您的 `Agent` 包装在 `ag_ui_strands.StrandsAgent` 中，在第一个需要它的请求时构建，并从手工编写的 FastAPI `/invocations` 循环中提供服务。
+- **LangChain**：将编译的图包装在 `ag_ui_langgraph.LangGraphAgent` 中，以相同的方式构建，并从手工编写的 FastAPI `/invocations` 循环中提供服务。
+
+构建代理会读取运行时配置，而 AgentCore 在创建读取它的运行时之后发布该配置，因此构建被推迟到第一个请求，而不是在进程启动时运行。因此，`/ping` 在代理存在之前就会响应，并且只有成功的构建才会被缓存：构建代理失败的请求会报告 AG-UI `RUN_ERROR`，下一个请求会再次尝试。
 
 大多数用户不需要修改此文件 — 编辑 `agent.py` 以更改工具或系统提示。
 
