@@ -134,6 +134,15 @@ async def lifespan(app: FastAPI):
     app.state.agent = get_agent()
     yield`;
 
+const LANGCHAIN_A2A_TASK =
+  'task = context.current_task or new_task(context.message)';
+
+const LANGCHAIN_A2A_TASK_LAZY = `task = context.current_task or new_task(context.message)
+# The agent is resolved before the task is published, so a failure to
+# build it answers with an error rather than leaving a task that never
+# reaches a terminal state.
+agent = get_cached_agent()`;
+
 const migrateLangchainA2a = async (
   tree: Tree,
   dir: string,
@@ -151,6 +160,7 @@ const migrateLangchainA2a = async (
     [agentPath, pyFunction('get_agent')],
     [mainPath, pyMatch(LANGCHAIN_A2A_LIFESPAN)],
     [mainPath, pyMatch('from .agent import get_agent')],
+    [mainPath, pyMatch(LANGCHAIN_A2A_TASK)],
     [mainPath, pyMatch('app.state.agent.ainvoke')],
     [mainPath, pyMatch('app = FastAPI(title=$title, lifespan=lifespan)')],
   ]);
@@ -171,7 +181,12 @@ const migrateLangchainA2a = async (
   await applyGritQL(
     tree,
     mainPath,
-    pyRewrite('app.state.agent.ainvoke', 'get_cached_agent().ainvoke'),
+    pyRewrite(LANGCHAIN_A2A_TASK, LANGCHAIN_A2A_TASK_LAZY),
+  );
+  await applyGritQL(
+    tree,
+    mainPath,
+    pyRewrite('app.state.agent.ainvoke', 'agent.ainvoke'),
   );
   await applyGritQL(
     tree,
@@ -289,9 +304,16 @@ def get_agui_agent() -> StrandsAgent:
     is retried on the next request.
     """
     global _agui_agent
-    if _agui_agent is None:
-        agent = _agent_stack.enter_context(get_agent())
-        _agui_agent = StrandsAgent($args)
+    if _agui_agent is not None:
+        return _agui_agent
+    with ExitStack() as stack:
+        agent = stack.enter_context(get_agent())
+        agui_agent = StrandsAgent($args)
+        # The agent's context moves to the process-lifetime stack only once the
+        # agent is built, so a constructor that raises unwinds it here instead
+        # of leaking it for the life of the process.
+        _agent_stack.push(stack.pop_all())
+    _agui_agent = agui_agent
     return _agui_agent
 
 

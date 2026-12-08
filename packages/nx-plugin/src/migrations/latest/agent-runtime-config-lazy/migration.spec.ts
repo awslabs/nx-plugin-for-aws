@@ -101,9 +101,14 @@ const LANGCHAIN_A2A_MAIN: Replacement[] = [
     '\n\n@asynccontextmanager\nasync def lifespan(app: FastAPI):\n    app.state.agent = get_agent()\n    yield\n\n\nclass _GraphAgentExecutor(AgentExecutor):',
   ],
   [
-    'result = await get_cached_agent().ainvoke(',
-    'result = await app.state.agent.ainvoke(',
+    `        # The agent is resolved before the task is published, so a failure to
+        # build it answers with an error rather than leaving a task that never
+        # reaches a terminal state.
+        agent = get_cached_agent()
+`,
+    '',
   ],
+  ['result = await agent.ainvoke(', 'result = await app.state.agent.ainvoke('],
   [
     'app = FastAPI(title="Agent")',
     'app = FastAPI(title="Agent", lifespan=lifespan)',
@@ -170,9 +175,11 @@ def get_agui_agent() -> StrandsAgent:
     is retried on the next request.
     """
     global _agui_agent
-    if _agui_agent is None:
-        agent = _agent_stack.enter_context(get_agent())
-        _agui_agent = StrandsAgent(`,
+    if _agui_agent is not None:
+        return _agui_agent
+    with ExitStack() as stack:
+        agent = stack.enter_context(get_agent())
+        agui_agent = StrandsAgent(`,
     `@asynccontextmanager
 async def lifespan(app: FastAPI):
     with get_agent() as agent:
@@ -181,6 +188,11 @@ async def lifespan(app: FastAPI):
   [
     `            hooks=AGENT_HOOKS,
         )
+        # The agent's context moves to the process-lifetime stack only once the
+        # agent is built, so a constructor that raises unwinds it here instead
+        # of leaking it for the life of the process.
+        _agent_stack.push(stack.pop_all())
+    _agui_agent = agui_agent
     return _agui_agent
 
 

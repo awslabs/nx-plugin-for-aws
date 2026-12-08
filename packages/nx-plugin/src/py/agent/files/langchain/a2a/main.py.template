@@ -27,13 +27,17 @@ class _GraphAgentExecutor(AgentExecutor):
         if context.message is None:
             raise ValueError("A2A request is missing a message")
         task = context.current_task or new_task(context.message)
+        # The agent is resolved before the task is published, so a failure to
+        # build it answers with an error rather than leaving a task that never
+        # reaches a terminal state.
+        agent = get_cached_agent()
         await event_queue.enqueue_event(task)
         updater = TaskUpdater(event_queue, task.id, task.context_id)
         await updater.start_work()
         # The session bound by the middleware drives the LangGraph thread, keeping
         # checkpointed conversation state separate per caller session.
         session_id = get_current_session_id() or task.context_id
-        result = await get_cached_agent().ainvoke(
+        result = await agent.ainvoke(
             {"messages": [{"role": "user", "content": context.get_user_input()}]},
             {"configurable": {"thread_id": session_id}},
         )

@@ -5,6 +5,7 @@
 
 import { parse, stringify } from '@iarna/toml';
 import { addProjectConfiguration, getProjects, type Tree } from '@nx/devkit';
+import { matchGritQL } from '../../utils/ast.js';
 import type { UVPyprojectToml } from '../../utils/nxlv-python.js';
 import { createTreeUsingTsSolutionSetup } from '../../utils/test.js';
 import { pyProjectGenerator } from '../project/generator.js';
@@ -137,18 +138,22 @@ dev-dependencies = []
       '';
 
     // The agent's context manager is entered by the first caller of
-    // `get_agui_agent` and held open by a process-lifetime ExitStack, so a
+    // `get_agui_agent` and handed to a process-lifetime ExitStack, so a
     // connected MCP client outlives the request that built it.
     expect(mainContent).toContain('_agent_stack = ExitStack()');
     expect(mainContent).toContain('_agui_agent: StrandsAgent | None = None');
     expect(mainContent).toContain('def get_agui_agent() -> StrandsAgent:');
-    expect(mainContent).toContain(
-      'agent = _agent_stack.enter_context(get_agent())',
-    );
+    expect(mainContent).toContain('agent = stack.enter_context(get_agent())');
 
-    // Only a successful build is cached (the assignment is the last statement
-    // of the branch), so a build that raises is retried by the next request.
-    expect(mainContent).toContain('if _agui_agent is None:');
+    // The context moves to that stack only once the agent is built, so a
+    // constructor that raises unwinds it rather than leaking one MCP client
+    // connection per retry.
+    expect(mainContent).toContain('with ExitStack() as stack:');
+    expect(mainContent).toContain('_agent_stack.push(stack.pop_all())');
+
+    // Only a successful build is cached (the assignment follows the build), so
+    // a build that raises is retried by the next request.
+    expect(mainContent).toContain('if _agui_agent is not None:');
     expect(mainContent).toContain('return _agui_agent');
 
     // Nothing builds the agent at startup: the lifespan handler only closes
@@ -167,6 +172,54 @@ dev-dependencies = []
     expect(mainContent).toContain('agui_agent = get_agui_agent()');
     expect(mainContent).toContain('code="AGENT_ERROR"');
     expect(mainContent).toContain('async for event in agui_agent.run(');
+  });
+
+  // Text assertions cannot say where a call sits, so a reordering that put the
+  // build back on the import path while keeping those strings would pass. This
+  // pins reachability through the Python parser instead: each builder has
+  // exactly one call site in the file, and that site is inside the function
+  // named here.
+  it('should reach the strands AG-UI agent build only from the request handler', async () => {
+    await pyAgentGenerator(tree, {
+      project: 'test-project',
+      protocol: 'ag-ui',
+      infra: 'none',
+      iac: 'cdk',
+    });
+    const main = 'apps/test-project/proj_test_project/agent/main.py';
+    const mainContent = tree.read(main, 'utf-8') ?? '';
+
+    const callsFrom = (enclosing: string, call: string) =>
+      matchGritQL(
+        tree,
+        main,
+        `language python\nfunction_definition(name=$pyName, body=$pyBody) where { $pyName <: \`${enclosing}\`, $pyBody <: contains \`${call}\` }`,
+      );
+
+    // The two positive cases also prove the pattern matches at all, which a
+    // negative assertion on a malformed pattern could not.
+    await expect(callsFrom('invocations', 'get_agui_agent()')).resolves.toBe(
+      true,
+    );
+    await expect(callsFrom('get_agui_agent', 'get_agent()')).resolves.toBe(
+      true,
+    );
+
+    // Neither builder is reached from the lifespan handler, the only function
+    // the app runs while it starts.
+    await expect(callsFrom('lifespan', 'get_agui_agent()')).resolves.toBe(
+      false,
+    );
+    await expect(callsFrom('lifespan', 'get_agent()')).resolves.toBe(false);
+
+    // One call site each, so those are the only ones: nothing at module scope,
+    // in another handler or in a decorator argument builds the agent. The
+    // lookbehind excludes each function's own `def` line.
+    const callSites = (name: string) =>
+      (mainContent.match(new RegExp(`(?<!def )\\b${name}\\(\\)`, 'g')) ?? [])
+        .length;
+    expect(callSites('get_agui_agent')).toBe(1);
+    expect(callSites('get_agent')).toBe(1);
   });
 
   it('should include protocol in component metadata for AG-UI', async () => {
@@ -618,6 +671,16 @@ dev-dependencies = []
       // (e.g. the chat CLI) render it.
       expect(mainContent).toContain('add_artifact');
       expect(mainContent).toContain('get_current_session_id');
+
+      // The agent is resolved before the task is enqueued and started, so a
+      // build failure answers the caller with an error instead of leaving a
+      // task stuck in `working` in the task store for the life of the process.
+      const executeBody = (mainContent ?? '').slice(
+        (mainContent ?? '').indexOf('async def execute('),
+      );
+      expect(executeBody).toMatch(
+        /agent = get_cached_agent\(\)[\s\S]*enqueue_event[\s\S]*start_work\(\)/,
+      );
       // No Strands A2A server shape leaked in.
       expect(mainContent).not.toContain('strands.multiagent.a2a');
       expect(mainContent).not.toContain('A2AServer');
