@@ -62,10 +62,11 @@ dev-dependencies = []
     );
     expect(mainContent).toContain('ag_ui_strands');
     expect(mainContent).toContain('StrandsAgent');
-    // The agent is built inside a `lifespan` handler (not at import time), so
-    // the AgentCore container startup, not module import, owns construction.
+    // The agent is built by the first request that needs it (see the dedicated
+    // test below), and the `lifespan` handler only closes its context on
+    // shutdown.
     expect(mainContent).toContain('async def lifespan(app: FastAPI)');
-    expect(mainContent).toContain('app.state.agui_agent');
+    expect(mainContent).toContain('_agent_stack.close()');
 
     // AG-UI builds a fresh Agent per thread_id and copies the template Agent's
     // kwargs, but skips `hooks` (Strands only keeps the built HookRegistry), so
@@ -117,6 +118,55 @@ dev-dependencies = []
     const serveCmd = projectConfig.targets['agent-serve'].options.commands[0];
     expect(serveCmd).toContain('uv run fastapi dev');
     expect(serveCmd).toMatch(/--port 808\d/);
+  });
+
+  // Bedrock AgentCore starts the runtime process while it creates the runtime,
+  // before the `agentcore` runtime-config namespace holding the runtime ARNs is
+  // deployed. `get_agent` reads that namespace through every connected MCP,
+  // gateway or A2A client, so building the agent at startup exits the process
+  // and fails runtime CREATE.
+  it('should build the strands AG-UI agent on the first request, not at startup', async () => {
+    await pyAgentGenerator(tree, {
+      project: 'test-project',
+      protocol: 'ag-ui',
+      infra: 'none',
+      iac: 'cdk',
+    });
+    const mainContent =
+      tree.read('apps/test-project/proj_test_project/agent/main.py', 'utf-8') ??
+      '';
+
+    // The agent's context manager is entered by the first caller of
+    // `get_agui_agent` and held open by a process-lifetime ExitStack, so a
+    // connected MCP client outlives the request that built it.
+    expect(mainContent).toContain('_agent_stack = ExitStack()');
+    expect(mainContent).toContain('_agui_agent: StrandsAgent | None = None');
+    expect(mainContent).toContain('def get_agui_agent() -> StrandsAgent:');
+    expect(mainContent).toContain(
+      'agent = _agent_stack.enter_context(get_agent())',
+    );
+
+    // Only a successful build is cached (the assignment is the last statement
+    // of the branch), so a build that raises is retried by the next request.
+    expect(mainContent).toContain('if _agui_agent is None:');
+    expect(mainContent).toContain('return _agui_agent');
+
+    // Nothing builds the agent at startup: the lifespan handler only closes
+    // the stack on shutdown, and no module-scope statement calls either
+    // accessor.
+    expect(mainContent).not.toContain('with get_agent() as agent:');
+    expect(mainContent).not.toContain('app.state.agui_agent');
+    expect(mainContent).toContain(
+      'async def lifespan(app: FastAPI):\n    yield\n    _agent_stack.close()',
+    );
+    expect(mainContent).not.toMatch(/^get_agui_agent\(/m);
+    expect(mainContent).not.toMatch(/^\s*app\.state\./m);
+
+    // A build failure is reported as an AG-UI RUN_ERROR event, resolved before
+    // the streaming response starts rather than part-way through it.
+    expect(mainContent).toContain('agui_agent = get_agui_agent()');
+    expect(mainContent).toContain('code="AGENT_ERROR"');
+    expect(mainContent).toContain('async for event in agui_agent.run(');
   });
 
   it('should include protocol in component metadata for AG-UI', async () => {
