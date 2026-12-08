@@ -224,6 +224,12 @@ def get_agui_agent() -> LangGraphAgent:
         description=$description,
     )`;
 
+const LANGCHAIN_AGUI_RUN_ERROR =
+  'yield encoder.encode(RunErrorEvent(type=EventType.RUN_ERROR, message=str(e)[:300], code="AGENT_ERROR"))';
+
+const LANGCHAIN_AGUI_RUN_ERROR_LOGGED = `logging.exception("Failed to build or run the agent")
+yield encoder.encode(RunErrorEvent(type=EventType.RUN_ERROR, message=str(e)[:300], code="AGENT_ERROR"))`;
+
 const migrateLangchainAgUi = async (
   tree: Tree,
   dir: string,
@@ -243,6 +249,12 @@ const migrateLangchainAgUi = async (
     [mainPath, pyMatch('from .agent import get_agent')],
     [mainPath, pyMatch('request.app.state.agui_agent.run')],
     [mainPath, pyMatch('app = FastAPI(title=$title, lifespan=lifespan)')],
+    [mainPath, pyMatch(LANGCHAIN_AGUI_RUN_ERROR)],
+    // A call site rather than the import statement, which proves bare
+    // `logging` resolves as the inserted `logging.exception` call writes it.
+    // The arguments are left open: the level a user logs at says nothing
+    // about whether the name resolves.
+    [mainPath, pyMatch('logging.basicConfig($args)')],
   ]);
   if (!ready) {
     return skipped(divergedNote([mainPath], 'langchain/ag-ui'));
@@ -267,6 +279,14 @@ const migrateLangchainAgUi = async (
     tree,
     mainPath,
     pyRewrite('request.app.state.agui_agent.run', 'get_agui_agent().run'),
+  );
+  // Once the build is deferred to the request, this blanket `except` is where
+  // a failed build lands, so it logs rather than reporting only through the
+  // event stream the client sees.
+  await applyGritQL(
+    tree,
+    mainPath,
+    pyRewrite(LANGCHAIN_AGUI_RUN_ERROR, LANGCHAIN_AGUI_RUN_ERROR_LOGGED),
   );
   await applyGritQL(
     tree,

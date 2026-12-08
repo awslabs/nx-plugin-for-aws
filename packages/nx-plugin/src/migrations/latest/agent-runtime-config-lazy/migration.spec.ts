@@ -2,8 +2,10 @@
  * Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
  * SPDX-License-Identifier: Apache-2.0
  */
+import { join } from 'node:path';
 import {
   addProjectConfiguration,
+  generateFiles,
   readProjectConfiguration,
   type Tree,
   updateProjectConfiguration,
@@ -12,6 +14,9 @@ import {
 import { beforeEach, describe, expect, it } from 'vitest';
 import { pyAgentGenerator } from '../../../py/agent/generator.js';
 import { tsAgentGenerator } from '../../../ts/agent/generator.js';
+import { getPythonAgentConnectionModuleName } from '../../../utils/agent-connection/agent-connection.js';
+import { formatFilesInSubtree } from '../../../utils/format.js';
+import { toClassName } from '../../../utils/names.js';
 import type { ComponentMetadata } from '../../../utils/nx.js';
 import { createTreeUsingTsSolutionSetup } from '../../../utils/test.js';
 import migration from './migration.js';
@@ -35,10 +40,50 @@ import {
  */
 type Replacement = readonly [current: string, previous: string];
 
+/**
+ * How the spec puts one of an agent's files back into the shape the previous
+ * version wrote: either a table of edits undoing this migration's own, or a
+ * seed written from that version's own template.
+ *
+ * Reversing today's output can only undo edits the migration already makes, so
+ * it cannot catch a line the released file never had and the migration never
+ * learned to add. Where the released file is seeded instead, it can.
+ */
+type Regression = Replacement[] | ((tree: Tree) => Promise<void>);
+
+/**
+ * One edit a user could plausibly have made to a generated agent, which the
+ * migration has to recognise as divergence and report rather than rewrite.
+ * `label` names it in the test title.
+ */
+interface Divergence {
+  readonly label: string;
+  readonly file: string;
+  readonly from: string;
+  readonly to: string;
+}
+
+/** The name every agent in this spec is generated under. */
+const AGENT_NAME = 'agent';
+
 const PY_DIR = 'apps/py-project/proj_py_project/agent';
 const TS_ENTRY = 'apps/ts-project/src/agent/index.ts';
 const SESSION_CACHE =
   'packages/common/agent-connection/src/core/with-session-id-strands.ts';
+
+/**
+ * Write the LangChain AG-UI `main.py` that v1.12.3 — the last release before
+ * this migration — vended, rendered from that release's own frozen template
+ * and formatted the way generation leaves it, so the migration runs against
+ * the file a published workspace actually holds.
+ */
+const seedReleasedLangchainAgUiMain = async (tree: Tree): Promise<void> => {
+  generateFiles(tree, join(import.meta.dirname, 'files', 'v1.12.3'), PY_DIR, {
+    agentConnectionModuleName: getPythonAgentConnectionModuleName(tree),
+    agentNameClassName: toClassName(AGENT_NAME),
+  });
+  await formatFilesInSubtree(tree);
+};
 
 const CACHED_AGENT: Replacement[] = [
   ['from functools import cache\n', ''],
@@ -113,47 +158,6 @@ const LANGCHAIN_A2A_MAIN: Replacement[] = [
   [
     'app = FastAPI(title="Agent")',
     'app = FastAPI(title="Agent", lifespan=lifespan)',
-  ],
-];
-
-const LANGCHAIN_AGUI_MAIN: Replacement[] = [
-  [
-    'from functools import cache\n',
-    'from contextlib import asynccontextmanager\n',
-  ],
-  ['from .agent import get_cached_agent\n', 'from .agent import get_agent\n'],
-  [
-    `@cache
-def get_agui_agent() -> LangGraphAgent:
-    """Returns the AG-UI agent, built on the first call and reused after that.
-    Deferred so that runtime configuration is read on the first request rather
-    than at startup; a build that raises is not cached, so the next request
-    retries it.
-    """
-    return LangGraphAgent(
-        name="Agent",
-        graph=get_cached_agent(),
-        description="A LangChain/LangGraph Agent exposed via the AG-UI protocol.",
-    )
-
-
-app = FastAPI(title="Agent")`,
-    `@asynccontextmanager
-async def lifespan(app: FastAPI):
-    graph = get_agent()
-    app.state.agui_agent = LangGraphAgent(
-        name="Agent",
-        graph=graph,
-        description="A LangChain/LangGraph Agent exposed via the AG-UI protocol.",
-    )
-    yield
-
-
-app = FastAPI(title="Agent", lifespan=lifespan)`,
-  ],
-  [
-    'async for event in get_agui_agent().run(input_data):',
-    'async for event in request.app.state.agui_agent.run(input_data):',
   ],
 ];
 
@@ -256,14 +260,19 @@ const regress = (tree: Tree, file: string, replacements: Replacement[]) => {
   tree.write(file, content);
 };
 
-/** Regress each of an agent's files in step with its edit table. */
-const regressAll = (
+/** Put each of an agent's files back into the shape the previous version wrote. */
+const regressAll = async (
   tree: Tree,
   files: string[],
-  edits: Replacement[][],
-): void => {
+  edits: Regression[],
+): Promise<void> => {
   for (const [index, file] of files.entries()) {
-    regress(tree, file, edits[index]);
+    const edit = edits[index];
+    if (typeof edit === 'function') {
+      await edit(tree);
+    } else {
+      regress(tree, file, edit);
+    }
   }
 };
 
@@ -326,7 +335,7 @@ describe('agent-runtime-config-lazy', () => {
   ) =>
     pyAgentGenerator(tree, {
       project: 'py-project',
-      name: 'agent',
+      name: AGENT_NAME,
       framework,
       protocol,
       infra: 'none',
@@ -336,7 +345,7 @@ describe('agent-runtime-config-lazy', () => {
   const addTsAgent = (protocol: 'http' | 'a2a' | 'ag-ui') =>
     tsAgentGenerator(tree, {
       project: 'ts-project',
-      name: 'agent',
+      name: AGENT_NAME,
       protocol,
       iac: 'cdk',
     });
@@ -345,48 +354,68 @@ describe('agent-runtime-config-lazy', () => {
     string,
     {
       files: string[];
-      edits: Replacement[][];
-      divergence: readonly [file: string, from: string, to: string];
+      edits: Regression[];
+      divergences: Divergence[];
       marks: string[];
     }
   > = {
     'langchain-http': {
       files: [`${PY_DIR}/agent.py`, `${PY_DIR}/init.py`, `${PY_DIR}/main.py`],
       edits: [CACHED_AGENT, LANGCHAIN_HTTP_INIT, LANGCHAIN_HTTP_MAIN],
-      divergence: [
-        `${PY_DIR}/init.py`,
-        '    app.state.graph = get_agent()\n    yield',
-        '    app.state.graph = get_agent()\n    logging.info("agent ready")\n    yield',
+      divergences: [
+        {
+          label: 'an edited lifespan handler',
+          file: `${PY_DIR}/init.py`,
+          from: '    app.state.graph = get_agent()\n    yield',
+          to: '    app.state.graph = get_agent()\n    logging.info("agent ready")\n    yield',
+        },
       ],
       marks: ['get_cached_agent'],
     },
     'langchain-a2a': {
       files: [`${PY_DIR}/agent.py`, `${PY_DIR}/main.py`],
       edits: [CACHED_AGENT, LANGCHAIN_A2A_MAIN],
-      divergence: [
-        `${PY_DIR}/main.py`,
-        '    app.state.agent = get_agent()\n    yield',
-        '    app.state.agent = get_agent()\n    logging.info("agent ready")\n    yield',
+      divergences: [
+        {
+          label: 'an edited lifespan handler',
+          file: `${PY_DIR}/main.py`,
+          from: '    app.state.agent = get_agent()\n    yield',
+          to: '    app.state.agent = get_agent()\n    logging.info("agent ready")\n    yield',
+        },
       ],
       marks: ['get_cached_agent'],
     },
     'langchain-ag-ui': {
       files: [`${PY_DIR}/agent.py`, `${PY_DIR}/main.py`],
-      edits: [CACHED_AGENT, LANGCHAIN_AGUI_MAIN],
-      divergence: [
-        `${PY_DIR}/main.py`,
-        '    graph = get_agent()\n',
-        '    graph = get_agent()\n    logging.info("agent ready")\n',
+      edits: [CACHED_AGENT, seedReleasedLangchainAgUiMain],
+      divergences: [
+        {
+          label: 'an edited lifespan handler',
+          file: `${PY_DIR}/main.py`,
+          from: '    graph = get_agent()\n',
+          to: '    graph = get_agent()\n    logging.info("agent ready")\n',
+        },
+        // The failure path the migration adds its log line to. Rewriting it
+        // blind would overwrite the user's own error event.
+        {
+          label: 'an edited run-error event',
+          file: `${PY_DIR}/main.py`,
+          from: 'message=str(e)[:300],',
+          to: 'message=str(e)[:1000],',
+        },
       ],
       marks: ['get_cached_agent', 'get_agui_agent'],
     },
     'strands-ag-ui': {
       files: [`${PY_DIR}/main.py`],
       edits: [STRANDS_AGUI_MAIN],
-      divergence: [
-        `${PY_DIR}/main.py`,
-        '        )\n        yield',
-        '        )\n        logging.info("agent ready")\n        yield',
+      divergences: [
+        {
+          label: 'an edited lifespan handler',
+          file: `${PY_DIR}/main.py`,
+          from: '        )\n        yield',
+          to: '        )\n        logging.info("agent ready")\n        yield',
+        },
       ],
       marks: ['get_agui_agent'],
     },
@@ -398,13 +427,13 @@ describe('agent-runtime-config-lazy', () => {
     ['langchain', 'ag-ui'],
     ['strands', 'ag-ui'],
   ] as const)('py#agent %s %s', (framework, protocol) => {
-    const { files, edits, divergence, marks } =
+    const { files, edits, divergences, marks } =
       PY_FILES[`${framework}-${protocol}`];
 
     it('should match a freshly generated agent', async () => {
       await addPyAgent(framework, protocol);
       const generated = snapshotOf(tree, files);
-      regressAll(tree, files, edits);
+      await regressAll(tree, files, edits);
 
       const { nextSteps } = await migration(tree);
 
@@ -420,7 +449,7 @@ describe('agent-runtime-config-lazy', () => {
       await addPyAgent(framework, protocol);
       recordComponentGenerator(tree, 'py-project', 'py#strands-agent');
       const generated = snapshotOf(tree, files);
-      regressAll(tree, files, edits);
+      await regressAll(tree, files, edits);
 
       await migration(tree);
 
@@ -439,7 +468,7 @@ describe('agent-runtime-config-lazy', () => {
 
     it('should be idempotent', async () => {
       await addPyAgent(framework, protocol);
-      regressAll(tree, files, edits);
+      await regressAll(tree, files, edits);
 
       await migration(tree);
       const once = snapshotOf(tree, files);
@@ -449,30 +478,32 @@ describe('agent-runtime-config-lazy', () => {
       expect(nextSteps).toEqual([]);
     });
 
-    it('should report a diverged agent without touching it', async () => {
-      await addPyAgent(framework, protocol);
-      regressAll(tree, files, edits);
-      const [divergedFile, from, to] = divergence;
-      const content = tree.read(divergedFile, 'utf-8') ?? '';
-      expect(content, `${divergedFile} contains ${from}`).toContain(from);
-      tree.write(divergedFile, content.replace(from, to));
+    it.each(divergences)(
+      'should report an agent with $label without touching it',
+      async ({ file: divergedFile, from, to }) => {
+        await addPyAgent(framework, protocol);
+        await regressAll(tree, files, edits);
+        const content = tree.read(divergedFile, 'utf-8') ?? '';
+        expect(content, `${divergedFile} contains ${from}`).toContain(from);
+        tree.write(divergedFile, content.replace(from, to));
 
-      const { nextSteps } = await migration(tree);
+        const { nextSteps } = await migration(tree);
 
-      // Nothing was rewritten, so nothing carries this migration's marks:
-      // every file of the agent is left as the user had it.
-      for (const file of files) {
-        for (const mark of marks) {
-          expect(
-            tree.read(file, 'utf-8'),
-            `${file} has no ${mark}`,
-          ).not.toContain(mark);
+        // Nothing was rewritten, so nothing carries this migration's marks:
+        // every file of the agent is left as the user had it.
+        for (const file of files) {
+          for (const mark of marks) {
+            expect(
+              tree.read(file, 'utf-8'),
+              `${file} has no ${mark}`,
+            ).not.toContain(mark);
+          }
         }
-      }
-      expect(nextSteps).toHaveLength(1);
-      expect(nextSteps[0]).toContain(divergedFile);
-      expect(nextSteps[0]).toContain('exits during CREATE');
-    });
+        expect(nextSteps).toHaveLength(1);
+        expect(nextSteps[0]).toContain(divergedFile);
+        expect(nextSteps[0]).toContain('exits during CREATE');
+      },
+    );
   });
 
   describe('ts#agent ag-ui', () => {
