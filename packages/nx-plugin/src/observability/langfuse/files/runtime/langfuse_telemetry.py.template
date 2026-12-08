@@ -197,7 +197,7 @@ async def _retry_deferred_initialize() -> None:
     once every `_RETRY_INTERVAL_SECONDS`: a configuration that never becomes
     readable would otherwise add those calls to every invocation.
     """
-    global _deferred_attempted_at, _deferred_service_name
+    global _deferred_attempted_at, _deferred_service_name, _local_export_disabled
     service_name = _deferred_service_name
     now = monotonic()
     if service_name is None or (
@@ -210,8 +210,10 @@ async def _retry_deferred_initialize() -> None:
     except RuntimeError:
         # Another tracer provider was registered after startup, so Langfuse can
         # never own tracing in this process. Stop retrying rather than failing
-        # this invocation and every one after it.
+        # this invocation and every one after it: disabling the export is what
+        # lets the middleware pass every later request straight through.
         _deferred_service_name = None
+        _local_export_disabled = True
         logger.warning(
             "Langfuse cannot initialize once another tracing provider is registered, so this process will serve "
             "its invocations untraced. Check that the agent runs the plain entrypoint with "

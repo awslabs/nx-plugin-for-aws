@@ -182,8 +182,13 @@ describe('observability#langfuse generator', () => {
     );
 
     // A retry that can never succeed stops retrying rather than raising out of
-    // the middleware and failing every invocation after it.
+    // the middleware and failing every invocation after it. Giving up also
+    // disables the export, so the middleware passes every later request
+    // straight through instead of raising on the second one.
     expect(telemetry).toContain('except RuntimeError:');
+    expect(telemetry).toMatch(
+      /_deferred_service_name = None\n {8}_local_export_disabled = True/,
+    );
     expect(telemetry).toContain(
       'Langfuse cannot initialize once another tracing provider is registered',
     );
