@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 import { joinPathFragments, type Tree } from '@nx/devkit';
+import { normalizeNewlines, restoreNewlines } from '../../../ts/rdb/utils.js';
 import { applyGritQL, matchGritQL } from '../../../utils/ast.js';
 import { type Outcome, REWRITTEN, skipped, UNCHANGED } from './outcome.js';
 
@@ -107,6 +108,12 @@ const divergedEntry = (file: string): string =>
 /**
  * Move the AG-UI agent build off the startup path, keeping the agent wiring
  * between the two anchors exactly as the user has it.
+ *
+ * The anchors are matched against Unix line endings, since a working copy
+ * checked out with `core.autocrlf=true` holds the file with CRLF ones and no
+ * multi-line anchor could match it there. The file's own line endings go back
+ * when it is written, which is what it keeps if the format pass that follows
+ * cannot read it; that pass otherwise normalises them, as generation does.
  */
 export const migrateTsAgUiAgent = async (
   tree: Tree,
@@ -116,7 +123,8 @@ export const migrateTsAgUiAgent = async (
   if (!tree.exists(entry)) {
     return UNCHANGED;
   }
-  const contents = tree.read(entry, 'utf-8') ?? '';
+  const original = tree.read(entry, 'utf-8') ?? '';
+  const contents = normalizeNewlines(original);
   if (contents.includes(AGUI_BUILDER_OPEN)) {
     return UNCHANGED;
   }
@@ -128,6 +136,9 @@ export const migrateTsAgUiAgent = async (
     return skipped(divergedEntry(entry));
   }
 
+  // GritQL rewrites a span of the file it reads, so it reads the normalised
+  // content rather than reintroducing CRLF into the replaced import.
+  tree.write(entry, contents);
   await applyGritQL(
     tree,
     entry,
@@ -136,7 +147,7 @@ export const migrateTsAgUiAgent = async (
   const rewritten = (tree.read(entry, 'utf-8') ?? '')
     .replace(AGUI_WRAPPER_OPEN, () => AGUI_BUILDER_OPEN)
     .replace(AGUI_WRAPPER_TAIL, () => AGUI_LAZY_TAIL);
-  tree.write(entry, rewritten);
+  tree.write(entry, restoreNewlines(rewritten, original));
   return REWRITTEN;
 };
 

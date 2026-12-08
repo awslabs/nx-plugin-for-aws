@@ -22,6 +22,7 @@ import {
   AGUI_WRAPPER_TAIL,
   EXPRESS_IMPORT,
   EXPRESS_TYPE_IMPORT,
+  migrateTsAgUiAgent,
   PENDING_RETRY,
 } from './typescript-agents.js';
 
@@ -268,6 +269,12 @@ const regressAll = (
 
 const snapshotOf = (tree: Tree, files: string[]) =>
   Object.fromEntries(files.map((file) => [file, tree.read(file, 'utf-8')]));
+
+const count = (content: string, text: string) => content.split(text).length - 1;
+
+/** Rewrite a file the way a `core.autocrlf=true` checkout holds it. */
+const toCrlf = (tree: Tree, file: string) =>
+  tree.write(file, (tree.read(file, 'utf-8') ?? '').replace(/\n/g, '\r\n'));
 
 const recordComponentGenerator = (
   tree: Tree,
@@ -521,6 +528,44 @@ describe('agent-runtime-config-lazy', () => {
 
       expect(snapshotOf(tree, files)).toEqual(once);
       expect(nextSteps).toEqual([]);
+    });
+
+    // A working copy checked out with `core.autocrlf=true` holds the entry
+    // point with CRLF line endings, which none of the multi-line anchors can
+    // match. Reporting it as diverged would be a false statement about a file
+    // that is byte-for-byte what the generator wrote, and would leave the user
+    // to rewrite it by hand.
+    it('should migrate an entry point with CRLF line endings', async () => {
+      await addTsAgent('ag-ui');
+      const generated = tree.read(TS_ENTRY, 'utf-8');
+      regress(tree, TS_ENTRY, TS_AGUI_ENTRY);
+      toCrlf(tree, TS_ENTRY);
+
+      const { nextSteps } = await migration(tree);
+
+      // The format pass that ends the migration normalises line endings, so
+      // the result is byte-identical to a freshly generated entry point.
+      expect(tree.read(TS_ENTRY, 'utf-8')).toEqual(generated);
+      expect(nextSteps).toHaveLength(1);
+      expect(nextSteps[0]).not.toContain('no longer matches');
+    });
+
+    // What the rewrite itself writes, which is what the file keeps if the
+    // format pass that follows cannot read it.
+    it('should carry CRLF line endings through the rewrite', async () => {
+      await addTsAgent('ag-ui');
+      regress(tree, TS_ENTRY, TS_AGUI_ENTRY);
+      toCrlf(tree, TS_ENTRY);
+
+      const outcome = await migrateTsAgUiAgent(
+        tree,
+        'apps/ts-project/src/agent',
+      );
+
+      expect(outcome.state).toBe('rewritten');
+      const content = tree.read(TS_ENTRY, 'utf-8') ?? '';
+      expect(content).toContain(AGUI_BUILDER_OPEN.replace(/\n/g, '\r\n'));
+      expect(count(content, '\n')).toBe(count(content, '\r\n'));
     });
 
     it('should report a diverged entry point without touching it', async () => {
