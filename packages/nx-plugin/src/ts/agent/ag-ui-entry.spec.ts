@@ -328,6 +328,18 @@ describe('ts#agent ag-ui entry point', () => {
     expect(agent.builds).toHaveLength(1);
   });
 
+  // A path the agent sub-app does not own cannot be served whatever the agent
+  // is, so building one for it spends an AppConfig read and an MCP handshake
+  // on traffic that ends in a 404 — anything a scanner tries.
+  it('should not build the agent for a path it cannot serve', async () => {
+    const app = await startServer();
+
+    const answer = await request(app, 'GET', '/favicon.ico');
+
+    expect(answer.unhandled).toBe(true);
+    expect(agent.builds).toHaveLength(0);
+  });
+
   // Building reads runtime configuration, which AgentCore publishes after
   // creating the runtime that reads it. Caching the first rejection would fail
   // every later invocation for the life of the process, even once the

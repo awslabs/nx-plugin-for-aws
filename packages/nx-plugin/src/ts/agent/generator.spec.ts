@@ -1396,6 +1396,12 @@ describe('ts#agent generator', () => {
     );
     expect(indexContent).toContain('(agentApp) => agentApp(req, res, next),');
 
+    // Mounted on the two routes the agent sub-app owns, so a path it cannot
+    // serve answers 404 without spending a build.
+    expect(indexContent).toContain(
+      "app.all(['/invocations', '/capabilities'], (req, res, next) => {",
+    );
+
     // A rejected build is logged as well as handed to express, whose default
     // handler omits the stack when NODE_ENV=production — so the failure
     // reaches the runtime log group rather than only the AG-UI client.
