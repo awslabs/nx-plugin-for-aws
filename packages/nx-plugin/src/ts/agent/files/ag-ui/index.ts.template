@@ -4,7 +4,7 @@ import {
   addPing,
   addCapabilities,
 } from '@ag-ui/aws-strands/server';
-import express from 'express';
+import express, { type Express } from 'express';
 import cors from 'cors';
 import {
   ModelErrorLoggingPlugin,
@@ -17,7 +17,7 @@ import { sessionIdMiddleware } from './middleware/session-id-middleware<% if (es
 const PORT = parseInt(process.env.PORT || '8080');
 const HOST = process.env.HOST || '127.0.0.1';
 
-void (async () => {
+const buildAgentApp = async (): Promise<Express> => {
   const agent = await getAgent();
 
   // Connect MCP clients and register their tools so StrandsAgent can discover them.
@@ -38,20 +38,40 @@ void (async () => {
     },
   });
 
-  // Built up manually (mirroring createStrandsApp's defaults) rather than via createStrandsApp
-  // https://github.com/ag-ui-protocol/ag-ui/blob/main/integrations/aws-strands/typescript/src/server.ts
-  const app = express();
-  app.use(cors({ origin: '*', credentials: true }));
-  app.use(express.json({ limit: '50mb' }));
+  const agentApp = express();
+  addCapabilities(agentApp, '/capabilities', { agent: aguiAgent });
+  addStrandsExpressEndpoint(agentApp, aguiAgent, { path: '/invocations' });
+  return agentApp;
+};
 
-  addPing(app, '/ping');
-  addCapabilities(app, '/capabilities', { agent: aguiAgent });
+let pendingAgentApp: Promise<Express> | undefined;
 
-  app.use(sessionIdMiddleware);
-
-  addStrandsExpressEndpoint(app, aguiAgent, { path: '/invocations' });
-
-  app.listen(PORT, HOST, () => {
-    console.log(`AG-UI server listening on ${HOST}:${PORT}`);
+// The agent is built by the first request that needs it, not at startup:
+// building it reads runtime configuration, which is not yet deployed while
+// AgentCore creates this runtime. A failed build is discarded rather than
+// cached, so the next request builds again.
+const getAgentApp = (): Promise<Express> => {
+  pendingAgentApp ??= buildAgentApp().catch((error) => {
+    pendingAgentApp = undefined;
+    throw error;
   });
-})();
+  return pendingAgentApp;
+};
+
+// Built up manually (mirroring createStrandsApp's defaults) rather than via createStrandsApp
+// https://github.com/ag-ui-protocol/ag-ui/blob/main/integrations/aws-strands/typescript/src/server.ts
+const app = express();
+app.use(cors({ origin: '*', credentials: true }));
+app.use(express.json({ limit: '50mb' }));
+
+addPing(app, '/ping');
+
+app.use(sessionIdMiddleware);
+
+app.use((req, res, next) => {
+  getAgentApp().then((agentApp) => agentApp(req, res, next), next);
+});
+
+app.listen(PORT, HOST, () => {
+  console.log(`AG-UI server listening on ${HOST}:${PORT}`);
+});

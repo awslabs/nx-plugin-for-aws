@@ -1,6 +1,5 @@
 import logging
 import os
-from contextlib import asynccontextmanager
 
 from a2a.server.agent_execution import AgentExecutor, RequestContext
 from a2a.server.apps import A2AStarletteApplication
@@ -13,7 +12,7 @@ from fastapi import FastAPI
 
 from <%- agentConnectionModuleName %> import get_current_session_id
 
-from .agent import get_agent
+from .agent import get_cached_agent
 from .middleware.session_id_middleware import SessionIdMiddleware
 
 logging.basicConfig(level=logging.INFO)
@@ -21,12 +20,6 @@ logging.basicConfig(level=logging.INFO)
 PORT = int(os.environ.get("PORT", "9000"))
 RUNTIME_URL = os.environ.get("AGENTCORE_RUNTIME_URL", f"http://localhost:{PORT}/")
 DEFAULT_MODES = ["text/plain"]
-
-
-@asynccontextmanager
-async def lifespan(app: FastAPI):
-    app.state.agent = get_agent()
-    yield
 
 
 class _GraphAgentExecutor(AgentExecutor):
@@ -40,7 +33,7 @@ class _GraphAgentExecutor(AgentExecutor):
         # The session bound by the middleware drives the LangGraph thread, keeping
         # checkpointed conversation state separate per caller session.
         session_id = get_current_session_id() or task.context_id
-        result = await app.state.agent.ainvoke(
+        result = await get_cached_agent().ainvoke(
             {"messages": [{"role": "user", "content": context.get_user_input()}]},
             {"configurable": {"thread_id": session_id}},
         )
@@ -71,7 +64,7 @@ _agent_card = AgentCard(
 a2a_app = A2AStarletteApplication(agent_card=_agent_card, http_handler=_handler).build()
 
 
-app = FastAPI(title="<%= agentNameClassName %>", lifespan=lifespan)
+app = FastAPI(title="<%= agentNameClassName %>")
 app.add_middleware(SessionIdMiddleware)
 
 

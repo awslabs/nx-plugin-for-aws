@@ -421,6 +421,13 @@ dev-dependencies = []
       expect(mainContent).not.toContain('create_strands_app');
       expect(mainContent).not.toContain('StrandsAgent');
 
+      // The adapter wraps the graph, so it is built on the first request too.
+      expect(mainContent).toContain(
+        '@cache\ndef get_agui_agent() -> LangGraphAgent:',
+      );
+      expect(mainContent).toContain('graph=get_cached_agent(),');
+      expect(mainContent).toContain('get_agui_agent().run(input_data)');
+
       // The session ID is still bound for downstream forwarding, via the
       // shared middleware module rather than an inline class.
       expect(mainContent).toContain('session_id_context');
@@ -495,8 +502,8 @@ dev-dependencies = []
         iac: 'cdk',
       });
 
-      // The langchain http main.py drives the compiled LangGraph graph via
-      // `app.state.graph`, built by init.py's lifespan at startup.
+      // The langchain http main.py drives the compiled LangGraph graph
+      // returned by `get_cached_agent()`, built on the first request.
       const mainContent = tree.read(
         'apps/test-project/proj_test_project/agent/main.py',
         'utf-8',
@@ -504,7 +511,9 @@ dev-dependencies = []
       expect(mainContent).toContain(
         'from .init import JsonStreamingResponse, app',
       );
-      expect(mainContent).toContain('app.state.graph');
+      expect(mainContent).toContain(
+        'handle_invoke(get_cached_agent(), input, session_id)',
+      );
       expect(mainContent).toContain('astream');
       expect(mainContent).toContain('/invocations');
       // No Strands streaming shape leaked in.
@@ -512,15 +521,16 @@ dev-dependencies = []
       expect(mainContent).not.toContain('with_session_id');
       expect(mainContent).not.toContain('from strands');
 
-      // init.py owns the app + lifespan that builds the graph at startup.
+      // init.py owns the shared FastAPI app. It builds no agent, so starting
+      // the process reads no runtime configuration.
       const initContent = tree.read(
         'apps/test-project/proj_test_project/agent/init.py',
         'utf-8',
       );
       expect(initContent).toContain('class JsonStreamingResponse');
       expect(initContent).toContain('app = FastAPI(');
-      expect(initContent).toContain('async def lifespan(app: FastAPI)');
-      expect(initContent).toContain('get_agent');
+      expect(initContent).not.toContain('lifespan');
+      expect(initContent).not.toContain('get_agent');
 
       // The agent.py builds a compiled LangGraph graph, not a Strands agent.
       const agentContent = tree.read(
@@ -546,7 +556,7 @@ dev-dependencies = []
         'apps/test-project/proj_test_project/agent/main.py',
         'utf-8',
       );
-      expect(mainContent).toContain('get_agent');
+      expect(mainContent).toContain('get_cached_agent');
       expect(mainContent).toContain('/ping');
       // The session-binding middleware itself lives in a shared module (see
       // below), imported rather than defined inline.
@@ -577,6 +587,48 @@ dev-dependencies = []
         'class SessionIdMiddleware(BaseHTTPMiddleware):',
       );
     });
+
+    // Bedrock AgentCore starts the runtime process while it creates the
+    // runtime, before the `agentcore` runtime-config namespace holding the
+    // runtime ARNs is deployed. An agent built at import or in a `lifespan`
+    // handler reads that namespace (its checkpointer, and any connected MCP /
+    // gateway / A2A client), so the process exits and runtime CREATE fails.
+    it.each(['http', 'a2a', 'ag-ui'] as const)(
+      'should build the langchain %s agent on the first request, not at startup',
+      async (protocol) => {
+        await pyAgentGenerator(tree, {
+          project: 'test-project',
+          framework: 'langchain',
+          protocol,
+          infra: 'none',
+          iac: 'cdk',
+        });
+        const agentDir = 'apps/test-project/proj_test_project/agent';
+
+        // `get_agent` builds the graph; `get_cached_agent` defers that to its
+        // first caller and reuses it after that. `functools.cache` stores
+        // nothing when the call raises, so a failed build is retried.
+        const agentContent = tree.read(`${agentDir}/agent.py`, 'utf-8');
+        expect(agentContent).toContain('from functools import cache');
+        expect(agentContent).toContain('@cache\ndef get_cached_agent():');
+        expect(agentContent).toContain('return get_agent()');
+
+        // Nothing starts the agent: no lifespan handler, and no module-scope
+        // call of either accessor.
+        for (const file of protocol === 'http'
+          ? ['main.py', 'init.py']
+          : ['main.py']) {
+          const content = tree.read(`${agentDir}/${file}`, 'utf-8');
+          expect(content).not.toContain('lifespan');
+          expect(content).not.toMatch(/^get_(cached_)?agent\(/m);
+        }
+
+        // The request handlers reach the agent through the cached accessor.
+        expect(tree.read(`${agentDir}/main.py`, 'utf-8')).toContain(
+          'get_cached_agent()',
+        );
+      },
+    );
 
     it('should add per-protocol langchain dependencies', async () => {
       // Each protocol needs a clean project (deps accumulate in a shared
