@@ -1,3 +1,4 @@
+// @ts-check
 /**
  * Starts the AWS Emulator, reports its process id on stdout and exits.
  *
@@ -7,6 +8,10 @@
  * that went with the target would take AWS away from the other targets attached
  * to it. A new session (`detached`) keeps `Ctrl+C` in the target's terminal away
  * from it too, and a log file rather than a pipe means nothing closes under it.
+ *
+ * JavaScript rather than TypeScript because `emulator.ts` starts it with plain
+ * `node`, so nothing is available to strip types. No vended tsconfig covers it
+ * either, so `// @ts-check` above is what an editor reads.
  *
  * Usage: node emulator-launcher.cjs <binary> <log file> [emulator args...]
  */
@@ -23,15 +28,19 @@ const emulator = spawn(binary, args, {
 });
 emulator.unref();
 
-// Nothing else holds the event loop open once the emulator is unreferenced, so
-// this process ends on its own as soon as the write has flushed. `process.exit`
-// here would be wrong: a write to a pipe is asynchronous on macOS, so the
-// process id can be lost.
+/**
+ * Nothing else holds the event loop open once the emulator is unreferenced, so
+ * this process ends on its own as soon as the write has flushed. `process.exit`
+ * here would be wrong: a write to a pipe is asynchronous on macOS, so the
+ * process id can be lost.
+ *
+ * @param {{ pid?: number, code?: string, message?: string }} result
+ */
 const report = (result) => {
   process.stdout.write(JSON.stringify(result));
 };
 
-emulator.on('error', (error) => {
+emulator.on('error', (/** @type {NodeJS.ErrnoException} */ error) => {
   report({ code: error.code, message: error.message });
 });
 emulator.on('spawn', () => {

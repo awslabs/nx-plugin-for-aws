@@ -497,6 +497,10 @@ describe('shared emulator scripts', () => {
       expect(tree.read(`${EMULATOR_DIR}/emulate.ts`, 'utf-8')).toContain(
         'const scriptDir = __dirname;',
       );
+      // `emulator.ts` resolves its own directory too, to find the launcher.
+      expect(tree.read(`${EMULATOR_DIR}/emulator.ts`, 'utf-8')).toContain(
+        'const scriptDir = __dirname;',
+      );
     });
 
     it('should leave a customised script alone when re-run', async () => {
@@ -773,6 +777,51 @@ describe('shared emulator scripts', () => {
     });
   });
 
+  describe('the vended launcher', () => {
+    beforeEach(async () => {
+      await sharedEmulatorScriptsGenerator(tree, declaration);
+    });
+
+    /**
+     * No vended tsconfig sets `allowJs` or `checkJs`, so the launcher is in no
+     * program a user's `compile` builds: biome lints it and the cases below run
+     * it, and this is what type-checks it. It is the one vended script written
+     * as JavaScript, because the emulator has to be started by plain `node`.
+     */
+    it('should type-check under checkJs', () => {
+      const launcher = tree.read(
+        `${EMULATOR_DIR}/emulator-launcher.cjs`,
+        'utf-8',
+      );
+      const directory = mkdtempSync(
+        join(import.meta.dirname, '.tmp-emulator-'),
+      );
+      const path = join(directory, 'emulator-launcher.cjs');
+      writeFileSync(path, launcher ?? '');
+
+      try {
+        const program = ts.createProgram([path], {
+          allowJs: true,
+          checkJs: true,
+          noEmit: true,
+          module: ts.ModuleKind.CommonJS,
+          target: ts.ScriptTarget.ES2022,
+          strict: true,
+          types: ['node'],
+        });
+        const diagnostics = ts
+          .getPreEmitDiagnostics(program)
+          .map((diagnostic) =>
+            ts.flattenDiagnosticMessageText(diagnostic.messageText, ' '),
+          );
+
+        expect(diagnostics).toEqual([]);
+      } finally {
+        rmSync(directory, { recursive: true, force: true });
+      }
+    });
+  });
+
   it('should register the scripts project in the workspace', async () => {
     await sharedEmulatorScriptsGenerator(tree, declaration);
 
@@ -934,6 +983,18 @@ describe('running the vended scripts', () => {
     it('should clear every AWS_ENDPOINT_URL_<SERVICE>, which outranks the generic one', () => {
       expect(environment.isCleared('AWS_ENDPOINT_URL_DYNAMODB')).toBe(true);
       expect(environment.isCleared('AWS_ENDPOINT_URL')).toBe(false);
+    });
+
+    it('should clear the variable that turns a configured endpoint off', () => {
+      // AWS_IGNORE_CONFIGURED_ENDPOINT_URLS suppresses the AWS_ENDPOINT_URL the
+      // target sets, which would send a client in this process to the real one.
+      const env: NodeJS.ProcessEnv = {
+        AWS_IGNORE_CONFIGURED_ENDPOINT_URLS: 'true',
+      };
+
+      environment.clearAwsEnvironment(env);
+
+      expect(env).toEqual({});
     });
   });
 
@@ -1309,7 +1370,7 @@ describe('running the vended scripts', () => {
         idleTimeoutSeconds: 60,
       });
 
-      expect(launch.error()).toBeUndefined();
+      expect(launch.fatalError()).toBeUndefined();
       expect(launch.pid).toBeGreaterThan(0);
       await waitForExit(launch);
       expect(launch.readLog()).toBe(
@@ -1331,15 +1392,65 @@ describe('running the vended scripts', () => {
         idleTimeoutSeconds: 60,
       });
 
-      expect(launch.error()).toBeUndefined();
+      expect(launch.fatalError()).toBeUndefined();
       expect(launch.pid).toBeGreaterThan(0);
       const parent = parentPidOf(launch.pid as number);
       expect(parent).not.toBe(process.pid);
-      // The launcher has gone, so the emulator has been taken over by init or
-      // by whatever reaps orphans on this host.
-      expect(parent).not.toBe(launch.pid);
       process.kill(launch.pid as number, 'SIGKILL');
       await waitForExit(launch);
+    });
+
+    it('should name this launch its own log file', async () => {
+      process.env.AWS_EMULATOR_BINARY = '/bin/echo';
+
+      const first = emulator.launchEmulator({
+        port: PORT,
+        cacheDir,
+        idleTimeoutSeconds: 60,
+      });
+      await waitForExit(first);
+      const second = emulator.launchEmulator({
+        port: PORT,
+        cacheDir,
+        idleTimeoutSeconds: 30,
+      });
+      await waitForExit(second);
+
+      // Two targets launch at once whenever the root `emulate` script runs, so
+      // one file per port would mean the loser's output replacing the winner's
+      // under the path the winner prints and follows.
+      expect(second.logPath).not.toBe(first.logPath);
+      expect(first.logPath).toMatch(
+        new RegExp(`emulator-${PORT}-[0-9]+\\.log$`),
+      );
+      expect(first.readLog()).toContain('--idle-timeout 60');
+      expect(second.readLog()).toBe(
+        `--telemetry off --bind 127.0.0.1 --port ${PORT} --idle-timeout 30`,
+      );
+      expect(statSync(second.logPath).mode & 0o777).toBe(0o600);
+    });
+
+    it('should name the launcher it could not run, and say what node said', () => {
+      process.env.AWS_EMULATOR_BINARY = '/bin/echo';
+      const launcher = join(scriptsDir, 'emulator-launcher.cjs');
+      const saved = readFileSync(launcher);
+      rmSync(launcher);
+
+      try {
+        const launch = emulator.launchEmulator({
+          port: PORT,
+          cacheDir,
+          idleTimeoutSeconds: 60,
+        });
+
+        const message = launch.fatalError()?.message ?? '';
+        expect(message).toContain('Could not run the emulator launcher');
+        expect(message).toContain('emulator-launcher.cjs');
+        // Node's own reason, rather than a startup timeout a minute later.
+        expect(message).toContain('Cannot find module');
+      } finally {
+        writeFileSync(launcher, saved);
+      }
     });
 
     it('should report a binary that is not there', () => {
@@ -1351,48 +1462,12 @@ describe('running the vended scripts', () => {
         idleTimeoutSeconds: 60,
       });
 
-      expect((launch.error() as NodeJS.ErrnoException | undefined)?.code).toBe(
-        'ENOENT',
+      expect(launch.fatalError()?.message).toContain(
+        'aws-emulator was not found on your PATH',
       );
-      // The code is what says the emulator is not coming. An unknown process id
-      // on its own is not read as "it exited", because a lost report is not a
-      // failure to start.
+      // An unknown process id on its own is not read as "it exited", because a
+      // lost report is not a failure to start. The error is what says that.
       expect(launch.hasExited()).toBe(false);
-    });
-
-    it('should write the log file readable only by its owner', async () => {
-      process.env.AWS_EMULATOR_BINARY = '/bin/echo';
-
-      const launch = emulator.launchEmulator({
-        port: PORT,
-        cacheDir,
-        idleTimeoutSeconds: 60,
-      });
-
-      expect(statSync(launch.logPath).mode & 0o777).toBe(0o600);
-      await waitForExit(launch);
-    });
-
-    it('should report only this launch, not what an earlier one wrote', async () => {
-      process.env.AWS_EMULATOR_BINARY = '/bin/echo';
-      const first = emulator.launchEmulator({
-        port: PORT,
-        cacheDir,
-        idleTimeoutSeconds: 60,
-      });
-      await waitForExit(first);
-      expect(first.readLog()).toContain('--idle-timeout 60');
-
-      const second = emulator.launchEmulator({
-        port: PORT,
-        cacheDir,
-        idleTimeoutSeconds: 30,
-      });
-      await waitForExit(second);
-
-      expect(second.readLog()).toBe(
-        `--telemetry off --bind 127.0.0.1 --port ${PORT} --idle-timeout 30`,
-      );
     });
   });
 
@@ -1417,11 +1492,12 @@ describe('running the vended scripts', () => {
         });
         return {
           binary: 'aws-emulator',
-          logPath: '/tmp/emulator.log',
-          pid: 4242,
+          logPath: '/tmp/emulator-9297-1.log',
+          // `'pid' in state` rather than `??`, so a case can say "no id".
+          pid: 'pid' in state ? state.pid : 4242,
           readLog: () => state.log ?? '',
           hasExited: state.hasExited ?? (() => false),
-          error: state.error ?? (() => undefined),
+          fatalError: state.fatalError ?? (() => undefined),
         };
       };
       return { launch, calls };
@@ -1516,14 +1592,59 @@ describe('running the vended scripts', () => {
 
     it('should explain how to install the emulator when the binary is missing', async () => {
       const { probe } = probeSequence([false]);
-      const enoent = Object.assign(new Error('spawn ENOENT'), {
-        code: 'ENOENT',
+      // What `launchEmulator` builds when the launcher reports ENOENT.
+      const { launch } = fakeLaunch({
+        fatalError: () =>
+          new Error('aws-emulator was not found on your PATH.\nInstall it…'),
       });
-      const { launch } = fakeLaunch({ error: () => enoent });
 
       await expect(
         emulator.startOrReuseEmulator({ port: PORT, cacheDir, probe, launch }),
       ).rejects.toThrow('aws-emulator was not found on your PATH');
+    });
+
+    it('should fail at once when nothing can come of the launch', async () => {
+      // The launcher that could not run at all: waiting out the startup
+      // timeout would hide the one message that says why.
+      const { probe, calls } = probeSequence([false]);
+      const { launch } = fakeLaunch({
+        fatalError: () =>
+          new Error(
+            'Could not run the emulator launcher /ws/emulator-launcher.cjs.',
+          ),
+      });
+
+      const started = Date.now();
+      await expect(
+        emulator.startOrReuseEmulator({
+          port: PORT,
+          cacheDir,
+          startupTimeoutSeconds: 60,
+          probe,
+          launch,
+        }),
+      ).rejects.toThrow('Could not run the emulator launcher');
+
+      expect(Date.now() - started).toBeLessThan(1000);
+      // One probe before the launch, one in the loop, and no waiting.
+      expect(calls.length).toBeLessThanOrEqual(2);
+    });
+
+    it('should keep waiting when the launcher only lost the process id', async () => {
+      // A report lost on the way back is not a failure to start, so the health
+      // route is what decides. The emulator answers on the second probe.
+      const { probe } = probeSequence([false, true]);
+      const { launch } = fakeLaunch({ pid: undefined });
+
+      const running = await emulator.startOrReuseEmulator({
+        port: PORT,
+        cacheDir,
+        probe,
+        launch,
+      });
+
+      expect(running.started).toBe(true);
+      expect(running.pid).toBeUndefined();
     });
 
     it('should give up after the startup timeout and leave the emulator alone', async () => {

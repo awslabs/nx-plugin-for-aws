@@ -4,6 +4,7 @@ import {
   existsSync,
   mkdirSync,
   openSync,
+  readdirSync,
   readFileSync,
   readSync,
   rmSync,
@@ -162,6 +163,34 @@ export interface LaunchEmulatorOptions {
  */
 const LOG_TAIL_BYTES = 64 * 1024;
 
+/** How long a launch's log file is kept, since the cache is not a record. */
+const LOG_RETENTION_MS = 24 * 60 * 60 * 1000;
+
+/** The launcher vended beside this script, which starts the emulator. */
+const LAUNCHER_FILE = 'emulator-launcher.cjs';
+
+/**
+ * Removes this port's older log files. A file an emulator is still writing to
+ * has a recent modification time, so only logs nothing has touched for a day
+ * are removed, and a launch that is happening at this moment keeps its own.
+ */
+const pruneOldLogs = (cacheDir: string, port: number): void => {
+  const oldest = Date.now() - LOG_RETENTION_MS;
+  try {
+    for (const name of readdirSync(cacheDir)) {
+      if (!name.startsWith(`emulator-${port}-`) || !name.endsWith('.log')) {
+        continue;
+      }
+      const path = join(cacheDir, name);
+      if (statSync(path).mtimeMs < oldest) {
+        rmSync(path, { force: true });
+      }
+    }
+  } catch {
+    // A log left behind is not worth failing a target over.
+  }
+};
+
 /** The last `limit` bytes of a file, or nothing if it cannot be read. */
 const readTail = (path: string, limit: number): string => {
   let fd: number | undefined;
@@ -184,13 +213,19 @@ const readTail = (path: string, limit: number): string => {
 /** An emulator this process started, and what can still be read about it. */
 export interface EmulatorLaunch {
   readonly binary: string;
+  /** This launch's own log file, which no other launch writes to. */
   readonly logPath: string;
   readonly pid: number | undefined;
   /** What the emulator has written since this launch. */
   readLog(): string;
   hasExited(): boolean;
-  /** The failure to spawn the binary at all, if there was one. */
-  error(): Error | undefined;
+  /**
+   * Why this launch can never produce an emulator, or undefined when one may
+   * still be coming up. A launcher that ran and reported no process id is the
+   * second case: the report can be lost on macOS, where a write to a pipe is
+   * asynchronous, while the emulator it started is listening.
+   */
+  fatalError(): Error | undefined;
 }
 
 /**
@@ -205,18 +240,20 @@ export const launchEmulator = ({
 }: LaunchEmulatorOptions): EmulatorLaunch => {
   const binary = process.env.AWS_EMULATOR_BINARY || 'aws-emulator';
   mkdirSync(cacheDir, { recursive: true });
-  const logPath = join(cacheDir, `emulator-${port}.log`);
-  // A fresh file per launch, so what `readLog` reports is this launch's own
-  // output and the file does not grow across every session in this workspace.
-  // Removed first rather than truncated, so the mode is this script's to set
-  // and anything already at the path is replaced rather than written through.
-  rmSync(logPath, { force: true });
+  pruneOldLogs(cacheDir, port);
+  // One file per launch, named for when it started. Two targets that both miss
+  // the health route both launch an emulator, and a single file per port would
+  // mean the loser's "Address already in use" replacing the winner's output —
+  // under the path the winner then prints and follows. 0600 follows the
+  // emulator's own files.
+  const logPath = join(cacheDir, `emulator-${port}-${Date.now()}.log`);
   writeFileSync(logPath, '', { mode: 0o600 });
+  const launcherPath = join(scriptDir, LAUNCHER_FILE);
 
   const launched = spawnSync(
     process.execPath,
     [
-      join(scriptDir, 'emulator-launcher.cjs'),
+      launcherPath,
       binary,
       logPath,
       '--telemetry',
@@ -246,22 +283,37 @@ export const launchEmulator = ({
     }
   })();
 
-  // What went wrong, if the emulator is not running: the launcher's own report,
-  // the failure to start the launcher at all, or whatever it printed. A failure
-  // with no code is the one case that may still have started the emulator — a
-  // lost report rather than a refusal — which is what the caller acts on.
-  const launcherOutput =
-    (launched.stderr || '').trim() || 'the launcher reported no process id';
-  const launchError = result.pid
-    ? undefined
-    : Object.assign(
-        new Error(result.message ?? launched.error?.message ?? launcherOutput),
-        {
-          code:
-            result.code ??
-            (launched.error as NodeJS.ErrnoException | undefined)?.code,
-        },
+  const launcherOutput = (launched.stderr || '').trim();
+
+  /**
+   * Nothing can come of this launch, so the caller throws rather than waiting
+   * out the startup timeout. Three ways that happens: the launcher could not
+   * run at all, the binary is not there, or the spawn failed for another
+   * reason. A launch that merely reported no process id is none of them.
+   */
+  const fatalError = ((): Error | undefined => {
+    if (launched.error || launched.status !== 0) {
+      return new Error(
+        [
+          `Could not run the emulator launcher ${launcherPath}.`,
+          'It is vended beside this script; restore it by re-running the generator for a project with an emulate target.',
+          launched.error?.message,
+          launcherOutput,
+        ]
+          .filter(Boolean)
+          .join('\n'),
       );
+    }
+    if (result.code === 'ENOENT') {
+      return new Error(INSTALL_HINT);
+    }
+    if (result.code !== undefined) {
+      return new Error(
+        `Could not start ${binary}: ${result.message ?? result.code}`,
+      );
+    }
+    return undefined;
+  })();
 
   return {
     binary,
@@ -281,17 +333,19 @@ export const launchEmulator = ({
         return (error as NodeJS.ErrnoException).code === 'ESRCH';
       }
     },
-    error: () => launchError,
+    fatalError: () => fatalError,
   };
 };
 
 /**
- * Writes what the emulator logs from here on to this process's stderr, so a
- * misbehaving emulator can be watched while a target runs. Only an emulator
- * this process started has a log file it knows about.
+ * Writes what the emulator has logged to this process's stderr, so a
+ * misbehaving emulator can be watched while a target runs. The file belongs to
+ * one launch, so it is followed from the start: the lines written while the
+ * emulator came up are the ones worth seeing first. Only an emulator this
+ * process started has a log file it knows about.
  */
 export const followLog = (logPath: string): void => {
-  let position = existsSync(logPath) ? statSync(logPath).size : 0;
+  let position = 0;
   const timer = setInterval(() => {
     let size: number;
     try {
@@ -334,8 +388,7 @@ export interface StartEmulatorOptions {
  * and it deletes its credentials and certificate when it stops, so stopping it
  * would take AWS away from every other target attached to it. One this script
  * starts shuts itself down after `idleTimeoutSeconds` without an API call.
- */
-export const startOrReuseEmulator = async ({
+ */export const startOrReuseEmulator = async ({
   port,
   cacheDir,
   startupTimeoutSeconds = positiveIntegerFromEnv(
@@ -382,21 +435,9 @@ export const startOrReuseEmulator = async ({
       return { started: true, pid: emulator.pid, logPath: emulator.logPath };
     }
 
-    const spawnError = emulator.error();
-    if (spawnError) {
-      const code = (spawnError as NodeJS.ErrnoException).code;
-      if (code === 'ENOENT') {
-        throw new Error(INSTALL_HINT);
-      }
-      // A failure that names no code is the launcher reporting no process id,
-      // which can be a lost write rather than a refusal to start. The emulator
-      // may be coming up, so this waits for the health route like any other
-      // start and gives up only at the deadline below.
-      if (code !== undefined) {
-        throw new Error(
-          `Could not start ${emulator.binary}: ${spawnError.message}`,
-        );
-      }
+    const fatal = emulator.fatalError();
+    if (fatal) {
+      throw fatal;
     }
 
     if (emulator.hasExited()) {
