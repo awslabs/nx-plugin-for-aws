@@ -413,6 +413,9 @@ describe('agent-runtime-config-lazy', () => {
       expect(nextSteps[0]).toContain('on the first request that needs them');
     });
 
+    // Only the recorded id changes, on an otherwise current component, so this
+    // proves the legacy id list is consulted rather than that a workspace in
+    // that shape exists — see the comment on PY_AGENT_GENERATORS.
     it('should match a freshly generated agent recorded under py#strands-agent', async () => {
       await addPyAgent(framework, protocol);
       recordComponentGenerator(tree, 'py-project', 'py#strands-agent');
@@ -647,7 +650,14 @@ describe('agent-runtime-config-lazy', () => {
 
     expect(nextSteps).toHaveLength(1);
     expect(nextSteps[0]).toContain(`${PY_DIR}/langfuse_telemetry.py`);
-    expect(nextSteps[0]).toContain('test_agent_langfuse.py');
+    // All three paths are workspace-root relative, so the user can act on them
+    // from one place.
+    expect(nextSteps[0]).toContain(
+      'apps/py-project/package/agent/langfuse_main.py',
+    );
+    expect(nextSteps[0]).toContain(
+      'apps/py-project/tests/test_agent_langfuse.py',
+    );
     expect(nextSteps[0]).toContain('observability#langfuse is experimental');
   });
 });

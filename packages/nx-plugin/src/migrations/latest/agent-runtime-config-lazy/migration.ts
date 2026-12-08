@@ -54,16 +54,31 @@ import {
  * Every id a Python agent has been recorded under. `py#agent` was
  * `py#strands-agent` until v0.117.0, and nothing rewrites the id a project
  * recorded at generation time, so that cohort still carries the old one.
+ *
+ * For this migration the old id is inert, and kept as the default rather than
+ * because it reaches anyone. The rename shipped before generator enum values
+ * were kebab-cased, and stored metadata was never rewritten (read sites
+ * lowercase instead), so a component recorded under the old id holds
+ * `protocol: 'AG-UI'` and neither branch below, which compares against
+ * `'ag-ui'`, matches it. Such a workspace is also several template shapes back
+ * — its AG-UI entry point built the agent at module import through
+ * `create_strands_app` — so none of the anchors here would match its files
+ * either. The preceding `py-agent-lifespan-construction` migration filtered on
+ * the current id alone, which is why it is still on that shape.
  */
 const PY_AGENT_GENERATORS = ['py#agent', 'py#strands-agent'];
 
-/** Every id a TypeScript agent has been recorded under, for the same reason. */
+/** Every id a TypeScript agent has been recorded under, for the same reasons. */
 const TS_AGENT_GENERATORS = ['ts#agent', 'ts#strands-agent'];
 
 const LANGFUSE_GENERATOR = 'observability#langfuse';
 
-const langfuseNote = (dir: string, agentFolder: string): string =>
-  `${dir}/langfuse_telemetry.py reads its Langfuse credentials from the \`agentcore\` runtime configuration while the process starts, and AgentCore publishes that configuration after creating the runtimes it names, so the deployed runtime exits during CREATE. observability#langfuse is experimental, so its generated files are not migrated: delete ${dir}/langfuse_telemetry.py, the matching package/${agentFolder}/langfuse_main.py and tests/test_${agentFolder}_langfuse.py, then re-run \`nx g @aws/nx-plugin:observability#langfuse\` to regenerate them with the startup failure tolerated and retried.`;
+const langfuseNote = (
+  projectRoot: string,
+  dir: string,
+  agentFolder: string,
+): string =>
+  `${dir}/langfuse_telemetry.py reads its Langfuse credentials from the \`agentcore\` runtime configuration while the process starts, and AgentCore publishes that configuration after creating the runtimes it names, so the deployed runtime exits during CREATE. observability#langfuse is experimental, so its generated files are not migrated: delete ${dir}/langfuse_telemetry.py, the matching ${joinPathFragments(projectRoot, 'package', agentFolder, 'langfuse_main.py')} and ${joinPathFragments(projectRoot, 'tests', `test_${agentFolder}_langfuse.py`)}, then re-run \`nx g @aws/nx-plugin:observability#langfuse\` to regenerate them with the startup failure tolerated and retried.`;
 
 const rewrittenSummary = (count: number): string =>
   `${count === 1 ? 'One agent in this workspace now builds' : `${count} agents in this workspace now build`} on the first request that needs them rather than while the process starts. The \`/ping\` health check answers before the agent exists, so a deployed runtime reports healthy before it can serve a request, and the first invocation after a cold start pays for the build.`;
@@ -120,7 +135,11 @@ export default async function migration(
           )
         ) {
           skipped.push(
-            langfuseNote(dir, component.path.split(/[\\/]/).pop() ?? 'agent'),
+            langfuseNote(
+              project.root,
+              dir,
+              component.path.split(/[\\/]/).pop() ?? 'agent',
+            ),
           );
         }
       }
