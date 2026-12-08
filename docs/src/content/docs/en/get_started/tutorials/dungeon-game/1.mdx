@@ -561,9 +561,11 @@ def get_agui_agent() -> StrandsAgent:
     is retried on the next request.
     """
     global _agui_agent
-    if _agui_agent is None:
-        agent = _agent_stack.enter_context(get_agent())
-        _agui_agent = StrandsAgent(
+    if _agui_agent is not None:
+        return _agui_agent
+    with ExitStack() as stack:
+        agent = stack.enter_context(get_agent())
+        agui_agent = StrandsAgent(
             agent=agent,
             name="StoryAgent",
             description="A Strands Agent exposed via the AG-UI protocol.",
@@ -575,6 +577,11 @@ def get_agui_agent() -> StrandsAgent:
             # registered and model/tool failures go unreported.
             hooks=AGENT_HOOKS,
         )
+        # The agent's context moves to the process-lifetime stack only once the
+        # agent is built, so a constructor that raises unwinds it here instead
+        # of leaking it for the life of the process.
+        _agent_stack.push(stack.pop_all())
+    _agui_agent = agui_agent
     return _agui_agent
 
 
@@ -615,6 +622,7 @@ async def invocations(request: Request):
     try:
         agui_agent = get_agui_agent()
     except Exception as exc:
+        logging.exception("Failed to build the agent")
         message = f"Agent unavailable: {str(exc)[:200]}"
 
         async def _unavailable():
