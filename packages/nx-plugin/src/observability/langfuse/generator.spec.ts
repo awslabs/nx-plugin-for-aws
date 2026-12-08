@@ -161,10 +161,32 @@ describe('observability#langfuse generator', () => {
     expect(telemetry).toContain('Retrying on the first invocation.');
     expect(telemetry).not.toContain('Could not load Langfuse credentials');
 
+    // The semantic-convention opt-in is set at module scope, not by
+    // initialize(): OpenTelemetry instrumentation reads it when it
+    // initializes, which on the deferred path is long before the retry, and
+    // the exporter maps only the attribute names it selects.
+    expect(telemetry).toMatch(
+      /^os\.environ\["OTEL_SEMCONV_STABILITY_OPT_IN"\]/m,
+    );
+
     // The middleware retries, then serves the request untraced rather than
-    // failing it while the credentials stay unavailable.
+    // failing it while the credentials stay unavailable. The retry runs off the
+    // event loop and at most once every interval, so a configuration that never
+    // becomes readable does not add blocking AWS calls to every invocation.
     expect(telemetry).toContain('_deferred_service_name is not None');
-    expect(telemetry).toContain('initialize(_deferred_service_name)');
+    expect(telemetry).toContain('await _retry_deferred_initialize()');
+    expect(telemetry).toContain('asyncio.to_thread(initialize, service_name)');
+    expect(telemetry).toContain('_RETRY_INTERVAL_SECONDS = 5.0');
+    expect(telemetry).toContain(
+      'now - _deferred_attempted_at < _RETRY_INTERVAL_SECONDS',
+    );
+
+    // A retry that can never succeed stops retrying rather than raising out of
+    // the middleware and failing every invocation after it.
+    expect(telemetry).toContain('except RuntimeError:');
+    expect(telemetry).toContain(
+      'Langfuse cannot initialize once another tracing provider is registered',
+    );
 
     // A pending retry still disables the agent app's own telemetry, since the
     // provider this registers must be the only one.
@@ -174,6 +196,22 @@ describe('observability#langfuse generator', () => {
     // credentials come from langfuse_dev.py, not from runtime config.
     expect(telemetry).toContain(
       'Langfuse export disabled for this local process',
+    );
+
+    // The vended pytest covers the whole deferred path: the startup read
+    // fails, the first invocation's retry succeeds, and that invocation's
+    // spans reach the exporter with their content mapped.
+    const vended =
+      tree.read(`${ROOT}/tests/test_agent_langfuse.py`, 'utf-8') ?? '';
+    expect(vended).toContain(
+      'def test_langfuse_deferred_initialization_succeeds_on_first_invocation():',
+    );
+    expect(vended).toContain('assert telemetry._client is not None');
+    expect(vended).toContain(
+      'assert [span.name for span in spans] == ["chat", "Agent invocation"]',
+    );
+    expect(vended).toContain(
+      'assert model.attributes["langfuse.observation.input"] == "Add 2 and 3"',
     );
   });
 

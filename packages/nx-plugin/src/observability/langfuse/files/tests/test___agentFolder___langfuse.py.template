@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+import os
 import subprocess
 import sys
 from hashlib import sha256
@@ -36,6 +37,10 @@ def test_langfuse_credential_failure(config_source, failure):
 
 def test_langfuse_middleware_initialization_guards():
     subprocess.run([sys.executable, __file__, "guards"], check=True)
+
+
+def test_langfuse_deferred_initialization_succeeds_on_first_invocation():
+    subprocess.run([sys.executable, __file__, "deferred_success"], check=True)
 
 
 def check_credential_failure(monkeypatch, config_source, failure):
@@ -88,7 +93,10 @@ def check_credential_failure(monkeypatch, config_source, failure):
             assert telemetry.langfuse_fastapi_options() == {"telemetry": {"tracing": False, "auto_configure": False}}
 
             # The first invocation retries, and is served untraced while the
-            # credentials stay unavailable.
+            # credentials stay unavailable. The invocation after it is served
+            # without another attempt: retries are rate limited, so a
+            # configuration that never becomes readable costs one AppConfig and
+            # Secrets Manager round trip per interval, not one per request.
             served = []
 
             async def served_app(scope, receive, send):
@@ -100,12 +108,18 @@ def check_credential_failure(monkeypatch, config_source, failure):
             async def discard(message):
                 raise AssertionError("An untraced request must reach the application unchanged.")
 
-            asyncio.run(
-                telemetry.LangfuseMiddleware(served_app)(
-                    {"type": "http", "path": "/invocations"}, empty_receive, discard
-                )
-            )
-            assert served == ["/invocations"]
+            async def invoke_twice():
+                for _ in range(2):
+                    await telemetry.LangfuseMiddleware(served_app)(
+                        {"type": "http", "path": "/invocations"}, empty_receive, discard
+                    )
+
+            asyncio.run(invoke_twice())
+            assert served == ["/invocations", "/invocations"]
+            # The startup message names the first invocation, so it is logged
+            # once; a failed retry reports itself as a retry instead.
+            assert diagnostics.getvalue().count("Retrying on the first invocation") == 1
+            assert diagnostics.getvalue().count("Langfuse is still unavailable") == 1
         else:
             telemetry.initialize(local_config=entry)
             app = FastAPI(**telemetry.langfuse_fastapi_options())
@@ -145,7 +159,9 @@ def check_credential_failure(monkeypatch, config_source, failure):
         assert failure in diagnostics.getvalue()
     elif failure == "invalid_aws_code":
         assert "AWS error code: unavailable" in diagnostics.getvalue()
-    # A deployed run reads twice: once at startup, once on the retried invocation.
+    # A deployed run reads twice however many invocations it serves: once at
+    # startup, once on the first invocation's retry. The second invocation falls
+    # inside the retry interval and reads nothing.
     attempts = 2 if config_source == "appconfig" else 1
     assert reads == ([] if failure == "invalid_host" else [secret_arn] * attempts)
     assert telemetry._client is None
@@ -153,7 +169,7 @@ def check_credential_failure(monkeypatch, config_source, failure):
     assert isinstance(trace.get_tracer_provider(), trace.ProxyTracerProvider)
 
 
-def check_middleware_guards():
+def check_middleware_guards(monkeypatch):
     received = []
 
     async def app(scope, receive, send):
@@ -174,7 +190,122 @@ def check_middleware_guards():
             await middleware({"type": "http", "path": "/invocations"}, receive, send)
         assert len(received) == 2
 
+        # A deferred retry that can never succeed, because something else
+        # registered a tracer provider after startup, stops retrying and serves
+        # the invocation rather than failing it and every one after it.
+        monkeypatch.setattr(telemetry, "_deferred_service_name", "agent")
+        monkeypatch.setattr(telemetry, "_deferred_attempted_at", None)
+        trace.set_tracer_provider(TracerProvider())
+        await middleware({"type": "http", "path": "/invocations"}, receive, send)
+        assert len(received) == 3
+        assert telemetry._deferred_service_name is None
+        assert telemetry._client is None
+
     asyncio.run(run())
+
+
+def check_deferred_success(monkeypatch):
+    # The deployed startup read fails, so no provider is registered while the
+    # agent application is built; the first invocation's retry succeeds and has
+    # to register one mid-request and still trace that request.
+    exported = InMemorySpanExporter()
+    credentials = {"LANGFUSE_PUBLIC_KEY": uuid4().hex, "LANGFUSE_SECRET_KEY": uuid4().hex}
+    secret_arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:trace-test-abcdef"
+    entry = {"host": "https://cloud.langfuse.com", "secretArn": secret_arn}
+    config_reads = []
+
+    class SecretClient:
+        def get_secret_value(self, *, SecretId):
+            return {"SecretString": json.dumps(credentials)}
+
+    def runtime_config():
+        config_reads.append(len(config_reads))
+        if len(config_reads) == 1:
+            # AgentCore publishes this namespace after creating the runtime
+            # that reads it, so the startup read legitimately fails.
+            raise RuntimeError("GetParameterError: Deployment not found")
+        return {"langfuse": {"<%- agentNameClassName %>": entry}}
+
+    monkeypatch.setattr(telemetry, "get_agentcore_runtime_config", runtime_config)
+    monkeypatch.setattr(telemetry.boto3, "client", lambda *args, **kwargs: SecretClient())
+    monkeypatch.setattr(telemetry, "OTLPSpanExporter", lambda **kwargs: exported)
+
+    # Set at import rather than by initialize(), so the agent's instrumentation
+    # reads it before anything imports that instrumentation. The exporter maps
+    # only the attribute names this opt-in selects.
+    assert os.environ["OTEL_SEMCONV_STABILITY_OPT_IN"].startswith("gen_ai_latest_experimental")
+
+    telemetry.initialize("<%- agentNameClassName %>")
+    assert telemetry._client is None
+    assert isinstance(trace.get_tracer_provider(), trace.ProxyTracerProvider)
+    options = telemetry.langfuse_fastapi_options()
+    assert options == {"telemetry": {"tracing": False, "auto_configure": False}}
+
+    app = FastAPI(**options)
+    # Acquired before any provider is registered, as the agent's own
+    # instrumentation does, so the retry's provider has to reach it.
+    native = trace.get_tracer("strands.telemetry.tracer")
+
+    @app.post("/invocations")
+    async def invoke(request: Request):
+        payload = await request.json()
+        with native.start_as_current_span(
+            "chat",
+            attributes={
+                "gen_ai.operation.name": "chat",
+                "gen_ai.input.messages": payload["prompt"],
+                "gen_ai.output.messages": "5",
+            },
+        ):
+            pass
+        return {"content": "5"}
+
+    app.add_middleware(telemetry.LangfuseMiddleware)
+
+    async def run():
+        scope = {
+            "type": "http", "asgi": {"version": "3.0", "spec_version": "2.4"},
+            "method": "POST", "scheme": "http", "path": "/invocations", "raw_path": b"/invocations",
+            "root_path": "", "query_string": b"", "server": ("test", 80), "client": ("test", 1234),
+            "headers": [(b"content-type", b"application/json")],
+        }
+        sent = []
+
+        async def receive():
+            return {"type": "http.request", "body": b'{"prompt":"Add 2 and 3"}', "more_body": False}
+
+        async def send(message):
+            sent.append(message)
+
+        await app(scope, receive, send)
+        assert sent[0]["status"] == 200
+        assert json.loads(sent[-1]["body"]) == {"content": "5"}
+
+    asyncio.run(run())
+    assert len(config_reads) == 2
+    assert telemetry._client is not None
+    assert telemetry._provider is not None
+    assert telemetry._deferred_service_name is None
+    provider = trace.get_tracer_provider()
+    assert isinstance(provider, TracerProvider)
+
+    spans = exported.get_finished_spans()
+    assert [span.name for span in spans] == ["chat", "Agent invocation"]
+    model, root = spans
+    # The retry initializes with the service name startup recorded, not a default.
+    assert root.resource.attributes["service.name"] == "<%- agentNameClassName %>"
+    assert model.attributes is not None
+    assert model.attributes["langfuse.observation.type"] == "generation"
+    assert model.attributes["langfuse.observation.input"] == "Add 2 and 3"
+    assert model.attributes["langfuse.observation.output"] == "5"
+    assert root.attributes is not None
+    root_input = root.attributes["langfuse.observation.input"]
+    assert isinstance(root_input, str)
+    assert json.loads(root_input)["prompt"] == "Add 2 and 3"
+    assert root.attributes["langfuse.observation.output"] == "5"
+    assert model.parent is not None and root.context is not None
+    assert model.parent.span_id == root.context.span_id
+    provider.shutdown()
 
 
 def check_invocation_lifecycle(monkeypatch, config_source, registration):
@@ -382,5 +513,7 @@ if __name__ == "__main__":
             check_invocation_lifecycle(patch, sys.argv[2], sys.argv[3])
         elif sys.argv[1] == "credential_failure":
             check_credential_failure(patch, sys.argv[2], sys.argv[3])
+        elif sys.argv[1] == "deferred_success":
+            check_deferred_success(patch)
         else:
-            check_middleware_guards()
+            check_middleware_guards(patch)

@@ -6,6 +6,7 @@ import os
 import re
 from collections.abc import Sequence
 from hashlib import sha256
+from time import monotonic
 from typing import Any
 from urllib.parse import urlsplit
 from uuid import uuid4
@@ -33,9 +34,20 @@ _client: Langfuse | None = None
 _provider: TracerProvider | None = None
 _local_export_disabled = False
 _deferred_service_name: str | None = None
+_deferred_attempted_at: float | None = None
+_RETRY_INTERVAL_SECONDS = 5.0
 _CONTENT_LIMIT = 1024 * 1024
 _SESSION_HEADER = "x-amzn-bedrock-agentcore-runtime-session-id"
 logger = logging.getLogger(__name__)
+
+# Set at import, before the agent module and its OpenTelemetry instrumentation
+# are imported: instrumentation reads this opt-in when it initializes, and the
+# exporter below maps only the attribute names the opt-in selects. Setting it
+# from initialize() would be too late on the deferred path and would produce
+# traces with no input or output content.
+os.environ["OTEL_SEMCONV_STABILITY_OPT_IN"] = (
+    "gen_ai_latest_experimental,gen_ai_span_attributes_only,gen_ai_use_latest_invocation_tokens"
+)
 
 
 class LangfuseContentExporter(SpanExporter):
@@ -124,6 +136,13 @@ def initialize(service_name: str = "agent", *, local_config: dict[str, str] | No
         # creating the runtime that reads it, so it can legitimately be missing
         # here. Exiting would fail runtime CREATE, so keep the process up and
         # retry on the first invocation.
+        if _deferred_service_name is not None:
+            logger.warning(
+                "Langfuse is still unavailable (%s, AWS error code: %s). Serving this invocation untraced and "
+                "retrying on a later one.",
+                type(error).__name__, aws_code,
+            )
+            return
         _deferred_service_name = service_name
         logger.warning(
             "Langfuse startup failed (%s, AWS error code: %s). Retrying on the first invocation. If it keeps "
@@ -133,9 +152,6 @@ def initialize(service_name: str = "agent", *, local_config: dict[str, str] | No
         )
         return
 
-    os.environ["OTEL_SEMCONV_STABILITY_OPT_IN"] = (
-        "gen_ai_latest_experimental,gen_ai_span_attributes_only,gen_ai_use_latest_invocation_tokens"
-    )
     logging.getLogger("opentelemetry.exporter.otlp.proto.http.trace_exporter").setLevel(logging.WARNING)
     logging.getLogger("langfuse").setLevel(logging.WARNING)
     provider = TracerProvider(
@@ -173,6 +189,36 @@ def langfuse_fastapi_options() -> dict[str, Any]:
     return {"telemetry": {"tracing": False, "auto_configure": False}}
 
 
+async def _retry_deferred_initialize() -> None:
+    """Retries an initialization that was deferred at startup.
+
+    `initialize` reads AppConfig and Secrets Manager synchronously, so it runs
+    in a worker thread rather than on the event loop, and no more often than
+    once every `_RETRY_INTERVAL_SECONDS`: a configuration that never becomes
+    readable would otherwise add those calls to every invocation.
+    """
+    global _deferred_attempted_at, _deferred_service_name
+    service_name = _deferred_service_name
+    now = monotonic()
+    if service_name is None or (
+        _deferred_attempted_at is not None and now - _deferred_attempted_at < _RETRY_INTERVAL_SECONDS
+    ):
+        return
+    _deferred_attempted_at = now
+    try:
+        await asyncio.to_thread(initialize, service_name)
+    except RuntimeError:
+        # Another tracer provider was registered after startup, so Langfuse can
+        # never own tracing in this process. Stop retrying rather than failing
+        # this invocation and every one after it.
+        _deferred_service_name = None
+        logger.warning(
+            "Langfuse cannot initialize once another tracing provider is registered, so this process will serve "
+            "its invocations untraced. Check that the agent runs the plain entrypoint with "
+            "DISABLE_ADOT_OBSERVABILITY=true."
+        )
+
+
 class LangfuseMiddleware:
     def __init__(self, app: ASGIApp) -> None:
         self.app = app
@@ -184,8 +230,8 @@ class LangfuseMiddleware:
         if _client is None and _deferred_service_name is not None:
             # Startup could not read the runtime configuration; the runtime is
             # live by now, so try again. Still unavailable, serve the request
-            # untraced rather than failing it, and retry on the next one.
-            initialize(_deferred_service_name)
+            # untraced rather than failing it, and retry on a later one.
+            await _retry_deferred_initialize()
             if _client is None:
                 await self.app(scope, receive, send)
                 return
