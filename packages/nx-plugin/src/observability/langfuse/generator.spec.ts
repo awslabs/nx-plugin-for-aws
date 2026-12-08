@@ -146,6 +146,37 @@ describe('observability#langfuse generator', () => {
     },
   );
 
+  // Bedrock AgentCore publishes the `agentcore` runtime-config namespace after
+  // creating the runtimes it names, so the Langfuse entry is missing while the
+  // runtime starts for the first time. A startup that exits there fails runtime
+  // CREATE, so the vended telemetry module keeps the process up and retries.
+  it('defers a failed Langfuse startup to the first invocation', async () => {
+    await addAgent();
+    await observabilityLangfuseGenerator(tree, options);
+
+    const telemetry =
+      tree.read(`${AGENT}/langfuse_telemetry.py`, 'utf-8') ?? '';
+    expect(telemetry).toContain('_deferred_service_name: str | None = None');
+    expect(telemetry).toContain('_deferred_service_name = service_name');
+    expect(telemetry).toContain('Retrying on the first invocation.');
+    expect(telemetry).not.toContain('Could not load Langfuse credentials');
+
+    // The middleware retries, then serves the request untraced rather than
+    // failing it while the credentials stay unavailable.
+    expect(telemetry).toContain('_deferred_service_name is not None');
+    expect(telemetry).toContain('initialize(_deferred_service_name)');
+
+    // A pending retry still disables the agent app's own telemetry, since the
+    // provider this registers must be the only one.
+    expect(telemetry).toContain('_deferred_service_name is None');
+
+    // A local run keeps reporting its own misconfiguration at startup: its
+    // credentials come from langfuse_dev.py, not from runtime config.
+    expect(telemetry).toContain(
+      'Langfuse export disabled for this local process',
+    );
+  });
+
   it.each([undefined, '', ' \t\n'])(
     'requires a nonblank endpoint on first use (%j)',
     async (host) => {

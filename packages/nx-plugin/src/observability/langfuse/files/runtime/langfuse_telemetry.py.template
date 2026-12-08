@@ -32,6 +32,7 @@ from <%- agentConnectionModuleName %>.core.runtime_config import get_agentcore_r
 _client: Langfuse | None = None
 _provider: TracerProvider | None = None
 _local_export_disabled = False
+_deferred_service_name: str | None = None
 _CONTENT_LIMIT = 1024 * 1024
 _SESSION_HEADER = "x-amzn-bedrock-agentcore-runtime-session-id"
 logger = logging.getLogger(__name__)
@@ -87,7 +88,7 @@ class LangfuseContentExporter(SpanExporter):
 
 
 def initialize(service_name: str = "agent", *, local_config: dict[str, str] | None = None) -> None:
-    global _client, _provider, _local_export_disabled
+    global _client, _provider, _local_export_disabled, _deferred_service_name
     if _client is not None:
         return
     if not isinstance(trace.get_tracer_provider(), trace.ProxyTracerProvider):
@@ -119,12 +120,18 @@ def initialize(service_name: str = "agent", *, local_config: dict[str, str] | No
                 type(error).__name__, aws_code,
             )
             return
-        logger.warning("Langfuse startup failed (%s, AWS error code: %s).", type(error).__name__, aws_code)
-        raise RuntimeError(
-            "Could not load Langfuse credentials. Check langfuse_dev.py for local runs or runtime config at "
-            "agentcore.langfuse.<%- agentNameClassName %> for deployed runs, the secret ARN, AWS credentials, "
-            "IAM access, and JSON field names."
-        ) from None
+        # AgentCore publishes the runtime configuration this reads after
+        # creating the runtime that reads it, so it can legitimately be missing
+        # here. Exiting would fail runtime CREATE, so keep the process up and
+        # retry on the first invocation.
+        _deferred_service_name = service_name
+        logger.warning(
+            "Langfuse startup failed (%s, AWS error code: %s). Retrying on the first invocation. If it keeps "
+            "failing, check runtime config at agentcore.langfuse.<%- agentNameClassName %>, the secret ARN, "
+            "IAM access, and JSON field names.",
+            type(error).__name__, aws_code,
+        )
+        return
 
     os.environ["OTEL_SEMCONV_STABILITY_OPT_IN"] = (
         "gen_ai_latest_experimental,gen_ai_span_attributes_only,gen_ai_use_latest_invocation_tokens"
@@ -157,10 +164,11 @@ def initialize(service_name: str = "agent", *, local_config: dict[str, str] | No
     )
     _provider = provider
     _local_export_disabled = False
+    _deferred_service_name = None
 
 
 def langfuse_fastapi_options() -> dict[str, Any]:
-    if _client is None and not _local_export_disabled:
+    if _client is None and _deferred_service_name is None and not _local_export_disabled:
         return {}
     return {"telemetry": {"tracing": False, "auto_configure": False}}
 
@@ -173,6 +181,14 @@ class LangfuseMiddleware:
         if _local_export_disabled or scope["type"] != "http" or scope["path"] != "/invocations":
             await self.app(scope, receive, send)
             return
+        if _client is None and _deferred_service_name is not None:
+            # Startup could not read the runtime configuration; the runtime is
+            # live by now, so try again. Still unavailable, serve the request
+            # untraced rather than failing it, and retry on the next one.
+            initialize(_deferred_service_name)
+            if _client is None:
+                await self.app(scope, receive, send)
+                return
         if _client is None or _provider is None:
             raise RuntimeError("Initialize Langfuse before importing the agent application.")
         headers = Headers(scope=scope)

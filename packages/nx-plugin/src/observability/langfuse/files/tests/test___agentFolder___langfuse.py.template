@@ -80,10 +80,32 @@ def check_credential_failure(monkeypatch, config_source, failure):
     telemetry.logger.addHandler(handler)
     try:
         if config_source == "appconfig":
-            with pytest.raises(RuntimeError, match="Could not load Langfuse credentials") as error:
-                telemetry.initialize()
-            assert all(value not in str(error.value) for value in credentials.values())
-            assert telemetry.langfuse_fastapi_options() == {}
+            # A deployed startup tolerates missing credentials: the runtime
+            # configuration holding them is published after the runtime that
+            # reads it is created, so exiting here would fail runtime CREATE.
+            telemetry.initialize()
+            assert "Retrying on the first invocation" in diagnostics.getvalue()
+            assert telemetry.langfuse_fastapi_options() == {"telemetry": {"tracing": False, "auto_configure": False}}
+
+            # The first invocation retries, and is served untraced while the
+            # credentials stay unavailable.
+            served = []
+
+            async def served_app(scope, receive, send):
+                served.append(scope["path"])
+
+            async def empty_receive():
+                return {"type": "http.request", "body": b"", "more_body": False}
+
+            async def discard(message):
+                raise AssertionError("An untraced request must reach the application unchanged.")
+
+            asyncio.run(
+                telemetry.LangfuseMiddleware(served_app)(
+                    {"type": "http", "path": "/invocations"}, empty_receive, discard
+                )
+            )
+            assert served == ["/invocations"]
         else:
             telemetry.initialize(local_config=entry)
             app = FastAPI(**telemetry.langfuse_fastapi_options())
@@ -123,7 +145,9 @@ def check_credential_failure(monkeypatch, config_source, failure):
         assert failure in diagnostics.getvalue()
     elif failure == "invalid_aws_code":
         assert "AWS error code: unavailable" in diagnostics.getvalue()
-    assert reads == ([] if failure == "invalid_host" else [secret_arn])
+    # A deployed run reads twice: once at startup, once on the retried invocation.
+    attempts = 2 if config_source == "appconfig" else 1
+    assert reads == ([] if failure == "invalid_host" else [secret_arn] * attempts)
     assert telemetry._client is None
     assert telemetry._provider is None
     assert isinstance(trace.get_tracer_provider(), trace.ProxyTracerProvider)
