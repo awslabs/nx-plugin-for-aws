@@ -80,7 +80,16 @@ addPing(app, '/ping');
 app.use(sessionIdMiddleware);
 
 app.use((req, res, next) => {
-  getAgentApp().then((agentApp) => agentApp(req, res, next), next);
+  getAgentApp().then(
+    (agentApp) => agentApp(req, res, next),
+    (error) => {
+      // Logged as well as handed to express: its default handler omits the
+      // stack when NODE_ENV=production, so a build failure would otherwise
+      // reach no log group.
+      console.error('Failed to build the agent', error);
+      next(error);
+    },
+  );
 });
 
 app.listen(PORT, HOST, () => {

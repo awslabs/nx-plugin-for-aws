@@ -1394,9 +1394,15 @@ describe('ts#agent generator', () => {
     expect(indexContent).toContain(
       'pendingAgentApp ??= buildAgentApp().catch(',
     );
+    expect(indexContent).toContain('(agentApp) => agentApp(req, res, next),');
+
+    // A rejected build is logged as well as handed to express, whose default
+    // handler omits the stack when NODE_ENV=production — so the failure
+    // reaches the runtime log group rather than only the AG-UI client.
     expect(indexContent).toContain(
-      'getAgentApp().then((agentApp) => agentApp(req, res, next), next)',
+      "console.error('Failed to build the agent', error);",
     );
+    expect(indexContent).toContain('next(error);');
 
     // A failed build is discarded, so the next request builds again rather
     // than replaying the failure for the life of the process.
