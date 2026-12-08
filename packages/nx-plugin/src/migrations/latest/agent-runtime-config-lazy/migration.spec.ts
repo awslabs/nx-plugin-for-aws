@@ -461,8 +461,9 @@ describe('agent-runtime-config-lazy', () => {
       const { nextSteps } = await migration(tree);
 
       expect(snapshotOf(tree, files)).toEqual(generated);
-      expect(nextSteps).toHaveLength(1);
-      expect(nextSteps[0]).toContain('on the first request that needs them');
+      // A transform that applied cleanly leaves the user nothing to do, so it
+      // reports nothing (CONTRIBUTING.md, "Guardrails for codemods").
+      expect(nextSteps).toEqual([]);
     });
 
     // Only the recorded id changes, on an otherwise current component, so this
@@ -565,22 +566,46 @@ describe('agent-runtime-config-lazy', () => {
       const { nextSteps } = await migration(tree);
 
       expect(snapshotOf(tree, files)).toEqual(generated);
-      expect(nextSteps).toHaveLength(1);
-      expect(nextSteps[0]).toContain('on the first request that needs them');
+      expect(nextSteps).toEqual([]);
     });
 
     // `protocol` reaches this migration from project.json, which users and
-    // older releases write, so a value none of the LangChain branches
-    // recognise — the uppercase form releases before generator options were
-    // kebab-cased recorded, say — has to leave the agent alone rather than be
-    // rewritten for one of the protocols it does recognise.
+    // older releases write, and stored metadata is never rewritten — so the
+    // uppercase form the releases before generator options were kebab-cased
+    // recorded has to migrate like any other, rather than matching no branch
+    // and leaving the agent silently alone.
+    it.each([
+      ['HTTP', 'http'],
+      ['AG-UI', 'ag-ui'],
+    ] as const)(
+      'should migrate a langchain agent recorded with protocol %s',
+      async (recorded, protocol) => {
+        const agent = PY_FILES[`langchain-${protocol}`];
+        await addPyAgent('langchain', protocol);
+        const generated = snapshotOf(tree, agent.files);
+        await regressAll(tree, agent.files, agent.edits);
+        patchComponent(tree, 'py-project', (component) => ({
+          ...component,
+          protocol: recorded,
+        }));
+
+        const { nextSteps } = await migration(tree);
+
+        expect(snapshotOf(tree, agent.files)).toEqual(generated);
+        expect(nextSteps).toEqual([]);
+      },
+    );
+
+    // A protocol no release ever wrote: there is no shape to recognise, so the
+    // agent is left alone rather than rewritten for one of the protocols the
+    // migration does know.
     it('should leave a langchain agent with an unrecognised protocol alone', async () => {
       const aguiAgent = PY_FILES['langchain-ag-ui'];
       await addPyAgent('langchain', 'ag-ui');
       await regressAll(tree, aguiAgent.files, aguiAgent.edits);
       patchComponent(tree, 'py-project', (component) => ({
         ...component,
-        protocol: 'AG-UI',
+        protocol: 'grpc',
       }));
 
       const { nextSteps } = await migration(tree);
@@ -593,6 +618,22 @@ describe('agent-runtime-config-lazy', () => {
           ).not.toContain(mark);
         }
       }
+      expect(nextSteps).toEqual([]);
+    });
+
+    // Only `generator` is required on a component entry, so an agent recorded
+    // by a release that wrote no `protocol` reaches here without one. It has
+    // to be left alone rather than read as a protocol named '' and matched
+    // against the branch whose name happens to compare equal.
+    it('should leave an agent recorded without a protocol alone', async () => {
+      await addPyAgent('strands', 'ag-ui');
+      await regressAll(tree, files, edits);
+      const released = snapshotOf(tree, files);
+      patchComponent(tree, 'py-project', ({ protocol: _, ...rest }) => rest);
+
+      const { nextSteps } = await migration(tree);
+
+      expect(snapshotOf(tree, files)).toEqual(released);
       expect(nextSteps).toEqual([]);
     });
 
@@ -611,7 +652,7 @@ describe('agent-runtime-config-lazy', () => {
       const { nextSteps } = await migration(tree);
 
       expect(snapshotOf(tree, files)).toEqual(generated);
-      expect(nextSteps).toHaveLength(1);
+      expect(nextSteps).toEqual([]);
     });
   });
 
@@ -635,7 +676,27 @@ describe('agent-runtime-config-lazy', () => {
       const { nextSteps } = await migration(tree);
 
       expect(snapshotOf(tree, files)).toEqual(generated);
-      expect(nextSteps).toHaveLength(1);
+      expect(nextSteps).toEqual([]);
+    });
+
+    // As for a Python agent: the uppercase protocol the releases before
+    // generator options were kebab-cased recorded is still in project.json,
+    // and is compared in lower case so the agent migrates rather than being
+    // passed over without a word.
+    it('should match a freshly generated agent recorded with protocol AG-UI', async () => {
+      await addTsAgent('ag-ui');
+      patchComponent(tree, 'ts-project', (component) => ({
+        ...component,
+        protocol: 'AG-UI',
+      }));
+      const generated = snapshotOf(tree, files);
+      regress(tree, TS_ENTRY, TS_AGUI_ENTRY);
+      regress(tree, SESSION_CACHE, SESSION_CACHE_RETRY);
+
+      const { nextSteps } = await migration(tree);
+
+      expect(snapshotOf(tree, files)).toEqual(generated);
+      expect(nextSteps).toEqual([]);
     });
 
     it('should match a freshly generated agent recorded under ts#strands-agent', async () => {
@@ -692,8 +753,7 @@ describe('agent-runtime-config-lazy', () => {
       // The format pass that ends the migration normalises line endings, so
       // the result is byte-identical to a freshly generated entry point.
       expect(tree.read(TS_ENTRY, 'utf-8')).toEqual(generated);
-      expect(nextSteps).toHaveLength(1);
-      expect(nextSteps[0]).not.toContain('no longer matches');
+      expect(nextSteps).toEqual([]);
     });
 
     // What the rewrite itself writes, which is what the file keeps if the
@@ -748,6 +808,20 @@ describe('agent-runtime-config-lazy', () => {
       expect(nextSteps[0]).toContain(SESSION_CACHE);
     });
 
+    // The TypeScript counterpart of the Python case above: no `protocol` on
+    // the component entry at all.
+    it('should leave an entry point recorded without a protocol alone', async () => {
+      await addTsAgent('ag-ui');
+      regress(tree, TS_ENTRY, TS_AGUI_ENTRY);
+      const released = tree.read(TS_ENTRY, 'utf-8');
+      patchComponent(tree, 'ts-project', ({ protocol: _, ...rest }) => rest);
+
+      const { nextSteps } = await migration(tree);
+
+      expect(tree.read(TS_ENTRY, 'utf-8')).toEqual(released);
+      expect(nextSteps).toEqual([]);
+    });
+
     it('should leave a protocol whose agent was never built at startup alone', async () => {
       await addTsAgent('a2a');
       const entry = 'apps/ts-project/src/agent/index.ts';
@@ -781,22 +855,48 @@ describe('agent-runtime-config-lazy', () => {
     expect(nextSteps).toEqual([]);
   });
 
-  // The summary counts the agents it rewrote, which reads differently for one
-  // than for several.
-  it('should count every agent it rewrote across the workspace', async () => {
+  // `nextSteps` is work left for the user, not a log of what the migration
+  // did, so a run that rewrote every agent it found asks for nothing.
+  it('should report nothing when it rewrites every agent in the workspace', async () => {
     const httpAgent = PY_FILES['langchain-http'];
+    const files = [...httpAgent.files, TS_ENTRY, SESSION_CACHE];
     await addPyAgent('langchain', 'http');
     await addTsAgent('ag-ui');
+    const generated = snapshotOf(tree, files);
     await regressAll(tree, httpAgent.files, httpAgent.edits);
     regress(tree, TS_ENTRY, TS_AGUI_ENTRY);
     regress(tree, SESSION_CACHE, SESSION_CACHE_RETRY);
 
     const { nextSteps } = await migration(tree);
 
+    expect(snapshotOf(tree, files)).toEqual(generated);
+    expect(nextSteps).toEqual([]);
+  });
+
+  // One agent migrates and another has diverged: the user reads only the entry
+  // asking something of them, with nothing about the agent already dealt with.
+  it('should report only the agent it could not migrate', async () => {
+    const httpAgent = PY_FILES['langchain-http'];
+    await addPyAgent('langchain', 'http');
+    await addTsAgent('ag-ui');
+    const generated = snapshotOf(tree, httpAgent.files);
+    await regressAll(tree, httpAgent.files, httpAgent.edits);
+    regress(tree, TS_ENTRY, TS_AGUI_ENTRY);
+    regress(tree, SESSION_CACHE, SESSION_CACHE_RETRY);
+    // An extra route inside the startup wrapper breaks its tail.
+    tree.write(
+      TS_ENTRY,
+      (tree.read(TS_ENTRY, 'utf-8') ?? '').replace(
+        "  addPing(app, '/ping');",
+        "  app.get('/version', (_req, res) => res.send('1'));\n  addPing(app, '/ping');",
+      ),
+    );
+
+    const { nextSteps } = await migration(tree);
+
+    expect(snapshotOf(tree, httpAgent.files)).toEqual(generated);
     expect(nextSteps).toHaveLength(1);
-    // The shared session cache is rewritten too, and is deliberately not one
-    // of the agents counted here.
-    expect(nextSteps[0]).toContain('2 agents in this workspace now build');
+    expect(nextSteps[0]).toContain(TS_ENTRY);
   });
 
   describe('observability#langfuse', () => {

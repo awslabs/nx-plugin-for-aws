@@ -56,15 +56,12 @@ import {
  * recorded at generation time, so that cohort still carries the old one.
  *
  * For this migration the old id is inert, and kept as the default rather than
- * because it reaches anyone. The rename shipped before generator enum values
- * were kebab-cased, and stored metadata was never rewritten (read sites
- * lowercase instead), so a component recorded under the old id holds
- * `protocol: 'AG-UI'` and neither branch below, which compares against
- * `'ag-ui'`, matches it. Such a workspace is also several template shapes back
- * — its AG-UI entry point built the agent at module import through
- * `create_strands_app` — so none of the anchors here would match its files
- * either. The preceding `py-agent-lifespan-construction` migration filtered on
- * the current id alone, which is why it is still on that shape.
+ * because it reaches anyone. A workspace in that cohort is several template
+ * shapes back — its AG-UI entry point built the agent at module import through
+ * `create_strands_app` — so none of the anchors here match its files, and it
+ * gets the "diverged, do this by hand" note rather than a rewrite. The
+ * preceding `py-agent-lifespan-construction` migration filtered on the current
+ * id alone, which is why it is still on that shape.
  */
 const PY_AGENT_GENERATORS = ['py#agent', 'py#strands-agent'];
 
@@ -80,9 +77,6 @@ const langfuseNote = (
 ): string =>
   `${dir}/langfuse_telemetry.py reads its Langfuse credentials from the \`agentcore\` runtime configuration while the process starts, and AgentCore publishes that configuration after creating the runtimes it names, so the deployed runtime exits during CREATE. observability#langfuse is experimental, so its generated files are not migrated: delete ${dir}/langfuse_telemetry.py, the matching ${joinPathFragments(projectRoot, 'package', agentFolder, 'langfuse_main.py')} and ${joinPathFragments(projectRoot, 'tests', `test_${agentFolder}_langfuse.py`)}, then re-run \`nx g @aws/nx-plugin:observability#langfuse\` to regenerate them with the startup failure tolerated and retried.`;
 
-const rewrittenSummary = (count: number): string =>
-  `${count === 1 ? 'One agent in this workspace now builds' : `${count} agents in this workspace now build`} on the first request that needs them rather than while the process starts. The \`/ping\` health check answers before the agent exists, so a deployed runtime reports healthy before it can serve a request, and the first invocation after a cold start pays for the build.`;
-
 /** A component's directory, from a path recorded on either platform. */
 const componentDir = (projectRoot: string, path: string): string =>
   joinPathFragments(projectRoot, ...path.split(/[\\/]/));
@@ -91,14 +85,11 @@ export default async function migration(
   tree: Tree,
 ): Promise<MigrationReturnObject> {
   const skipped: string[] = [];
-  let rewritten = 0;
 
   const record = async (outcome: Promise<Outcome>): Promise<void> => {
     const result = await outcome;
     if (result.state === 'skipped') {
       skipped.push(result.note);
-    } else if (result.state === 'rewritten') {
-      rewritten += 1;
     }
   };
 
@@ -124,7 +115,10 @@ export default async function migration(
         );
       } else if (
         TS_AGENT_GENERATORS.includes(component.generator) &&
-        component.protocol === 'ag-ui'
+        // Lower-cased because stored metadata is never rewritten, and the
+        // releases before generator enum values were kebab-cased recorded
+        // `AG-UI`. Every other read site in the repo does the same.
+        (component.protocol ?? '').toLowerCase() === 'ag-ui'
       ) {
         await record(migrateTsAgUiAgent(tree, dir));
       } else if (component.generator === LANGFUSE_GENERATOR) {
@@ -146,8 +140,7 @@ export default async function migration(
     }
   }
 
-  // Shared by every TypeScript Strands agent, so migrated once per workspace
-  // and not counted among the agents above.
+  // Shared by every TypeScript Strands agent, so migrated once per workspace.
   const sessionCache = await migrateSessionAgentCache(tree);
   if (sessionCache.state === 'skipped') {
     skipped.push(sessionCache.note);
@@ -155,8 +148,8 @@ export default async function migration(
 
   await formatFilesInSubtree(tree);
 
-  return {
-    nextSteps:
-      rewritten > 0 ? [rewrittenSummary(rewritten), ...skipped] : skipped,
-  };
+  // Only what is left for the user to do by hand: a file that has diverged
+  // from the shape this rewrites, or one an experimental generator owns. A
+  // transform that applied cleanly adds nothing.
+  return { nextSteps: skipped };
 }

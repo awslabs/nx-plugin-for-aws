@@ -23,18 +23,20 @@ import {
  *
  * Text assertions cannot show that `/ping` answers with no agent built, that a
  * rejected build is retried, that two concurrent first requests share one
- * build, or — the one a reorder would break silently — that the health check is
- * registered before the agent mount. Swapping those two registrations keeps
- * every `toContain` in `generator.spec.ts` green and puts the health check back
- * behind an agent build, which is the bug this template was changed for.
+ * build, or — the invariant a wider registration would break silently — that
+ * the agent is reached only through the method and path pairs its sub-app
+ * owns. Replacing the two registrations with `app.use(serveFromAgent)`, the
+ * obvious simplification, keeps every `toContain` in `generator.spec.ts` green
+ * and fails the four cases here that require an unowned method or path to
+ * answer without building an agent.
  *
  * `express`, `cors` and `@ag-ui/aws-strands` are not dependencies of this repo,
  * so the rendered module imports stand-ins written into a temporary
  * `node_modules`. The express stand-in models the four behaviours the entry
  * point relies on, each of them checked against express 5.2.1: layers run in
  * registration order, a layer that answers the request ends the chain, a
- * handler registered through `get`/`post`/`all` matches its exact path without
- * rewriting `req.url`, and `use` without a path matches every request.
+ * handler registered through `get`/`post` matches its exact method and path
+ * without rewriting `req.url`, and `use` without a path matches every request.
  */
 const EXPRESS_STUB = `export const listening = [];
 
@@ -61,12 +63,9 @@ const createApp = () => {
     };
     next();
   };
-  const route = (methods, paths, handle) => {
-    const list = Array.isArray(paths) ? paths : [paths];
+  const route = (method, path, handle) => {
     layers.push({
-      matches: (req) =>
-        list.includes(req.path) &&
-        (methods === undefined || methods.includes(req.method)),
+      matches: (req) => req.path === path && req.method === method,
       handle,
     });
     return app;
@@ -75,9 +74,8 @@ const createApp = () => {
     layers.push({ matches: () => true, handle });
     return app;
   };
-  app.get = (path, handle) => route(['GET'], path, handle);
-  app.post = (path, handle) => route(['POST'], path, handle);
-  app.all = (paths, handle) => route(undefined, paths, handle);
+  app.get = (path, handle) => route('GET', path, handle);
+  app.post = (path, handle) => route('POST', path, handle);
   app.listen = (port, host, callback) => {
     listening.push({ app, port, host });
     callback?.();
@@ -328,13 +326,18 @@ describe('ts#agent ag-ui entry point', () => {
     expect(agent.builds).toHaveLength(1);
   });
 
-  // A path the agent sub-app does not own cannot be served whatever the agent
-  // is, so building one for it spends an AppConfig read and an MCP handshake
-  // on traffic that ends in a 404 — anything a scanner tries.
-  it('should not build the agent for a path it cannot serve', async () => {
+  // A request the agent sub-app cannot serve cannot be served whatever the
+  // agent is, so building one for it spends an AppConfig read and an MCP
+  // handshake on traffic that ends in a 404 — anything a scanner tries.
+  it.each([
+    ['GET', '/favicon.ico'],
+    ['GET', '/invocations'],
+    ['DELETE', '/invocations'],
+    ['POST', '/capabilities'],
+  ])('should not build the agent for %s %s', async (method, path) => {
     const app = await startServer();
 
-    const answer = await request(app, 'GET', '/favicon.ico');
+    const answer = await request(app, method, path);
 
     expect(answer.unhandled).toBe(true);
     expect(agent.builds).toHaveLength(0);

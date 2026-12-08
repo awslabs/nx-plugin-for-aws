@@ -70,21 +70,9 @@ const getAgentApp = (): Promise<Express> => {
   return pendingAgentApp;
 };
 
-// Built up manually (mirroring createStrandsApp's defaults) rather than via createStrandsApp
-// https://github.com/ag-ui-protocol/ag-ui/blob/main/integrations/aws-strands/typescript/src/server.ts
-const app = express();
-app.use(cors({ origin: '*', credentials: true }));
-app.use(express.json({ limit: '50mb' }));
-
-addPing(app, '/ping');
-
-app.use(sessionIdMiddleware);
-
-// Scoped to the two routes the agent sub-app owns, so a request to anything
-// else answers 404 without building an agent. \`app.all\` rather than
-// \`app.use(paths, ...)\`, which strips the matched path from \`req.url\` and so
-// leaves the sub-app nothing of its own to match.
-app.all(['/invocations', '/capabilities'], (req, res, next) => {
+// Hands the request to the agent sub-app, building the agent first if this is
+// the request that needs it built.
+const serveFromAgent: RequestHandler = (req, res, next) => {
   getAgentApp().then(
     (agentApp) => agentApp(req, res, next),
     (error) => {
@@ -95,7 +83,24 @@ app.all(['/invocations', '/capabilities'], (req, res, next) => {
       next(error);
     },
   );
-});
+};
+
+// Built up manually (mirroring createStrandsApp's defaults) rather than via createStrandsApp
+// https://github.com/ag-ui-protocol/ag-ui/blob/main/integrations/aws-strands/typescript/src/server.ts
+const app = express();
+app.use(cors({ origin: '*', credentials: true }));
+app.use(express.json({ limit: '50mb' }));
+
+addPing(app, '/ping');
+
+app.use(sessionIdMiddleware);
+
+// Registered for each method and path the agent sub-app owns, so every other
+// request answers 404 without building an agent. Registered on \`app\` rather
+// than mounted with \`app.use(path, ...)\`, which strips the matched path from
+// \`req.url\` and so leaves the sub-app nothing of its own to match.
+app.post('/invocations', serveFromAgent);
+app.get('/capabilities', serveFromAgent);
 
 app.listen(PORT, HOST, () => {
   console.log(\`AG-UI server listening on \${HOST}:\${PORT}\`);
@@ -103,7 +108,7 @@ app.listen(PORT, HOST, () => {
 
 export const EXPRESS_IMPORT = "import express from 'express'";
 export const EXPRESS_TYPE_IMPORT =
-  "import express, { type Express } from 'express';";
+  "import express, { type Express, type RequestHandler } from 'express';";
 
 /** What the user has to do by hand for an entry point left alone, and why. */
 const divergedEntry = (file: string): string =>

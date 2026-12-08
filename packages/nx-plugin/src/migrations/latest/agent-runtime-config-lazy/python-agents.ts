@@ -412,8 +412,14 @@ export const migratePythonAgent = async (
   tree: Tree,
   dir: string,
   framework: string,
-  protocol: string | undefined,
+  recordedProtocol: string | undefined,
 ): Promise<Outcome> => {
+  // Lower-cased here rather than at the call site, so the branches below hold
+  // for whatever a project.json records: stored metadata is never rewritten,
+  // and the releases before generator enum values were kebab-cased recorded
+  // `HTTP`, `A2A` and `AG-UI`. A case that matched no branch would skip the
+  // agent without telling the user its runtime still fails CREATE.
+  const protocol = (recordedProtocol ?? '').toLowerCase();
   if (framework === 'langchain') {
     if (protocol === 'http') {
       return migrateLangchainHttp(tree, dir);
