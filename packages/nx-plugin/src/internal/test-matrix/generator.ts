@@ -181,6 +181,35 @@ export const internalTestMatrixGenerator = async (
       auth: 'iam',
       iac: 'inherit',
     },
+    {
+      name: 'my-orpc-api',
+      framework: 'orpc',
+      infra: 'rest-lambda',
+      auth: 'iam',
+      iac: 'inherit',
+    },
+    {
+      name: 'my-orpc-api-http',
+      framework: 'orpc',
+      infra: 'http-lambda',
+      auth: 'iam',
+      iac: 'inherit',
+    },
+    {
+      name: 'my-orpc-api-shared',
+      framework: 'orpc',
+      infra: 'rest-lambda',
+      auth: 'iam',
+      integrationPattern: 'shared',
+      iac: 'inherit',
+    },
+    {
+      name: 'my-orpc-api-custom',
+      framework: 'orpc',
+      infra: 'rest-lambda',
+      auth: 'custom',
+      iac: 'inherit',
+    },
   ];
   for (const api of tsApis) {
     await tsApiGenerator(tree, { ...api, ...projectDefaults });
@@ -594,6 +623,7 @@ export const internalTestMatrixGenerator = async (
   const connections: ConnectionGeneratorSchema[] = [
     // Website -> API
     { sourceProject: ts('website'), targetProject: ts('my-api') },
+    { sourceProject: ts('website'), targetProject: ts('my-orpc-api') },
     { sourceProject: ts('website-no-router'), targetProject: ts('my-api') },
     { sourceProject: 'website', targetProject: 'py_api' },
     { sourceProject: 'website', targetProject: 'my-smithy-api' },

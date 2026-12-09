@@ -147,7 +147,7 @@ const BLUEPRINTS: Readonly<Record<string, Blueprint>> = {
     caller: { label: 'Web Browser' },
   },
 
-  ...apiBlueprints('ts#trpc-api', 'py#fast-api'),
+  ...apiBlueprints('ts#trpc-api', 'ts#orpc-api', 'py#fast-api'),
   // Smithy APIs are REST only, so the HTTP variant is dropped rather than being
   // left as a state the guide's filters can never select.
   ...apiBlueprints('ts#smithy-api'),

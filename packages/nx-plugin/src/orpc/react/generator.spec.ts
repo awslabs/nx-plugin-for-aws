@@ -1,0 +1,222 @@
+/**
+ * Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+ * SPDX-License-Identifier: Apache-2.0
+ */
+import { type Tree, updateJson } from '@nx/devkit';
+import { beforeEach, describe, expect, it } from 'vitest';
+import { declareDependencies } from '../../utils/declared-dependencies.js';
+import { expectHasMetricTags } from '../../utils/metrics-assertions.js';
+import {
+  SHARED_CONSTRUCTS_DEPENDENCIES,
+  sharedConstructsGenerator,
+} from '../../utils/shared-constructs.js';
+import { createTreeUsingTsSolutionSetup } from '../../utils/test.js';
+import { ORPC_REACT_GENERATOR_INFO, orpcReactGenerator } from './generator.js';
+
+const sharedConstructsDeclaration = declareDependencies()({
+  ts: [...SHARED_CONSTRUCTS_DEPENDENCIES],
+});
+
+describe('orpc react generator', () => {
+  let tree: Tree;
+
+  beforeEach(() => {
+    tree = createTreeUsingTsSolutionSetup();
+    tree.write(
+      'apps/frontend/project.json',
+      JSON.stringify({
+        name: 'frontend',
+        root: 'apps/frontend',
+        sourceRoot: 'apps/frontend/src',
+        targets: {
+          dev: { executor: '@nx/vite:dev-server', options: {} },
+        },
+      }),
+    );
+    tree.write(
+      'apps/frontend/package.json',
+      JSON.stringify({ name: '@proj/frontend', type: 'module' }),
+    );
+    tree.write(
+      'apps/backend/project.json',
+      JSON.stringify({
+        name: 'backend',
+        root: 'apps/backend',
+        sourceRoot: 'apps/backend/src',
+        metadata: {
+          apiName: 'TestApi',
+          apiType: 'orpc',
+          auth: 'custom',
+          port: 2022,
+        },
+        targets: {
+          dev: {
+            executor: 'nx:run-commands',
+            continuous: true,
+            options: {},
+          },
+        },
+      }),
+    );
+    tree.write(
+      'apps/backend/package.json',
+      JSON.stringify({ name: '@proj/backend', type: 'module' }),
+    );
+    tree.write(
+      'apps/frontend/src/main.tsx',
+      `import { RouterProvider } from '@tanstack/react-router';
+
+const App = () => <RouterProvider router={router} />;
+
+export function Main() {
+  return <App />;
+}
+`,
+    );
+  });
+
+  it('should generate oRPC React provider, hooks, dependencies, and update main.tsx', async () => {
+    await orpcReactGenerator(tree, {
+      frontendProjectName: 'frontend',
+      backendProjectName: 'backend',
+    });
+
+    const provider =
+      tree.read(
+        'apps/frontend/src/components/TestApiClientProvider.tsx',
+        'utf-8',
+      ) ?? '';
+    expect(provider).toContain("from '@orpc/client'");
+    expect(provider).toContain("from '@orpc/client/fetch'");
+    expect(provider).toContain("from '@orpc/tanstack-query'");
+    expect(provider).toContain('RPCLink');
+    expect(provider).toContain('createORPCClient');
+    expect(provider).toContain('createTanstackQueryUtils');
+    expect(provider).toContain(
+      'TODO: Add headers required by your custom authorizer',
+    );
+
+    const hook =
+      tree.read('apps/frontend/src/hooks/useTestApi.tsx', 'utf-8') ?? '';
+    expect(hook).toContain('export const useTestApi');
+    expect(hook).toContain('export const useTestApiClient');
+
+    const mainTsx = tree.read('apps/frontend/src/main.tsx', 'utf-8') ?? '';
+    expect(mainTsx).toContain('<QueryClientProvider>');
+    expect(mainTsx).toContain('<TestApiClientProvider>');
+
+    const pkg = JSON.parse(
+      tree.read('apps/frontend/package.json', 'utf-8') ?? '{}',
+    );
+    expect(pkg.dependencies['@orpc/client']).toBe('catalog:');
+    expect(pkg.dependencies['@orpc/server']).toBe('catalog:');
+    expect(pkg.dependencies['@orpc/tanstack-query']).toBe('catalog:');
+    expect(pkg.dependencies['@tanstack/react-query']).toBe('catalog:');
+
+    const frontendConfig = JSON.parse(
+      tree.read('apps/frontend/project.json', 'utf-8') ?? '{}',
+    );
+    expect(frontendConfig.targets.dev.dependsOn).toEqual([
+      { projects: ['backend'], target: 'dev' },
+    ]);
+  });
+
+  it('should configure SigV4 signing for IAM auth', async () => {
+    updateJson(tree, 'apps/backend/project.json', (cfg) => ({
+      ...cfg,
+      metadata: { ...cfg.metadata, auth: 'iam' },
+    }));
+
+    await orpcReactGenerator(tree, {
+      frontendProjectName: 'frontend',
+      backendProjectName: 'backend',
+    });
+
+    const provider =
+      tree.read(
+        'apps/frontend/src/components/TestApiClientProvider.tsx',
+        'utf-8',
+      ) ?? '';
+    expect(provider).toContain('useSigV4');
+    expect(provider).toContain('sigv4Client.fetch');
+    expect(tree.exists('apps/frontend/src/hooks/useSigV4.tsx')).toBe(true);
+  });
+
+  it('should configure Bearer token header for Cognito auth', async () => {
+    updateJson(tree, 'apps/backend/project.json', (cfg) => ({
+      ...cfg,
+      metadata: { ...cfg.metadata, auth: 'cognito' },
+    }));
+
+    await orpcReactGenerator(tree, {
+      frontendProjectName: 'frontend',
+      backendProjectName: 'backend',
+    });
+
+    const provider =
+      tree.read(
+        'apps/frontend/src/components/TestApiClientProvider.tsx',
+        'utf-8',
+      ) ?? '';
+    expect(provider).toContain("from 'react-oidc-context'");
+    expect(provider).toContain(
+      `Authorization: \`Bearer ${'$'}{user?.access_token}\``,
+    );
+    expect(tree.exists('apps/frontend/src/hooks/useSigV4.tsx')).toBe(false);
+  });
+
+  it('should wire TanStack Router context and stay idempotent on re-run', async () => {
+    tree.write(
+      'apps/frontend/src/main.tsx',
+      `import React from 'react';
+import { createRoot } from 'react-dom/client';
+import { RouterProvider, createRouter } from '@tanstack/react-router';
+import { routeTree } from './routeTree.gen';
+
+export type RouterProviderContext = {};
+
+const router = createRouter({
+  routeTree,
+  context: {}
+});
+
+const App = () => {
+  return <RouterProvider router={router} context={{}} />;
+};
+
+const root = document.getElementById('root');
+root && createRoot(root).render(<App />);
+`,
+    );
+
+    await orpcReactGenerator(tree, {
+      frontendProjectName: 'frontend',
+      backendProjectName: 'backend',
+    });
+    await orpcReactGenerator(tree, {
+      frontendProjectName: 'frontend',
+      backendProjectName: 'backend',
+    });
+
+    const main = tree.read('apps/frontend/src/main.tsx', 'utf-8') ?? '';
+    expect(main.match(/const queryClient = useQueryClient\(\)/g)).toHaveLength(
+      1,
+    );
+    expect(main.match(/const testApi = useTestApi\(\)/g)).toHaveLength(1);
+    expect(main).toContain('testApi?: ReturnType<typeof useTestApi>');
+  });
+
+  it('should record generator metrics when shared constructs exist', async () => {
+    await sharedConstructsGenerator(
+      tree,
+      { iac: 'cdk' },
+      sharedConstructsDeclaration,
+    );
+    await orpcReactGenerator(tree, {
+      frontendProjectName: 'frontend',
+      backendProjectName: 'backend',
+    });
+
+    expectHasMetricTags(tree, ORPC_REACT_GENERATOR_INFO.metric);
+  });
+});

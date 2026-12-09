@@ -1,0 +1,40 @@
+import { os } from '@orpc/server';
+import { Tracer } from '@aws-lambda-powertools/tracer';
+
+export interface ITracerContext {
+  tracer?: Tracer;
+}
+
+export const createTracerPlugin = () => {
+  return os.$context<ITracerContext>().middleware(async ({ path, next }) => {
+    const tracer = new Tracer();
+    const segment = tracer.getSegment();
+    let handlerSegment: ReturnType<Tracer['getSegment']>;
+
+    if (segment) {
+      handlerSegment = segment.addNewSubsegment(`## ${path.join('.')}`);
+      tracer.setSegment(handlerSegment);
+    }
+
+    tracer.annotateColdStart();
+    tracer.addServiceNameAnnotation();
+
+    try {
+      return await next({
+        context: {
+          tracer,
+        },
+      });
+    } catch (error) {
+      if (error instanceof Error) {
+        tracer.addErrorAsMetadata(error);
+      }
+      throw error;
+    } finally {
+      if (segment && handlerSegment) {
+        handlerSegment.close();
+        tracer.setSegment(segment);
+      }
+    }
+  });
+};

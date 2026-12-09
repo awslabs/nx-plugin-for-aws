@@ -187,4 +187,62 @@ describe('ts#api generator', () => {
       ),
     ).toContain("architecture: 'X86_64',");
   });
+
+  it('should delegate to ts#orpc-api when framework is orpc', async () => {
+    await tsApiGenerator(tree, {
+      name: 'TestApi',
+      framework: 'orpc',
+      directory: 'packages',
+      infra: 'rest-lambda',
+      auth: 'iam',
+      iac: 'cdk',
+    });
+
+    expect(tree.exists('packages/test-api/src/router.ts')).toBe(true);
+    expect(tree.exists('packages/test-api/src/openapi.ts')).toBe(true);
+    expect(tree.read('packages/test-api/src/handler.ts', 'utf-8')).toContain(
+      '@orpc/server/aws-lambda',
+    );
+  });
+
+  it('should forward http-lambda and none infra to ts#orpc-api', async () => {
+    await tsApiGenerator(tree, {
+      name: 'HttpOrpcApi',
+      framework: 'orpc',
+      directory: 'packages',
+      infra: 'http-lambda',
+      auth: 'iam',
+      iac: 'cdk',
+    });
+    expect(
+      tree.read('packages/http-orpc-api/src/handler.ts', 'utf-8'),
+    ).toContain('@orpc/server/fetch');
+
+    await tsApiGenerator(tree, {
+      name: 'LocalOrpcApi',
+      framework: 'orpc',
+      directory: 'packages',
+      infra: 'none',
+      auth: 'iam',
+      iac: 'cdk',
+    });
+    expect(tree.exists('packages/local-orpc-api/src/local-server.ts')).toBe(
+      true,
+    );
+  });
+
+  it('should reject http-ecs when framework is orpc', async () => {
+    await expect(
+      tsApiGenerator(tree, {
+        name: 'TestApi',
+        framework: 'orpc',
+        directory: 'packages',
+        infra: 'http-ecs',
+        auth: 'iam',
+        iac: 'cdk',
+      }),
+    ).rejects.toThrow(
+      /infra 'http-ecs' is not implemented for the orpc framework/i,
+    );
+  });
 });
