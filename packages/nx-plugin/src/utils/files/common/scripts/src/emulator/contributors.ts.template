@@ -1,0 +1,93 @@
+import { readdirSync } from 'fs';
+import { join } from 'path';
+import { pathToFileURL } from 'url';
+import type { RuntimeConfigNamespaces } from './runtime-config<% if (esm) { %>.js<% } %>';
+
+/** What a contributor is given: a healthy emulator and the config about to be published. */
+export interface EmulatorContext {
+  readonly endpoint: string;
+  readonly region: string;
+  /**
+   * The emulator's certificate authority. A JavaScript client has to be given
+   * it — `requestHandler: { httpsAgent: { ca: context.caCertificate } }` — or
+   * its TLS handshake fails: Node reads `NODE_EXTRA_CA_CERTS` when it starts,
+   * so the variable the target sets cannot reach this process. The AWS CLI and
+   * Boto3 read `AWS_CA_BUNDLE`, which is set, so they need nothing.
+   */
+  readonly caCertificate: Buffer;
+  /** Namespace entries to publish. A contributor adds its own keys here. */
+  readonly runtimeConfig: RuntimeConfigNamespaces;
+}
+
+/**
+ * A project that needs resources or runtime configuration in the emulator.
+ * Each file in `contributors/` default-exports one of these, and they run with
+ * the emulator healthy and before the runtime configuration is published.
+ *
+ * The process they run in is already pointed at the emulator: `AWS_ENDPOINT_URL`,
+ * the Region, and the credentials and configuration files the emulator wrote are
+ * in the environment, and every variable that would reach a real account has
+ * been removed. So `new DynamoDBClient({ requestHandler: { httpsAgent: { ca:
+ * context.caCertificate } } })` reaches the emulator with no endpoint of its own,
+ * and nothing a contributor does can touch a real AWS account.
+ *
+ * Contributors are workspace-scoped, not project-scoped: this directory is
+ * shared, so every project's `emulate` target runs every contributor in it and
+ * publishes every namespace. One emulator holds one set of resources, which is
+ * what makes a project reach a table another project owns.
+ *
+ * Two obligations follow from that, and nothing enforces them:
+ *
+ * - **Be idempotent.** A workspace with three APIs and two tables runs each
+ *   contributor three times per round, and a contributor runs again on every
+ *   `emulate` after the first.
+ * - **Tolerate a concurrent identical create.** Those three targets run at the
+ *   same time in separate processes, so another project's copy of this
+ *   contributor can be creating the same resource at this instant. Create,
+ *   and on a failure read back and take whichever create won, rather than
+ *   failing the target — the shape `findOrCreate` in `runtime-config.ts` uses
+ *   for the AppConfig resources.
+ */
+export interface EmulatorContributor {
+  readonly name: string;
+  contribute(context: EmulatorContext): void | Promise<void>;
+}
+
+const isContributor = (value: unknown): value is EmulatorContributor =>
+  typeof value === 'object' &&
+  value !== null &&
+  typeof (value as EmulatorContributor).name === 'string' &&
+  typeof (value as EmulatorContributor).contribute === 'function';
+
+/** Loads every contributor in the directory, in file-name order. */
+export const loadContributors = async (
+  directory: string,
+): Promise<EmulatorContributor[]> => {
+  let entries: string[];
+  try {
+    entries = readdirSync(directory);
+  } catch {
+    return [];
+  }
+
+  const files = entries
+    .filter(
+      (entry) =>
+        (entry.endsWith('.ts') || entry.endsWith('.js')) &&
+        !entry.endsWith('.d.ts'),
+    )
+    .sort();
+
+  const contributors: EmulatorContributor[] = [];
+  for (const file of files) {
+    const module = await import(pathToFileURL(join(directory, file)).href);
+    const contributor = module.default;
+    if (!isContributor(contributor)) {
+      throw new Error(
+        `${file} must default-export an EmulatorContributor: an object with a name and a contribute function.`,
+      );
+    }
+    contributors.push(contributor);
+  }
+  return contributors;
+};

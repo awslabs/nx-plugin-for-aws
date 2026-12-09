@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 import type { ProjectConfiguration, Tree } from '@nx/devkit';
+import { normalizePath } from '@nx/devkit';
 import * as path from 'path';
 import { readProjectConfigurationUnqualified } from './nx.js';
 
@@ -23,11 +24,15 @@ export const getRelativePathToRootByDirectory = (directory: string): string => {
 };
 
 /**
- * Convert an absolute path within a project to a path relative to the project root.
+ * Convert an absolute path within a project to a path relative to the project
+ * root, with posix separators. The separators matter because callers write the
+ * result into a user's workspace — a target's command, a metadata entry — and a
+ * workspace generated on Windows should hold the same text as one generated
+ * anywhere else.
  */
 export const toProjectRelativePath = (
   projectConfiguration: ProjectConfiguration,
   absolutePath: string,
 ): string => {
-  return path.relative(projectConfiguration.root, absolutePath);
+  return normalizePath(path.relative(projectConfiguration.root, absolutePath));
 };

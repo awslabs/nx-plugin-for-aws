@@ -54,6 +54,10 @@ import {
   sharedConstructsGenerator,
 } from '../../utils/shared-constructs.js';
 import type { IacMetadata } from '../../utils/shared-constructs-constants.js';
+import {
+  addEmulateTarget,
+  SHARED_EMULATOR_SCRIPTS_DEPENDENCIES,
+} from '../../utils/shared-emulator-scripts.js';
 import type { TsTrpcApiGeneratorSchema } from './schema';
 
 /** The metadata this generator records, which its predicates read. */
@@ -91,6 +95,7 @@ export const DEPENDENCIES = declareDependencies<TsTrpcApiMetadata>()({
     ...ownedElsewhere(API_CONSTRUCTS_DEPENDENCIES),
     ...ownedElsewhere(BUNDLE_DEPENDENCIES),
     ...ownedElsewhere(SHARED_CONSTRUCTS_DEPENDENCIES),
+    ...ownedElsewhere(SHARED_EMULATOR_SCRIPTS_DEPENDENCIES),
   ],
   py: ownedElsewhere(API_CONSTRUCTS_PY_DEPENDENCIES),
 });
@@ -339,6 +344,10 @@ export async function tsTrpcApiGenerator(
       },
     },
   };
+
+  // Added after the ECS surgery above, so the command it derives from `serve`
+  // is the one the project ends up with.
+  await addEmulateTarget(tree, { project: projectConfig }, DEPENDENCIES);
 
   if (options.infra !== 'none') {
     // The ECS variant has no Lambda handler to bundle: ts#container bundles the
