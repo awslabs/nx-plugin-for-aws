@@ -122,9 +122,32 @@ curl -sS 'http://127.0.0.1:2022/echo?input=%7B%22message%22%3A%22hello%22%7D'
 | `AWS_EMULATOR_LOG` | 未設定 | 何かに設定すると、エミュレータがログに記録するもの（API呼び出しごとに1行）をターゲットのstderrにコピーします。このターゲットが起動したエミュレータのみが対象です。アタッチしたものには、ターゲットが知らないログファイルがあります。設定しない場合、ログはファイルにのみ書き込まれます。 |
 | `AWS_REGION` | `us-east-1` | 任意のリージョンが機能し、エミュレータは一度に1つを提供します。AWSは`us-west-2`に対して動作をチェックし、グローバルサービスに対しては`us-east-1`をチェックします（[Limitations](https://docs.aws.amazon.com/emulator/latest/userguide/what-is-service.html#what-is-limits)）。 |
 
+### AWS CLIを使用してエミュレータにアクセスする
+
+ターゲットは自身のプロセスとプロジェクトのみをエミュレータに向けるため、シェルは依然としてAWSアカウントに到達します。AWS CLIを使用して実行中のエミュレータの内部を確認するには、ターゲットが設定するのと同じ変数をサブシェルで設定します。これにより、シェルと実際の認証情報はそのまま残ります：
+
+```bash
+(
+  port=${AWS_EMULATOR_PORT:-9297}
+  dir=$HOME/.aws/emulator/$port
+  unset AWS_PROFILE AWS_DEFAULT_PROFILE AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN
+  export AWS_ENDPOINT_URL=https://127.0.0.1:$port
+  export AWS_SHARED_CREDENTIALS_FILE=$dir/emulator_credentials
+  export AWS_CONFIG_FILE=$dir/config
+  export AWS_CA_BUNDLE=$dir/ca.pem
+  export AWS_EC2_METADATA_DISABLED=true
+  export AWS_REGION=us-east-1 AWS_DEFAULT_REGION=us-east-1   # the Region the target used
+  aws appconfig list-applications
+)
+```
+
+リストには、ターゲットが作成したアプリケーション`local-runtime-config`が含まれます。変数は閉じ括弧で終了するため、シェルの次のコマンドは以前と同様にAWSに送られます。シェルが`AWS_ENDPOINT_URL_<SERVICE>`を設定している場合は、それもクリアしてください。そのサービスに対して`AWS_ENDPOINT_URL`よりも優先されるためです。
+
 ### 複数のプロジェクト、1つのエミュレータ
 
 最初の`emulate`ターゲットのみがエミュレータを起動します。残りはヘルスルートでそれを見つけてアタッチします。それらは1つの`local-runtime-config`アプリケーションを共有し、**どれもそれを停止することはありません**。起動したものも、別のターミナルやコンテナで手動で起動したものも停止しません。したがって、1つのターゲットを停止しても、他のすべてのターゲットは動作し続けます。
+
+ターゲットがアタッチする様子を確認するには、最初のプロジェクトが実行中に2番目のプロジェクトの`emulate`を実行します。`Reusing the AWS Emulator already running on port 9297`と出力されます。同じプロジェクトのターゲットを2回実行すると失敗します。そのプロジェクトの`serve`ポートは固定されており、2番目のサーバーはそれをリッスンできないためです。エミュレータは原因ではありません。
 
 ターゲットが起動したエミュレータを最終的に停止するのは、それ自身のアイドルタイムアウトです。API呼び出しがない状態で15分、または`AWS_EMULATOR_IDLE_TIMEOUT`が指定する時間です。これは、その間にAWSを呼び出すものがない場合、ターゲットがまだ実行中でも発動する可能性があります。次の呼び出しは失敗し、ターゲットを再実行すると新しいエミュレータが起動します。そのような作業方法の場合は、タイムアウトを上げてください。
 

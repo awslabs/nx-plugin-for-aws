@@ -122,9 +122,32 @@ curl -sS 'http://127.0.0.1:2022/echo?input=%7B%22message%22%3A%22hello%22%7D'
 | `AWS_EMULATOR_LOG` | 未设置 | 将其设置为任何值以将模拟器记录的内容——每个 API 调用一行——复制到目标的 stderr。仅适用于此目标启动的模拟器：它附加到的模拟器有一个它一无所知的日志文件。没有它，日志仅写入文件。 |
 | `AWS_REGION` | `us-east-1` | 任何区域都可以工作，模拟器一次提供一个。AWS 针对 `us-west-2` 检查其行为，针对 `us-east-1` 检查全局服务（[限制](https://docs.aws.amazon.com/emulator/latest/userguide/what-is-service.html#what-is-limits)）。 |
 
+### 使用 AWS CLI 对其进行操作
+
+目标仅将其自己的进程和您的项目指向模拟器，因此您的 shell 仍然访问您的 AWS 账户。要使用 AWS CLI 查看正在运行的模拟器内部，请在子 shell 中设置目标设置的相同变量，以便您的 shell 和真实凭证保持不变：
+
+```bash
+(
+  port=${AWS_EMULATOR_PORT:-9297}
+  dir=$HOME/.aws/emulator/$port
+  unset AWS_PROFILE AWS_DEFAULT_PROFILE AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN
+  export AWS_ENDPOINT_URL=https://127.0.0.1:$port
+  export AWS_SHARED_CREDENTIALS_FILE=$dir/emulator_credentials
+  export AWS_CONFIG_FILE=$dir/config
+  export AWS_CA_BUNDLE=$dir/ca.pem
+  export AWS_EC2_METADATA_DISABLED=true
+  export AWS_REGION=us-east-1 AWS_DEFAULT_REGION=us-east-1   # the Region the target used
+  aws appconfig list-applications
+)
+```
+
+列表包括 `local-runtime-config`，即目标创建的应用程序。变量在右括号处结束，因此您 shell 中的下一个命令像以前一样转到 AWS。如果您的 shell 设置了任何 `AWS_ENDPOINT_URL_<SERVICE>`，也要取消设置它，因为它对该服务的优先级高于 `AWS_ENDPOINT_URL`。
+
 ### 多个项目，一个模拟器
 
 只有第一个 `emulate` 目标启动模拟器；其余的在健康检查路由上找到它并附加。它们共享一个 `local-runtime-config` 应用程序，**它们都不会停止它**——不是启动它的那个，也不是您在另一个终端或容器中手动启动的那个。因此停止一个目标会让其他所有目标继续工作。
+
+要查看目标附加，请在第一个项目运行时为第二个项目运行 `emulate`：它会打印 `Reusing the AWS Emulator already running on port 9297`。两次运行同一项目的目标会失败，因为该项目的 `serve` 端口是固定的，第二个服务器无法监听它。模拟器不是原因。
 
 最终停止目标启动的模拟器的是它自己的空闲超时：15 分钟没有 API 调用，或者 `AWS_EMULATOR_IDLE_TIMEOUT` 所说的任何值。如果在那段时间内没有任何东西调用 AWS，这可能会在目标仍在运行时触发——下一次调用就会失败，重新运行目标会启动一个新的模拟器。如果您以这种方式工作，请提高超时时间。
 

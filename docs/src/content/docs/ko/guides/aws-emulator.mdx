@@ -122,9 +122,32 @@ curl -sS 'http://127.0.0.1:2022/echo?input=%7B%22message%22%3A%22hello%22%7D'
 | `AWS_EMULATOR_LOG` | 설정 해제됨 | 에뮬레이터가 로그하는 내용(API 호출당 한 줄)을 타겟의 stderr로 복사하려면 아무 값이나 설정하세요. 이 타겟이 시작한 에뮬레이터에만 해당됩니다: 연결한 에뮬레이터에는 알지 못하는 로그 파일이 있습니다. 설정하지 않으면 로그는 파일에만 작성됩니다. |
 | `AWS_REGION` | `us-east-1` | 모든 리전이 작동하며 에뮬레이터는 한 번에 하나씩 제공합니다. AWS는 `us-west-2`에 대해 동작을 확인하고 글로벌 서비스는 `us-east-1`에 대해 확인합니다([Limitations](https://docs.aws.amazon.com/emulator/latest/userguide/what-is-service.html#what-is-limits)). |
 
+### AWS CLI로 에뮬레이터 사용하기
+
+타겟은 자체 프로세스와 프로젝트만 에뮬레이터로 향하게 하므로 셸은 여전히 AWS 계정에 도달합니다. AWS CLI로 실행 중인 에뮬레이터 내부를 보려면 타겟이 설정하는 것과 동일한 변수를 서브셸에서 설정하여 셸과 실제 자격 증명이 그대로 유지되도록 하세요:
+
+```bash
+(
+  port=${AWS_EMULATOR_PORT:-9297}
+  dir=$HOME/.aws/emulator/$port
+  unset AWS_PROFILE AWS_DEFAULT_PROFILE AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN
+  export AWS_ENDPOINT_URL=https://127.0.0.1:$port
+  export AWS_SHARED_CREDENTIALS_FILE=$dir/emulator_credentials
+  export AWS_CONFIG_FILE=$dir/config
+  export AWS_CA_BUNDLE=$dir/ca.pem
+  export AWS_EC2_METADATA_DISABLED=true
+  export AWS_REGION=us-east-1 AWS_DEFAULT_REGION=us-east-1   # the Region the target used
+  aws appconfig list-applications
+)
+```
+
+목록에는 타겟이 생성한 애플리케이션인 `local-runtime-config`가 포함됩니다. 변수는 닫는 괄호와 함께 끝나므로 셸의 다음 명령은 이전처럼 AWS로 이동합니다. 셸이 `AWS_ENDPOINT_URL_<SERVICE>`를 설정하는 경우 이것도 설정 해제하세요. 해당 서비스에 대해 `AWS_ENDPOINT_URL`보다 우선하기 때문입니다.
+
 ### 여러 프로젝트, 하나의 에뮬레이터
 
 첫 번째 `emulate` 타겟만 에뮬레이터를 시작합니다. 나머지는 헬스 라우트에서 이를 찾아 연결합니다. 하나의 `local-runtime-config` 애플리케이션을 공유하며 **그 중 어느 것도 중지하지 않습니다** — 시작한 것도, 다른 터미널이나 컨테이너에서 수동으로 시작한 것도 중지하지 않습니다. 따라서 하나의 타겟을 중지해도 다른 모든 타겟은 계속 작동합니다.
+
+타겟이 연결되는 것을 보려면 첫 번째가 실행 중인 동안 두 번째 프로젝트에 대해 `emulate`를 실행하세요: `Reusing the AWS Emulator already running on port 9297`을 출력합니다. 동일한 프로젝트의 타겟을 두 번 실행하면 대신 실패합니다. 해당 프로젝트의 `serve` 포트가 고정되어 있고 두 번째 서버가 이를 수신할 수 없기 때문입니다. 에뮬레이터가 원인이 아닙니다.
 
 타겟이 시작한 에뮬레이터를 최종적으로 중지하는 것은 자체 유휴 타임아웃입니다: API 호출 없이 15분, 또는 `AWS_EMULATOR_IDLE_TIMEOUT`이 지정한 시간입니다. 그 시간 동안 아무것도 AWS를 호출하지 않으면 타겟이 여전히 실행 중이어도 발생할 수 있습니다 — 그러면 다음 호출이 실패하고 타겟을 다시 실행하면 새 에뮬레이터가 시작됩니다. 그런 방식으로 작업하는 경우 타임아웃을 늘리세요.
 

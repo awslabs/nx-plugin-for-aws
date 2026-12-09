@@ -122,9 +122,32 @@ Nulla nel tuo progetto è cambiato. Con `LOCAL_DEV` non impostato i client forni
 | `AWS_EMULATOR_LOG` | non impostato | Impostalo a qualsiasi cosa per copiare ciò che l'emulatore registra — una riga per chiamata API — nello stderr del target. Solo per un emulatore che questo target ha avviato: uno a cui si è collegato ha un file di log di cui non sa nulla. Senza di esso, il log viene scritto solo nel file. |
 | `AWS_REGION` | `us-east-1` | Qualsiasi Region funziona, e l'emulatore ne serve una alla volta. AWS controlla il suo comportamento contro `us-west-2`, e i servizi globali contro `us-east-1` ([Limitations](https://docs.aws.amazon.com/emulator/latest/userguide/what-is-service.html#what-is-limits)). |
 
+### Usa l'AWS CLI contro di esso
+
+Il target punta solo il suo stesso processo e il tuo progetto all'emulatore, quindi la tua shell raggiunge ancora il tuo account AWS. Per guardare dentro un emulatore in esecuzione con l'AWS CLI, imposta le stesse variabili che il target imposta, in una subshell così che la tua shell e le tue credenziali reali rimangano intatte:
+
+```bash
+(
+  port=${AWS_EMULATOR_PORT:-9297}
+  dir=$HOME/.aws/emulator/$port
+  unset AWS_PROFILE AWS_DEFAULT_PROFILE AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN
+  export AWS_ENDPOINT_URL=https://127.0.0.1:$port
+  export AWS_SHARED_CREDENTIALS_FILE=$dir/emulator_credentials
+  export AWS_CONFIG_FILE=$dir/config
+  export AWS_CA_BUNDLE=$dir/ca.pem
+  export AWS_EC2_METADATA_DISABLED=true
+  export AWS_REGION=us-east-1 AWS_DEFAULT_REGION=us-east-1   # the Region the target used
+  aws appconfig list-applications
+)
+```
+
+La lista include `local-runtime-config`, l'applicazione che il target ha creato. Le variabili terminano con la parentesi di chiusura, quindi il prossimo comando nella tua shell va ad AWS come prima. Se la tua shell imposta qualsiasi `AWS_ENDPOINT_URL_<SERVICE>`, disimpostalo anche, perché ha la precedenza su `AWS_ENDPOINT_URL` per quel servizio.
+
 ### Diversi progetti, un emulatore
 
 Solo il primo target `emulate` avvia un emulatore; gli altri lo trovano sulla rotta di health e si collegano. Condividono un'applicazione `local-runtime-config`, e **nessuno di loro lo ferma mai** — né quello che lo ha avviato, né uno che hai avviato manualmente in un altro terminale o in un container. Quindi fermare un target lascia tutti gli altri funzionanti.
+
+Per vedere un target collegarsi, esegui `emulate` per un secondo progetto mentre il primo è in esecuzione: stampa `Reusing the AWS Emulator already running on port 9297`. Eseguire il target dello stesso progetto due volte fallisce invece, perché la porta `serve` di quel progetto è fissa e il secondo server non può ascoltare su di essa. L'emulatore non è la causa.
 
 Ciò che alla fine ferma un emulatore che il target ha avviato è il suo stesso timeout di inattività: 15 minuti senza alcuna chiamata API, o qualunque cosa dica `AWS_EMULATOR_IDLE_TIMEOUT`. Questo può scattare mentre un target è ancora in esecuzione, se nulla ha chiamato AWS in quel tempo — la prossima chiamata fallisce quindi, e rieseguire il target avvia un emulatore nuovo. Aumenta il timeout se lavori in quel modo.
 

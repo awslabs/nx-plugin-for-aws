@@ -122,9 +122,32 @@ Không có gì trong dự án của bạn thay đổi. Với `LOCAL_DEV` không 
 | `AWS_EMULATOR_LOG` | không đặt | Đặt nó thành bất cứ giá trị nào để sao chép những gì emulator ghi log — một dòng cho mỗi lệnh gọi API — vào stderr của target. Chỉ cho emulator mà target này đã khởi động: emulator mà nó gắn vào có tệp log mà nó không biết gì về nó. Nếu không có nó, log chỉ được ghi vào tệp. |
 | `AWS_REGION` | `us-east-1` | Bất kỳ Region nào cũng hoạt động, và emulator phục vụ một Region tại một thời điểm. AWS kiểm tra hành vi của nó với `us-west-2`, và các dịch vụ toàn cầu với `us-east-1` ([Limitations](https://docs.aws.amazon.com/emulator/latest/userguide/what-is-service.html#what-is-limits)). |
 
+### Sử dụng AWS CLI với nó
+
+Target chỉ hướng tiến trình của chính nó và dự án của bạn đến emulator, vì vậy shell của bạn vẫn tiếp cận tài khoản AWS của bạn. Để xem bên trong emulator đang chạy bằng AWS CLI, hãy đặt các biến giống như target đặt, trong một subshell để shell của bạn và credentials thực của bạn được giữ nguyên:
+
+```bash
+(
+  port=${AWS_EMULATOR_PORT:-9297}
+  dir=$HOME/.aws/emulator/$port
+  unset AWS_PROFILE AWS_DEFAULT_PROFILE AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN
+  export AWS_ENDPOINT_URL=https://127.0.0.1:$port
+  export AWS_SHARED_CREDENTIALS_FILE=$dir/emulator_credentials
+  export AWS_CONFIG_FILE=$dir/config
+  export AWS_CA_BUNDLE=$dir/ca.pem
+  export AWS_EC2_METADATA_DISABLED=true
+  export AWS_REGION=us-east-1 AWS_DEFAULT_REGION=us-east-1   # the Region the target used
+  aws appconfig list-applications
+)
+```
+
+Danh sách bao gồm `local-runtime-config`, ứng dụng mà target đã tạo. Các biến kết thúc với dấu ngoặc đóng, vì vậy lệnh tiếp theo trong shell của bạn đi đến AWS như trước. Nếu shell của bạn đặt bất kỳ `AWS_ENDPOINT_URL_<SERVICE>` nào, hãy xóa nó nữa, vì nó vượt trội hơn `AWS_ENDPOINT_URL` cho dịch vụ đó.
+
 ### Nhiều dự án, một emulator
 
 Chỉ target `emulate` đầu tiên khởi động emulator; các target còn lại tìm nó trên health route và gắn vào. Chúng chia sẻ một ứng dụng `local-runtime-config`, và **không có target nào dừng nó** — không phải target đã khởi động nó, và không phải emulator bạn khởi động thủ công trong terminal khác hoặc container. Vì vậy việc dừng một target để mọi target khác tiếp tục hoạt động.
+
+Để xem một target gắn vào, hãy chạy `emulate` cho dự án thứ hai trong khi dự án đầu tiên đang chạy: nó in `Reusing the AWS Emulator already running on port 9297`. Chạy target của cùng một dự án hai lần thay vào đó thất bại, vì port `serve` của dự án đó cố định và server thứ hai không thể lắng nghe trên nó. Emulator không phải là nguyên nhân.
 
 Điều cuối cùng dừng emulator mà target đã khởi động là idle timeout của chính nó: 15 phút không có lệnh gọi API, hoặc bất cứ giá trị nào mà `AWS_EMULATOR_IDLE_TIMEOUT` nói. Điều đó có thể kích hoạt trong khi target vẫn đang chạy, nếu không có gì gọi AWS trong thời gian đó — lệnh gọi tiếp theo sau đó thất bại, và chạy lại target sẽ khởi động emulator mới. Tăng timeout nếu bạn làm việc theo cách đó.
 
