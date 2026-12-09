@@ -144,6 +144,7 @@ export const TS_VERSIONS = {
   'oidc-client-ts': '3.5.0',
   pg: '8.23.1',
   prisma: '7.10.1',
+  promptfoo: '0.127.0',
   'react-oidc-context': '3.3.1',
   react: '19.3.1',
   'react-dom': '19.3.1',

@@ -6,4 +6,6 @@
 export interface TsAgentEvalGeneratorSchema {
   project: string;
   agent?: string;
+  framework?: 'promptfoo';
+  preferInstallDependencies?: boolean;
 }

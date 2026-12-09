@@ -3,13 +3,17 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 import {
+  type GeneratorCallback,
   generateFiles,
   joinPathFragments,
   OverwriteStrategy,
   type Tree,
   updateProjectConfiguration,
 } from '@nx/devkit';
+import { addTsDependencies } from '../../../utils/add-dependencies.js';
+import { declareDependencies } from '../../../utils/declared-dependencies.js';
 import { formatFilesInSubtree } from '../../../utils/format.js';
+import { installDependencies } from '../../../utils/install.js';
 import { addGeneratorMetricsIfApplicable } from '../../../utils/metrics.js';
 import { esmVars } from '../../../utils/module-format.js';
 import { toClassName } from '../../../utils/names.js';
@@ -21,9 +25,30 @@ import {
   type NxGeneratorInfo,
   readProjectConfigurationUnqualified,
 } from '../../../utils/nx.js';
+import { assertSupportedNxVersion } from '../../../utils/nx-version.js';
 import { sortObjectKeys } from '../../../utils/object.js';
 import { TS_AGENT_GENERATOR_INFO } from '../generator.js';
 import type { TsAgentEvalGeneratorSchema } from './schema';
+
+/** The metadata this generator records, which its predicates read. */
+export interface TsAgentEvalMetadata {
+  readonly framework: TsAgentEvalGeneratorSchema['framework'];
+}
+
+export const DEPENDENCIES = declareDependencies<TsAgentEvalMetadata>()({
+  ts: [
+    { name: 'promptfoo', when: (m) => m.framework === 'promptfoo', dev: true },
+    // Used by promptfoo's Bedrock grader.
+    {
+      name: '@aws-sdk/client-bedrock-runtime',
+      when: (m) => m.framework === 'promptfoo',
+      dev: true,
+    },
+  ],
+});
+
+// The latest Claude Sonnet on Bedrock, which grades llm-rubric assertions.
+export const GRADER_MODEL_ID = 'global.anthropic.claude-sonnet-5-5';
 
 export const TS_AGENT_EVAL_GENERATOR_INFO: NxGeneratorInfo = getGeneratorInfo(
   import.meta.filename,
@@ -64,7 +89,8 @@ const resolveAgent = (
 export const tsAgentEvalGenerator = async (
   tree: Tree,
   options: TsAgentEvalGeneratorSchema,
-): Promise<void> => {
+): Promise<GeneratorCallback> => {
+  assertSupportedNxVersion(tree);
   const project = readProjectConfigurationUnqualified(tree, options.project);
   const agent = resolveAgent(
     project.name,
@@ -78,31 +104,36 @@ export const tsAgentEvalGenerator = async (
     'evals',
     agentTargetPrefix,
   );
-  const casesFile = joinPathFragments(
-    evalsDirRelativeToProjectRoot,
-    'cases.json',
+  const scriptsDirRelativeToProjectRoot = joinPathFragments(
+    'scripts',
+    agentTargetPrefix,
   );
+  const metadata: TsAgentEvalMetadata = {
+    framework: options.framework ?? 'promptfoo',
+  };
+  const templateVars = {
+    agentNameClassName,
+    relativeAgentImport: `../../${agent.path}`,
+    agentConnectionImport: `@${getNpmScope(tree)}/agent-connection`,
+    scriptsDirRelativeToEvalsDir: `../../${scriptsDirRelativeToProjectRoot}`,
+    graderModelId: GRADER_MODEL_ID,
+    ...esmVars(tree),
+  };
 
   generateFiles(
     tree,
     joinPathFragments(import.meta.dirname, 'files', 'scripts'),
-    joinPathFragments(project.root, 'scripts', agentTargetPrefix),
-    {
-      agentNameClassName,
-      casesFile,
-      relativeAgentImport: `../../${agent.path}`,
-      agentConnectionImport: `@${getNpmScope(tree)}/agent-connection`,
-      ...esmVars(tree),
-    },
+    joinPathFragments(project.root, scriptsDirRelativeToProjectRoot),
+    templateVars,
     { overwriteStrategy: OverwriteStrategy.KeepExisting },
   );
 
-  // The cases are the user's to edit, so a re-run never touches them.
+  // The config and cases are the user's to edit, so a re-run never touches them.
   generateFiles(
     tree,
     joinPathFragments(import.meta.dirname, 'files', 'evals'),
     joinPathFragments(project.root, evalsDirRelativeToProjectRoot),
-    {},
+    templateVars,
     { overwriteStrategy: OverwriteStrategy.KeepExisting },
   );
 
@@ -120,7 +151,9 @@ export const tsAgentEvalGenerator = async (
           executor: 'nx:run-commands',
           ...(devDependsOn.length > 0 && { dependsOn: [...devDependsOn] }),
           options: {
-            commands: [`tsx ./scripts/${agentTargetPrefix}/eval.ts`],
+            commands: [
+              `promptfoo eval -c ${evalsDirRelativeToProjectRoot}/promptfooconfig.yaml`,
+            ],
             cwd: '{projectRoot}',
             env: {
               LOCAL_DEV: 'true',
@@ -137,11 +170,21 @@ export const tsAgentEvalGenerator = async (
     TS_AGENT_EVAL_GENERATOR_INFO,
     evalsDirRelativeToProjectRoot,
     agentTargetPrefix,
+    metadata,
   );
+
+  addTsDependencies(tree, DEPENDENCIES, {
+    metadata,
+    projectRoot: project.root,
+  });
 
   await addGeneratorMetricsIfApplicable(tree, [TS_AGENT_EVAL_GENERATOR_INFO]);
 
   await formatFilesInSubtree(tree);
+  return () =>
+    installDependencies(tree, options.preferInstallDependencies, {
+      languages: ['typescript'],
+    });
 };
 
 export default tsAgentEvalGenerator;

@@ -1,99 +1,103 @@
 // Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
-exports[`ts#agent#eval generator > should add the eval runner, cases and target for the default agent > cases.json 1`] = `
-"{
-  "cases": [
-    {
-      "name": "multiplies with its spellbook",
-      "prompt": "Please multiply 6 by 7",
-      "expect": [{ "regex": "\\\\b42\\\\b" }, { "toolCalled": "Multiply" }]
-    },
-    {
-      "name": "answers without its spellbook when no maths is needed",
-      "prompt": "What is the capital of France?",
-      "expect": [{ "toolNotCalled": "Multiply" }]
-    }
-  ]
-}
+exports[`ts#agent#eval generator > should add the promptfoo config, cases, provider and target for the default agent > cases.yaml 1`] = `
+"# Assertions: https://www.promptfoo.dev/docs/configuration/expected-outputs/
+- description: multiplies with its spellbook
+  vars:
+    prompt: Please multiply 6 by 7
+  assert:
+    - type: regex
+      value: '\\b42\\b'
+    - type: javascript
+      value: file://../../scripts/agent/eval-assertions.ts:toolCalled
+      config:
+        tool: Multiply
+    - type: llm-rubric
+      value: Gives 42 as the answer and refers to its spellbook
+- description: answers without its spellbook when no maths is needed
+  vars:
+    prompt: What is the capital of France?
+  assert:
+    - type: icontains
+      value: Paris
+    - type: javascript
+      value: file://../../scripts/agent/eval-assertions.ts:toolNotCalled
+      config:
+        tool: Multiply
 "
 `;
 
-exports[`ts#agent#eval generator > should add the eval runner, cases and target for the default agent > eval.ts 1`] = `
-"// Eval runner for TestProjectAgent. Runs each case in \`evals/agent/cases.json\`
-// against the agent in-process and exits non-zero if any case fails.
+exports[`ts#agent#eval generator > should add the promptfoo config, cases, provider and target for the default agent > eval-assertions.ts 1`] = `
+"// promptfoo assertions on the tools TestProjectAgent called, set with \`config.tool\`.
+import type { AssertionValueFunctionContext, GradingResult } from 'promptfoo';
+import type { ToolCall } from './eval-provider.js';
+
+const toolCalls = (context: AssertionValueFunctionContext): ToolCall[] =>
+  (context.providerResponse?.metadata?.toolCalls as ToolCall[] | undefined) ??
+  [];
+
+const describeCalls = (calls: ToolCall[]) =>
+  calls
+    .map(({ name, error }) => (error ? \`\${name} (failed: \${error})\` : name))
+    .join(', ') || 'none';
+
+const toolName = (context: AssertionValueFunctionContext): string => {
+  const tool = context.config?.tool;
+  if (typeof tool !== 'string' || !tool) {
+    throw new Error('expected config.tool to name a tool');
+  }
+  return tool;
+};
+
+// Calls that errored do not count as the agent having used the tool.
+export const toolCalled = (
+  _output: string,
+  context: AssertionValueFunctionContext,
+): GradingResult => {
+  const tool = toolName(context);
+  const calls = toolCalls(context);
+  const pass = calls.some((c) => c.name === tool && !c.error);
+  return {
+    pass,
+    score: pass ? 1 : 0,
+    reason: pass
+      ? \`called \${tool}\`
+      : \`expected tool "\${tool}" to be called (called: \${describeCalls(calls)})\`,
+  };
+};
+
+export const toolNotCalled = (
+  _output: string,
+  context: AssertionValueFunctionContext,
+): GradingResult => {
+  const tool = toolName(context);
+  const calls = toolCalls(context);
+  const pass = !calls.some((c) => c.name === tool);
+  return {
+    pass,
+    score: pass ? 1 : 0,
+    reason: pass
+      ? \`did not call \${tool}\`
+      : \`expected tool "\${tool}" not to be called (called: \${describeCalls(calls)})\`,
+  };
+};
+"
+`;
+
+exports[`ts#agent#eval generator > should add the promptfoo config, cases, provider and target for the default agent > eval-provider.ts 1`] = `
+"// promptfoo provider for TestProjectAgent. Runs each prompt against the agent
+// in-process and returns its response, with the tools it called in \`metadata.toolCalls\`.
 import { randomUUID } from 'node:crypto';
-import { readFileSync } from 'node:fs';
 import { AfterToolCallEvent } from '@strands-agents/sdk';
-import { z } from 'zod';
+import type { ApiProvider, ProviderResponse } from 'promptfoo';
 import { runWithSessionId } from '@proj/agent-connection';
 import { getAgent } from '../../src/agent/agent.js';
 
-const CHECK_KINDS = [
-  'contains',
-  'notContains',
-  'regex',
-  'toolCalled',
-  'toolNotCalled',
-] as const;
-
-const Check = z
-  .object({
-    contains: z.string().min(1).optional(),
-    notContains: z.string().min(1).optional(),
-    regex: z.string().min(1).optional(),
-    // Regex flags, default "i". Use "" for a case-sensitive match.
-    flags: z.string().optional(),
-    toolCalled: z.string().min(1).optional(),
-    toolNotCalled: z.string().min(1).optional(),
-  })
-  .strict()
-  .superRefine((check, ctx) => {
-    const kinds = CHECK_KINDS.filter((kind) => check[kind] !== undefined);
-    if (kinds.length !== 1) {
-      ctx.addIssue({
-        code: 'custom',
-        message: \`expected exactly one of \${CHECK_KINDS.join(', ')}\`,
-      });
-    }
-    if (check.flags !== undefined && check.regex === undefined) {
-      ctx.addIssue({ code: 'custom', message: 'flags requires regex' });
-    }
-    if (check.regex !== undefined) {
-      try {
-        new RegExp(check.regex, check.flags ?? 'i');
-      } catch (err) {
-        ctx.addIssue({ code: 'custom', message: (err as Error).message });
-      }
-    }
-  });
-type Check = z.infer<typeof Check>;
-
-const CasesFile = z.object({
-  cases: z
-    .array(
-      z
-        .object({
-          name: z.string().min(1),
-          prompt: z.string().min(1),
-          expect: z.array(Check).min(1),
-        })
-        .strict(),
-    )
-    .min(1),
-});
-
-interface ToolCall {
+export interface ToolCall {
   name: string;
   error?: string;
 }
 
-interface Result {
-  response: string;
-  // In call order.
-  toolCalls: ToolCall[];
-}
-
-const CASES_FILE = process.env.EVAL_CASES ?? 'evals/agent/cases.json';
 const envMs = (name: string, fallback: number): number => {
   const raw = process.env[name];
   if (!raw) {
@@ -117,40 +121,27 @@ const startedAt = Date.now();
 const inStartupWindow = () => Date.now() - startedAt <= STARTUP_TIMEOUT_MS;
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-const loadCases = () => {
-  let json: any;
-  try {
-    json = JSON.parse(readFileSync(CASES_FILE, 'utf-8'));
-  } catch (err) {
-    console.error(
-      \`Could not read eval cases from \${CASES_FILE}: \${(err as Error).message}\`,
-    );
-    process.exit(1);
+const isConnectionError = (err: unknown): boolean => {
+  for (let e: any = err, depth = 0; e && depth < 5; e = e.cause, depth++) {
+    if (
+      e.code === 'ECONNREFUSED' ||
+      /fetch failed|ECONNREFUSED/.test(String(e.message))
+    ) {
+      return true;
+    }
   }
-  const parsed = CasesFile.safeParse(json);
-  if (parsed.success) {
-    return parsed.data.cases;
-  }
-  console.error(\`Invalid eval cases in \${CASES_FILE}:\`);
-  for (const issue of parsed.error.issues) {
-    const [, index, ...rest] = issue.path;
-    const caseName =
-      typeof index === 'number' ? json.cases?.[index]?.name : undefined;
-    const location = [
-      typeof index === 'number'
-        ? \`case \${caseName ? \`"\${caseName}"\` : index}\`
-        : 'file',
-      ...rest.map(String),
-    ].join(' > ');
-    console.error(\`  - \${location}: \${issue.message}\`);
-  }
-  process.exit(1);
+  return false;
 };
+
+const withStartupHint = (err: unknown, message: string): string =>
+  isConnectionError(err)
+    ? \`\${message} (a connected server was not ready within \${STARTUP_TIMEOUT_MS}ms, set EVAL_STARTUP_TIMEOUT_MS to wait longer)\`
+    : message;
 
 // AgentCore session ids must be at least 33 characters.
 const newSessionId = () => randomUUID().replaceAll('-', '').padEnd(33, '0');
 
-const invoke = (prompt: string, cancelSignal: AbortSignal): Promise<Result> =>
+const invoke = (prompt: string, cancelSignal: AbortSignal) =>
   runWithSessionId(newSessionId(), async () => {
     const agent = await getAgent();
     const toolCalls: ToolCall[] = [];
@@ -212,103 +203,42 @@ const withTimeout = async <T>(
   }
 };
 
-const isConnectionError = (err: unknown): boolean => {
-  for (let e: any = err, depth = 0; e && depth < 5; e = e.cause, depth++) {
-    if (
-      e.code === 'ECONNREFUSED' ||
-      /fetch failed|ECONNREFUSED/.test(String(e.message))
-    ) {
-      return true;
-    }
-  }
-  return false;
-};
+export default class TestProjectAgentProvider implements ApiProvider {
+  id = () => 'TestProjectAgent';
 
-const withStartupHint = (err: unknown, message: string): string =>
-  isConnectionError(err)
-    ? \`\${message} (a connected server was not ready within \${STARTUP_TIMEOUT_MS}ms, set EVAL_STARTUP_TIMEOUT_MS to wait longer)\`
-    : message;
-
-const invokeWhenReady = async (prompt: string): Promise<Result> => {
-  for (;;) {
-    try {
-      return await withTimeout((cancelSignal) => invoke(prompt, cancelSignal));
-    } catch (err) {
-      if (!isConnectionError(err) || !inStartupWindow()) {
-        throw new Error(withStartupHint(err, (err as Error).message), {
-          cause: err,
-        });
+  async callApi(prompt: string): Promise<ProviderResponse> {
+    for (;;) {
+      try {
+        const { response, toolCalls } = await withTimeout((cancelSignal) =>
+          invoke(prompt, cancelSignal),
+        );
+        return { output: response, metadata: { toolCalls } };
+      } catch (err) {
+        if (!isConnectionError(err) || !inStartupWindow()) {
+          return { error: withStartupHint(err, (err as Error).message) };
+        }
+        await sleep(1_000);
       }
-      await sleep(1_000);
     }
-  }
-};
-
-const describeCalls = (toolCalls: ToolCall[]) =>
-  toolCalls
-    .map(({ name, error }) => (error ? \`\${name} (failed: \${error})\` : name))
-    .join(', ') || 'none';
-
-// Returns a failure reason, or undefined when the check passes.
-const grade = (
-  check: Check,
-  { response, toolCalls }: Result,
-): string | undefined => {
-  const text = response.toLowerCase();
-  // Calls that errored do not count as the agent having used the tool.
-  const succeeded = toolCalls.filter((c) => !c.error).map((c) => c.name);
-  if (check.contains !== undefined) {
-    return text.includes(check.contains.toLowerCase())
-      ? undefined
-      : \`expected to contain "\${check.contains}"\`;
-  }
-  if (check.notContains !== undefined) {
-    return text.includes(check.notContains.toLowerCase())
-      ? \`expected not to contain "\${check.notContains}"\`
-      : undefined;
-  }
-  if (check.regex !== undefined) {
-    const regex = new RegExp(check.regex, check.flags ?? 'i');
-    return regex.test(response) ? undefined : \`expected to match \${regex}\`;
-  }
-  if (check.toolCalled !== undefined) {
-    return succeeded.includes(check.toolCalled)
-      ? undefined
-      : \`expected tool "\${check.toolCalled}" to be called (called: \${describeCalls(toolCalls)})\`;
-  }
-  if (check.toolNotCalled !== undefined) {
-    return toolCalls.some((c) => c.name === check.toolNotCalled)
-      ? \`expected tool "\${check.toolNotCalled}" not to be called (called: \${describeCalls(toolCalls)})\`
-      : undefined;
-  }
-  return \`unknown check \${JSON.stringify(check)}\`;
-};
-
-const cases = loadCases();
-
-console.log(\`Running \${cases.length} eval case(s) against TestProjectAgent\\n\`);
-
-let passed = 0;
-for (const evalCase of cases) {
-  let result: Result = { response: '', toolCalls: [] };
-  let failures: string[];
-  try {
-    result = await invokeWhenReady(evalCase.prompt);
-    failures = evalCase.expect.flatMap((check) => grade(check, result) ?? []);
-  } catch (err) {
-    failures = [\`invocation failed: \${(err as Error).message}\`];
-  }
-  if (failures.length === 0) {
-    passed++;
-    console.log(\`\\n✓ \${evalCase.name}\`);
-  } else {
-    console.log(\`\\n✗ \${evalCase.name}\`);
-    failures.forEach((f) => console.log(\`    - \${f}\`));
-    console.log(\`    response: \${JSON.stringify(result.response)}\`);
   }
 }
+"
+`;
 
-console.log(\`\\nScore: \${passed}/\${cases.length}\`);
-process.exit(passed === cases.length ? 0 : 1);
+exports[`ts#agent#eval generator > should add the promptfoo config, cases, provider and target for the default agent > promptfooconfig.yaml 1`] = `
+"# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+description: TestProjectAgent evals
+prompts:
+  - '{{prompt}}'
+providers:
+  - file://../../scripts/agent/eval-provider.ts
+defaultTest:
+  options:
+    # The model that grades llm-rubric assertions.
+    provider: bedrock:converse:global.anthropic.claude-sonnet-5-5
+evaluateOptions:
+  # Raise to run cases in parallel.
+  maxConcurrency: 1
+tests: file://cases.yaml
 "
 `;

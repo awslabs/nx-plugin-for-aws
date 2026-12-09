@@ -10,7 +10,7 @@ import Link from '@components/link.astro';
 import NxCommands from '@components/nx-commands.astro';
 import RunGenerator from '@components/run-generator.astro';
 
-Add an evaluation harness to a <Link path="guides/ts-agent">TypeScript Agent</Link>. The harness runs a set of test cases against your agent and checks each response with deterministic scorers, so you can catch regressions in your agent's behaviour locally or in CI.
+Add an evaluation harness to a <Link path="guides/ts-agent">TypeScript Agent</Link>. The harness uses [promptfoo](https://www.promptfoo.dev/) to run a set of test cases against your agent and check each response, so you can catch regressions in your agent's behaviour locally or in CI.
 
 ## Usage
 
@@ -31,48 +31,53 @@ The generator adds the following files to your project, where `<agent>` is the n
 <FileTree>
   - \<your-project>/
     - evals/\<agent>/
-      - cases.json Your evaluation cases
+      - promptfooconfig.yaml The promptfoo configuration, which sets the provider, grader and concurrency
+      - cases.yaml Your evaluation cases
     - scripts/\<agent>/
-      - eval.ts Runs each case against your agent and scores the response
+      - eval-provider.ts A promptfoo provider which runs each prompt against your agent
+      - eval-assertions.ts Assertions on the tools your agent called
 </FileTree>
 
-It also adds an `<agent>-eval` target to your project.
+It also adds an `<agent>-eval` target to your project, and `promptfoo` as a development dependency.
 
 ## Writing Evaluation Cases
 
-Each case in `cases.json` has a `name`, a `prompt` sent to your agent, and a list of checks in `expect` that the agent's response must pass:
+Each case in `cases.yaml` is a [promptfoo test case](https://www.promptfoo.dev/docs/configuration/test-cases/), with a `description`, the `prompt` sent to your agent, and a list of assertions in `assert` that the agent's response must pass:
 
-```json title="evals/agent/cases.json"
-{
-  "cases": [
-    {
-      "name": "multiplies with its spellbook",
-      "prompt": "Please multiply 6 by 7",
-      "expect": [{ "regex": "\\b42\\b" }, { "toolCalled": "Multiply" }]
-    },
-    {
-      "name": "answers without its spellbook when no maths is needed",
-      "prompt": "What is the capital of France?",
-      "expect": [{ "toolNotCalled": "Multiply" }]
-    }
-  ]
-}
+```yaml title="evals/agent/cases.yaml"
+- description: multiplies with its spellbook
+  vars:
+    prompt: Please multiply 6 by 7
+  assert:
+    - type: regex
+      value: '\b42\b'
+    - type: javascript
+      value: file://../../scripts/agent/eval-assertions.ts:toolCalled
+      config:
+        tool: Multiply
+    - type: llm-rubric
+      value: Gives 42 as the answer and refers to its spellbook
+- description: answers without its spellbook when no maths is needed
+  vars:
+    prompt: What is the capital of France?
+  assert:
+    - type: icontains
+      value: Paris
+    - type: javascript
+      value: file://../../scripts/agent/eval-assertions.ts:toolNotCalled
+      config:
+        tool: Multiply
 ```
 
-The following checks are supported:
+You can use any of promptfoo's [assertions](https://www.promptfoo.dev/docs/configuration/expected-outputs/), such as `icontains`, `regex` or `is-json` for deterministic checks, and `llm-rubric` to have a model grade the response against a rubric. The harness adds two assertions on the tools your agent called, which take the tool name as `config.tool`:
 
-- `contains`: the response includes the given text (case-insensitive)
-- `notContains`: the response does not include the given text (case-insensitive)
-- `regex`: the response matches the given regular expression. Matching is case-insensitive unless you set `flags`, for example `{ "regex": "^OK", "flags": "" }`
-- `toolCalled`: the agent called the tool with the given name, and the call succeeded
-- `toolNotCalled`: the agent did not call the tool with the given name
+- `eval-assertions.ts:toolCalled`: the agent called the tool, and the call succeeded
+- `eval-assertions.ts:toolNotCalled`: the agent did not call the tool
 
-Each check sets exactly one of these. A case passes when all of its checks pass. Each case runs in a fresh session, so cases do not affect one another.
-
-The harness validates `cases.json` before invoking your agent, and exits with an error naming the case and field if a case is malformed.
+A case passes when all of its assertions pass. Each case runs in a fresh session, so cases do not affect one another.
 
 :::tip
-Include cases where your agent should decline or answer without a tool, using `toolNotCalled` or `notContains`, as well as cases where it should act.
+Include cases where your agent should decline or answer without a tool, using `toolNotCalled` or `not-icontains`, as well as cases where it should act.
 :::
 
 ## Running Evaluations
@@ -81,18 +86,26 @@ Run the evaluation target for your agent:
 
 <NxCommands commands={['run your-project:agent-eval']} />
 
-The harness creates your agent in-process using `getAgent()` from your agent's `agent.ts`, so your agent's own server does not need to be running. It uses whichever model your agent is configured with, so you need AWS credentials with access to that model in Amazon Bedrock.
+The provider creates your agent in-process using `getAgent()` from your agent's `agent.ts`, so your agent's own server does not need to be running. It uses whichever model your agent is configured with, and `llm-rubric` assertions are graded by Claude Sonnet on Amazon Bedrock, so you need AWS credentials with access to both models.
 
-If your agent is connected to MCP servers, A2A agents or an AgentCore Gateway, the `<agent>-eval` target starts their local `-dev` targets, as `<agent>-dev` does. Nx does not wait for these servers to be ready, so until `EVAL_STARTUP_TIMEOUT_MS` after it starts, the harness retries a case or tool call that fails to connect.
+If your agent is connected to MCP servers, A2A agents or an AgentCore Gateway, the `<agent>-eval` target starts their local `-dev` targets, as `<agent>-dev` does. Nx does not wait for these servers to be ready, so until `EVAL_STARTUP_TIMEOUT_MS` after it starts, the provider retries a case or tool call that fails to connect.
 
-The harness prints a result for each case and a final score, and exits with a non-zero code if any case fails. This lets you run evaluations as a step in your CI pipeline.
+promptfoo prints a result for each case and exits with a non-zero code if any case fails, so you can run evaluations as a step in your CI pipeline. Run `npx promptfoo view` to browse the results.
 
 :::note
-Model responses can vary between runs. Prefer checks that express the behaviour you care about (such as a tool being called, or a number appearing in the answer) over exact wording.
+Model responses can vary between runs. Prefer assertions that express the behaviour you care about (such as a tool being called, or a number appearing in the answer) over exact wording.
 :::
 
-The following environment variables customise a run:
+### Customising a Run
 
-- `EVAL_CASES`: the path to the cases file, relative to your project (default `evals/<agent>/cases.json`)
+Edit `promptfooconfig.yaml` to change how cases run:
+
+- `defaultTest.options.provider`: the model that grades `llm-rubric` assertions
+- `evaluateOptions.maxConcurrency`: how many cases run at once (default `1`). Raise it to run cases in parallel, keeping within your Bedrock quotas
+
+The following environment variables customise the provider:
+
 - `EVAL_TIMEOUT_MS`: the time allowed for each case before it is cancelled and fails (default `60000`)
 - `EVAL_STARTUP_TIMEOUT_MS`: how long after startup a case or tool call that fails to connect to a connected server is retried (default `30000`)
+
+To run a subset of cases, pass promptfoo options through the target, for example `--filter-pattern multiplies`.

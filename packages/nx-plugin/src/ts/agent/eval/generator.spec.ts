@@ -4,6 +4,7 @@
  */
 import {
   addProjectConfiguration,
+  readJson,
   readProjectConfiguration,
   type Tree,
   updateProjectConfiguration,
@@ -18,6 +19,7 @@ import {
 import { createTreeUsingTsSolutionSetup } from '../../../utils/test.js';
 import { tsAgentGenerator } from '../generator.js';
 import {
+  GRADER_MODEL_ID,
   TS_AGENT_EVAL_GENERATOR_INFO,
   tsAgentEvalGenerator,
 } from './generator.js';
@@ -50,23 +52,29 @@ describe('ts#agent#eval generator', () => {
       iac: 'cdk',
     });
 
-  it('should add the eval runner, cases and target for the default agent', async () => {
+  it('should add the promptfoo config, cases, provider and target for the default agent', async () => {
     await addAgent();
 
     await tsAgentEvalGenerator(tree, { project: 'test-project' });
 
     expect(
-      tree.read('apps/test-project/scripts/agent/eval.ts', 'utf-8'),
-    ).toMatchSnapshot('eval.ts');
+      tree.read('apps/test-project/scripts/agent/eval-provider.ts', 'utf-8'),
+    ).toMatchSnapshot('eval-provider.ts');
     expect(
-      tree.read('apps/test-project/evals/agent/cases.json', 'utf-8'),
-    ).toMatchSnapshot('cases.json');
+      tree.read('apps/test-project/scripts/agent/eval-assertions.ts', 'utf-8'),
+    ).toMatchSnapshot('eval-assertions.ts');
+    expect(
+      tree.read('apps/test-project/evals/agent/promptfooconfig.yaml', 'utf-8'),
+    ).toMatchSnapshot('promptfooconfig.yaml');
+    expect(
+      tree.read('apps/test-project/evals/agent/cases.yaml', 'utf-8'),
+    ).toMatchSnapshot('cases.yaml');
 
     const project = readProjectConfiguration(tree, 'test-project');
     expect(project.targets['agent-eval']).toEqual({
       executor: 'nx:run-commands',
       options: {
-        commands: ['tsx ./scripts/agent/eval.ts'],
+        commands: ['promptfoo eval -c evals/agent/promptfooconfig.yaml'],
         cwd: '{projectRoot}',
         env: { LOCAL_DEV: 'true' },
       },
@@ -75,7 +83,35 @@ describe('ts#agent#eval generator', () => {
       generator: TS_AGENT_EVAL_GENERATOR_INFO.id,
       path: 'evals/agent',
       name: 'agent',
+      framework: 'promptfoo',
     });
+  });
+
+  it('should add promptfoo and the Bedrock client as dev dependencies', async () => {
+    await addAgent();
+
+    await tsAgentEvalGenerator(tree, { project: 'test-project' });
+
+    const devDependencies = readJson(
+      tree,
+      'apps/test-project/package.json',
+    ).devDependencies;
+    expect(devDependencies.promptfoo).toBeDefined();
+    expect(devDependencies['@aws-sdk/client-bedrock-runtime']).toBeDefined();
+  });
+
+  it('should run one case at a time and grade with the latest Claude Sonnet', async () => {
+    await addAgent();
+
+    await tsAgentEvalGenerator(tree, { project: 'test-project' });
+
+    const config = tree.read(
+      'apps/test-project/evals/agent/promptfooconfig.yaml',
+      'utf-8',
+    );
+    expect(config).toContain('maxConcurrency: 1');
+    expect(config).toContain(`provider: bedrock:converse:${GRADER_MODEL_ID}`);
+    expect(config).toContain('file://../../scripts/agent/eval-provider.ts');
   });
 
   it('should evaluate the named agent when the project has several', async () => {
@@ -87,23 +123,24 @@ describe('ts#agent#eval generator', () => {
       agent: 'my-agent',
     });
 
-    const evalScript = tree.read(
-      'apps/test-project/scripts/my-agent/eval.ts',
+    const provider = tree.read(
+      'apps/test-project/scripts/my-agent/eval-provider.ts',
       'utf-8',
     );
-    expect(evalScript).toContain(
+    expect(provider).toContain(
       "import { getAgent } from '../../src/my-agent/agent.js';",
     );
-    expect(evalScript).toContain("'evals/my-agent/cases.json'");
-    expect(evalScript).toContain('MyAgent');
+    expect(provider).toContain('class MyAgentProvider');
     expect(
-      tree.exists('apps/test-project/evals/my-agent/cases.json'),
-    ).toBeTruthy();
-    expect(tree.exists('apps/test-project/scripts/agent/eval.ts')).toBeFalsy();
+      tree.read('apps/test-project/evals/my-agent/cases.yaml', 'utf-8'),
+    ).toContain('file://../../scripts/my-agent/eval-assertions.ts:toolCalled');
+    expect(
+      tree.exists('apps/test-project/scripts/agent/eval-provider.ts'),
+    ).toBeFalsy();
 
     const project = readProjectConfiguration(tree, 'test-project');
     expect(project.targets['my-agent-eval'].options.commands).toEqual([
-      'tsx ./scripts/my-agent/eval.ts',
+      'promptfoo eval -c evals/my-agent/promptfooconfig.yaml',
     ]);
     expect(project.targets['agent-eval']).toBeUndefined();
   });
@@ -119,12 +156,12 @@ describe('ts#agent#eval generator', () => {
     const firstTarget = readProjectConfiguration(tree, 'test-project').targets[
       'agent-eval'
     ];
-    const firstScript = tree.read(
-      'apps/test-project/scripts/agent/eval.ts',
+    const firstProvider = tree.read(
+      'apps/test-project/scripts/agent/eval-provider.ts',
       'utf-8',
     );
     const firstCases = tree.read(
-      'apps/test-project/evals/agent/cases.json',
+      'apps/test-project/evals/agent/cases.yaml',
       'utf-8',
     );
 
@@ -135,10 +172,10 @@ describe('ts#agent#eval generator', () => {
 
     const project = readProjectConfiguration(tree, 'test-project');
     expect(project.targets['agent-eval']).toEqual(firstTarget);
-    expect(tree.read('apps/test-project/scripts/agent/eval.ts', 'utf-8')).toBe(
-      firstScript,
-    );
-    expect(tree.read('apps/test-project/evals/agent/cases.json', 'utf-8')).toBe(
+    expect(
+      tree.read('apps/test-project/scripts/agent/eval-provider.ts', 'utf-8'),
+    ).toBe(firstProvider);
+    expect(tree.read('apps/test-project/evals/agent/cases.yaml', 'utf-8')).toBe(
       firstCases,
     );
     expect(project.targets['my-agent-eval']).toBeDefined();
@@ -146,11 +183,13 @@ describe('ts#agent#eval generator', () => {
       generator: TS_AGENT_EVAL_GENERATOR_INFO.id,
       path: 'evals/agent',
       name: 'agent',
+      framework: 'promptfoo',
     });
     expect(project.metadata.components).toContainEqual({
       generator: TS_AGENT_EVAL_GENERATOR_INFO.id,
       path: 'evals/my-agent',
       name: 'my-agent',
+      framework: 'promptfoo',
     });
   });
 
@@ -170,21 +209,18 @@ describe('ts#agent#eval generator', () => {
     ).toEqual([{ projects: ['tools'], target: 'mcp-server-dev' }]);
   });
 
-  it('should vend a runner that validates cases and supports toolNotCalled', async () => {
+  it('should seed cases using the tool assertions and an llm-rubric', async () => {
     await addAgent();
 
     await tsAgentEvalGenerator(tree, { project: 'test-project' });
 
-    const evalScript = tree.read(
-      'apps/test-project/scripts/agent/eval.ts',
+    const cases = tree.read(
+      'apps/test-project/evals/agent/cases.yaml',
       'utf-8',
     );
-    expect(evalScript).toContain('CasesFile.safeParse');
-    expect(evalScript).toContain('toolNotCalled');
-    expect(evalScript).toContain('process.env.EVAL_CASES');
-    expect(
-      tree.read('apps/test-project/evals/agent/cases.json', 'utf-8'),
-    ).toContain('"toolNotCalled": "Multiply"');
+    expect(cases).toContain('eval-assertions.ts:toolCalled');
+    expect(cases).toContain('eval-assertions.ts:toolNotCalled');
+    expect(cases).toContain('type: llm-rubric');
   });
 
   it('should import the session scope from the agent-connection package', async () => {
@@ -193,7 +229,7 @@ describe('ts#agent#eval generator', () => {
     await tsAgentEvalGenerator(tree, { project: 'test-project' });
 
     expect(
-      tree.read('apps/test-project/scripts/agent/eval.ts', 'utf-8'),
+      tree.read('apps/test-project/scripts/agent/eval-provider.ts', 'utf-8'),
     ).toContain("import { runWithSessionId } from '@proj/agent-connection';");
   });
 
@@ -228,25 +264,33 @@ describe('ts#agent#eval generator', () => {
     await addAgent();
     await tsAgentEvalGenerator(tree, { project: 'test-project' });
 
-    const editedCases = '{ "cases": [] }\n';
-    tree.write('apps/test-project/evals/agent/cases.json', editedCases);
+    const editedCases = '[]\n';
+    tree.write('apps/test-project/evals/agent/cases.yaml', editedCases);
+    const editedConfig = 'tests: file://cases.yaml\n';
+    tree.write(
+      'apps/test-project/evals/agent/promptfooconfig.yaml',
+      editedConfig,
+    );
     const projectJson = tree.read('apps/test-project/project.json', 'utf-8');
-    const evalScript = tree.read(
-      'apps/test-project/scripts/agent/eval.ts',
+    const provider = tree.read(
+      'apps/test-project/scripts/agent/eval-provider.ts',
       'utf-8',
     );
 
     await tsAgentEvalGenerator(tree, { project: 'test-project' });
 
-    expect(tree.read('apps/test-project/evals/agent/cases.json', 'utf-8')).toBe(
+    expect(tree.read('apps/test-project/evals/agent/cases.yaml', 'utf-8')).toBe(
       editedCases,
     );
+    expect(
+      tree.read('apps/test-project/evals/agent/promptfooconfig.yaml', 'utf-8'),
+    ).toBe(editedConfig);
     expect(tree.read('apps/test-project/project.json', 'utf-8')).toBe(
       projectJson,
     );
-    expect(tree.read('apps/test-project/scripts/agent/eval.ts', 'utf-8')).toBe(
-      evalScript,
-    );
+    expect(
+      tree.read('apps/test-project/scripts/agent/eval-provider.ts', 'utf-8'),
+    ).toBe(provider);
   });
 
   it('should add generator metric to app.ts', async () => {

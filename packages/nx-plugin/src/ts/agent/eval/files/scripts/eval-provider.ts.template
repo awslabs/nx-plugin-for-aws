@@ -1,0 +1,127 @@
+// promptfoo provider for <%- agentNameClassName %>. Runs each prompt against the agent
+// in-process and returns its response, with the tools it called in `metadata.toolCalls`.
+import { randomUUID } from 'node:crypto';
+import { AfterToolCallEvent } from '@strands-agents/sdk';
+import type { ApiProvider, ProviderResponse } from 'promptfoo';
+import { runWithSessionId } from '<%- agentConnectionImport %>';
+import { getAgent } from '<%- relativeAgentImport %>/agent<% if (esm) { %>.js<% } %>';
+
+export interface ToolCall {
+  name: string;
+  error?: string;
+}
+
+const envMs = (name: string, fallback: number): number => {
+  const raw = process.env[name];
+  if (!raw) {
+    return fallback;
+  }
+  const value = Number(raw);
+  if (Number.isFinite(value) && value >= 0) {
+    return value;
+  }
+  console.warn(`Ignoring ${name}="${raw}" as it is not a number of milliseconds, using ${fallback}`);
+  return fallback;
+};
+
+const TIMEOUT_MS = envMs('EVAL_TIMEOUT_MS', 60_000);
+// Connected servers started by Nx may not be listening yet, so connection
+// errors are retried until this long after startup.
+const STARTUP_TIMEOUT_MS = envMs('EVAL_STARTUP_TIMEOUT_MS', 30_000);
+const startedAt = Date.now();
+const inStartupWindow = () => Date.now() - startedAt <= STARTUP_TIMEOUT_MS;
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+const isConnectionError = (err: unknown): boolean => {
+  for (let e: any = err, depth = 0; e && depth < 5; e = e.cause, depth++) {
+    if (e.code === 'ECONNREFUSED' || /fetch failed|ECONNREFUSED/.test(String(e.message))) {
+      return true;
+    }
+  }
+  return false;
+};
+
+const withStartupHint = (err: unknown, message: string): string =>
+  isConnectionError(err)
+    ? `${message} (a connected server was not ready within ${STARTUP_TIMEOUT_MS}ms, set EVAL_STARTUP_TIMEOUT_MS to wait longer)`
+    : message;
+
+// AgentCore session ids must be at least 33 characters.
+const newSessionId = () => randomUUID().replaceAll('-', '').padEnd(33, '0');
+
+const invoke = (prompt: string, cancelSignal: AbortSignal) =>
+  runWithSessionId(newSessionId(), async () => {
+    const agent = await getAgent();
+    const toolCalls: ToolCall[] = [];
+    agent.addHook(AfterToolCallEvent, async (event) => {
+      // Tools such as A2A connect on first call, and their errors become tool results.
+      if (
+        event.result.status === 'error' &&
+        isConnectionError(event.error) &&
+        inStartupWindow()
+      ) {
+        await sleep(1_000);
+        event.retry = true;
+        return;
+      }
+      toolCalls.push({
+        name: event.toolUse.name,
+        error:
+          event.result.status === 'error'
+            ? withStartupHint(event.error, event.error?.message ?? 'tool returned an error')
+            : undefined,
+      });
+    });
+    let response = '';
+    for await (const event of agent.stream(prompt, { cancelSignal })) {
+      if (
+        event.type === 'modelStreamUpdateEvent' &&
+        event.event.type === 'modelContentBlockDeltaEvent' &&
+        event.event.delta.type === 'textDelta'
+      ) {
+        response += event.event.delta.text;
+      } else if (event.type === 'modelMessageEvent') {
+        response += '\n';
+      }
+    }
+    return { response: response.trim(), toolCalls };
+  });
+
+// Fails after TIMEOUT_MS and cancels the agent so it stops calling the model and tools.
+const withTimeout = async <T>(run: (cancelSignal: AbortSignal) => Promise<T>): Promise<T> => {
+  const controller = new AbortController();
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      run(controller.signal),
+      new Promise<T>((_, reject) => {
+        timer = setTimeout(() => {
+          controller.abort();
+          reject(new Error(`Timed out after ${TIMEOUT_MS}ms`));
+        }, TIMEOUT_MS);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+};
+
+export default class <%- agentNameClassName %>Provider implements ApiProvider {
+  id = () => '<%- agentNameClassName %>';
+
+  async callApi(prompt: string): Promise<ProviderResponse> {
+    for (;;) {
+      try {
+        const { response, toolCalls } = await withTimeout((cancelSignal) =>
+          invoke(prompt, cancelSignal),
+        );
+        return { output: response, metadata: { toolCalls } };
+      } catch (err) {
+        if (!isConnectionError(err) || !inStartupWindow()) {
+          return { error: withStartupHint(err, (err as Error).message) };
+        }
+        await sleep(1_000);
+      }
+    }
+  }
+}

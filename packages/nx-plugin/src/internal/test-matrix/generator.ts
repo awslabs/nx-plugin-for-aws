@@ -380,6 +380,7 @@ export const internalTestMatrixGenerator = async (
   await tsAgentEvalGenerator(tree, {
     project: 'ts-project',
     agent: 'my-ts-agent',
+    ...defaults,
   });
   // Guard the default agent, which has AgentCore infrastructure.
   await tsAgentGuardrailsGenerator(tree, {
