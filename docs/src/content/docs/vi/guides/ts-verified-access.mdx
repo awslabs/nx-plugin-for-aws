@@ -1,0 +1,104 @@
+---
+title: Verified Access
+description: Đặt cổng AWS Verified Access phía trước REST API riêng tư
+generator: ts#verified-access
+---
+
+import { FileTree } from '@astrojs/starlight/components';
+import Link from '@components/link.astro';
+import RunGenerator from '@components/run-generator.astro';
+import GeneratorParameters from '@components/generator-parameters.astro';
+
+Trình tạo Verified Access làm cho REST API trở thành riêng tư đối với VPC, và đặt một endpoint [AWS Verified Access](https://docs.aws.amazon.com/verified-access/latest/ug/what-is-verified-access.html) (cổng) phía trước nó, trên một tên miền của riêng bạn. API sau đó không có endpoint công khai. Người dùng đăng nhập tại cổng bằng Cognito User Pool của bạn, và cổng áp dụng chính sách [Cedar](https://docs.aws.amazon.com/verified-access/latest/ug/auth-policies.html) trước khi bất kỳ yêu cầu nào đến API, API vẫn kiểm tra quyền ủy quyền của riêng nó.
+
+Cùng với một trang web <Link path="guides/react-website#hosting-through-api-gateway">được lưu trữ thông qua API</Link>, điều này phục vụ cả trang web và API từ cổng, không có endpoint công khai cho cả hai.
+
+## Cách sử dụng
+
+Tạo REST API trước, ví dụ với <Link path="guides/ts-smithy-api">`ts#smithy-api`</Link>, và thêm <Link path="guides/react-website-auth">xác thực</Link> vào trang web của bạn để workspace có User Pool. Sau đó chạy:
+
+<RunGenerator generator="ts#verified-access" requiredParameters={{ apiProject: 'my-api' }} />
+
+### Tùy chọn
+
+<GeneratorParameters generator="ts#verified-access" />
+
+## Đầu ra của trình tạo
+
+Trình tạo thêm một construct vào các construct dùng chung của bạn. Nó chỉ hỗ trợ CDK.
+
+<FileTree>
+
+- packages/common/constructs/src/core
+  - verified-access.ts Cổng, trust provider của nó, Web ACL và bản ghi DNS, và tên miền tùy chỉnh riêng tư mà nó chuyển tiếp đến
+
+</FileTree>
+
+## Cách sử dụng hạ tầng
+
+Thêm cổng vào stack của bạn, sau API. Nó cần một VPC của bạn để tiếp cận API riêng tư, chẳng hạn như một VPC hiện có mà bạn tra cứu:
+
+```diff lang="ts" title="packages/infra/src/stacks/application-stack.ts"
++import { Vpc } from 'aws-cdk-lib/aws-ec2';
++import { HostedZone } from 'aws-cdk-lib/aws-route53';
+ import {
+   MyApi,
+   MyWebsite,
+   UserIdentity,
++  VerifiedAccess,
+ } from '@my-scope/common-constructs';
+
+     const identity = new UserIdentity(this, 'Identity');
+     const api = new MyApi(this, 'MyApi', {
+       integrations: MyApi.defaultIntegrations(this).build(),
+     });
+     api.grantInvokeAccess(identity.identityPool.authenticatedRole);
++    new VerifiedAccess(this, 'Door', {
++      api,
++      identity,
++      vpc: Vpc.fromLookup(this, 'Vpc', { vpcId: 'vpc-0123456789abcdef0' }),
++      hostedZone: HostedZone.fromHostedZoneAttributes(this, 'Zone', {
++        hostedZoneId: 'Z0123456789EXAMPLE',
++        zoneName: 'example.com',
++      }),
++      recordName: 'app',
++    });
+```
+
+Cổng làm cho API trở thành riêng tư đối với một endpoint execute-api (`door.executeApiEndpoint`), và từ chối bất kỳ cuộc gọi nào không được thực hiện thông qua nó. Nó không cho phép gì cả, vì vậy các quyền của chính API vẫn quyết định ai có thể gọi cái gì. Nó trỏ mục nhập của API trong <Link path="guides/react-website#runtime-configuration">cấu hình runtime</Link> tại `https://app.example.com/prod/`, và cho phép đăng nhập quay lại đó.
+
+VPC cần một subnet trong ít nhất một Availability Zone mà endpoint execute-api có thể sử dụng. Trong đó, cổng tạo ra:
+
+- trừ khi bạn truyền một `endpoint`, một endpoint giao diện execute-api, với một security group cho phép HTTPS chỉ từ cổng, vì vậy không có gì khác trong VPC có thể bỏ qua đăng nhập của nó;
+- một security group cho endpoint Verified Access, được phép đến endpoint execute-api trên cổng 443.
+
+Nó cũng tạo ra:
+
+- một chứng chỉ cho `app.example.com`, được xác thực trong hosted zone;
+- một Cognito client của riêng nó, và một OIDC trust provider trên User Pool của bạn;
+- một Verified Access instance, group và endpoint, với access logs và một Web ACL khu vực;
+- một bản ghi CNAME cho `app.example.com`, trỏ đến endpoint;
+- một tên miền tùy chỉnh riêng tư cho stage của API trên `app.example.com`, được tiếp cận thông qua endpoint.
+
+### Chọn VPC
+
+`vpc` là bắt buộc: một VPC hiện có từ `Vpc.fromLookup`, hoặc một VPC mà stack của bạn tạo ra. Nếu nó đã có một endpoint execute-api, truyền nó dưới dạng `endpoint`, và cổng cho phép security group của riêng nó đến nó trên cổng 443 thay vì tạo một cái khác. Một endpoint mà cổng tạo ra có private DNS tắt, vì vậy các cuộc gọi khác đến API Gateway từ VPC không thay đổi.
+
+Theo mặc định, cổng cho phép bất kỳ ai có địa chỉ email mà User Pool đã xác minh. Truyền một Cedar `policyDocument` để thay đổi điều đó, tham chiếu đến các claims của người dùng dưới dạng `context.cognito`.
+
+Điều này hoạt động với một trang web <Link path="guides/react-website#hosting-through-api-gateway">được lưu trữ thông qua API</Link>, mà cổng sau đó phục vụ cùng với API. Mỗi cái thêm câu lệnh riêng của nó vào stack, theo bất kỳ thứ tự nào.
+
+### Lưu ý
+
+- Hosted zone phải là một zone công khai được ủy quyền từ cha mẹ của nó, để ACM có thể xác thực chứng chỉ và trình duyệt có thể phân giải tên miền của cổng.
+- Lần triển khai đầu tiên mất khoảng 20 phút, phần lớn là tạo endpoint Verified Access.
+- Verified Access được tính phí theo giờ cho mỗi application endpoint, cũng như theo GB lưu lượng, cho dù nó có được sử dụng hay không. Xem [Giá AWS Verified Access](https://aws.amazon.com/verified-access/pricing/).
+- Mỗi cổng là một Verified Access instance, và các instance được tính vào [hạn ngạch tài khoản](https://docs.aws.amazon.com/verified-access/latest/ug/verified-access-quotas.html).
+- User Pool yêu cầu MFA theo mặc định, vì vậy người dùng thiết lập nó tại lần đăng nhập đầu tiên tại cổng.
+- Chính sách mặc định từ chối người dùng có địa chỉ email mà User Pool chưa xác minh.
+- API riêng tư chỉ có thể tiếp cận được thông qua VPC endpoint của nó, vì vậy target `serve` của trang web không thể gọi API đã triển khai. Sử dụng <Link path="guides/react-website#dev-target">target `dev`</Link> của nó, chạy máy chủ cục bộ của API.
+- `#fragment` của URL không được gửi đến máy chủ, vì vậy nó bị mất qua đăng nhập của cổng. Đường dẫn và truy vấn được giữ lại.
+- API riêng tư chỉ có thể được ánh xạ đến một tên miền tùy chỉnh riêng tư, mà cổng tạo ra. Vì vậy cổng từ chối, tại synth, một API có tên miền tùy chỉnh công khai hoặc ánh xạ đường dẫn cơ sở của riêng nó.
+- User Pools được giữ lại khi stack bị xóa, và có bật bảo vệ xóa. Xóa chúng bằng tay sau đó.
+- Nếu `UserIdentity`, construct của API hoặc hook `useSigV4` của trang web được tạo bởi phiên bản cũ hơn của plugin, trình tạo dừng lại và đặt tên cho nó. Chạy `nx migrate @aws/nx-plugin`, áp dụng các migration, và chạy lại trình tạo.
+

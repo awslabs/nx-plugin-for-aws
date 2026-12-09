@@ -15,14 +15,17 @@ import {
   runInstall,
   tmpProjPath,
 } from '../utils';
+import { renderIdpPlaceholders, SAMPLE_IDP } from '../utils/idp-placeholders';
 import { runGeneratorMatrix } from './generator-matrix';
+import { serialiseContainerBuilds } from './serial-container-builds';
 
 export const runSmokeTest = async (
   dir: string,
-  pkgMgr: string,
+  pkgMgr: PackageManager,
   onProjectCreate?: (projectRoot: string) => void,
   beforeBuild?: (projectRoot: string) => void | Promise<void>,
   module?: 'esm' | 'cjs',
+  serialContainerBuilds?: boolean,
 ) => {
   const projectRoot = await createTestWorkspace(
     pkgMgr,
@@ -65,11 +68,26 @@ export const runSmokeTest = async (
     opts,
   );
 
-  // Wire up website, cognito and trpc api
+  // Wire up website, cognito and trpc api. The build only synthesises, so the
+  // identity provider gets sample values; cdk-deploy re-renders it with real ones.
   writeFileSync(
     `${opts.cwd}/packages/infra/src/stacks/application-stack.ts`,
+    renderIdpPlaceholders(
+      readFileSync(
+        join(__dirname, '../files/application-stack.ts.template'),
+        'utf-8',
+      ),
+      SAMPLE_IDP,
+    ),
+  );
+
+  // The APIs the matrix generates with `--infra=http-ecs` go in the second CDK
+  // app, which every lane builds (synth plus checkov) and no lane deploys. The
+  // template says why.
+  writeFileSync(
+    `${opts.cwd}/packages/infra-with-stages/src/stacks/application-stack.ts`,
     readFileSync(
-      join(__dirname, '../files/application-stack.ts.template'),
+      join(__dirname, '../files/application-stack-ecs.ts.template'),
       'utf-8',
     ),
   );
@@ -96,6 +114,12 @@ export const runSmokeTest = async (
   // local workspace dependencies), so install again to verify every package
   // manager accepts and resolves what sync wrote.
   await runInstall(opts);
+
+  // Last thing before the build, so nothing the generators, sync or the
+  // installs write can undo it.
+  if (serialContainerBuilds) {
+    serialiseContainerBuilds(projectRoot);
+  }
 
   await runCLI(
     `run-many --target build --all --output-style=stream --skip-nx-cache --verbose`,
@@ -124,6 +148,13 @@ export interface SmokeTestOptions {
    * to exercise the full CommonJS generator matrix.
    */
   module?: 'esm' | 'cjs';
+  /**
+   * Build the workspace's container images one at a time rather than up to
+   * `parallel` of them at once, leaving the rest of the build parallel. Only
+   * the finch lane sets this — see `serial-container-builds.ts` for the
+   * BuildKit export race it avoids.
+   */
+  serialContainerBuilds?: boolean;
 }
 
 export const smokeTest = (
@@ -155,6 +186,7 @@ export const smokeTest = (
         options.onProjectCreate,
         undefined,
         options.module,
+        options.serialContainerBuilds,
       );
     });
   });

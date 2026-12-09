@@ -1261,4 +1261,27 @@ describe('ts#mcp-server generator', () => {
 
     expect(tree.exists('packages/common/constructs')).toBeTruthy();
   });
+
+  it('should bind the HTTP server to loopback unless HOST is set', async () => {
+    await tsMcpServerGenerator(tree, {
+      project: 'test-project',
+      infra: 'none',
+    });
+
+    const http = tree.read('apps/test-project/src/mcp-server/http.ts', 'utf-8');
+    expect(http).toContain("const HOST = process.env.HOST || '127.0.0.1'");
+    expect(http).toContain('app.listen(PORT, HOST,');
+  });
+
+  it('should set HOST=0.0.0.0 in the container image', async () => {
+    await tsMcpServerGenerator(tree, {
+      project: 'test-project',
+      infra: 'agentcore-ecr',
+      iac: 'cdk',
+    });
+
+    expect(
+      tree.read('apps/test-project/src/mcp-server/Dockerfile', 'utf-8'),
+    ).toContain('ENV HOST=0.0.0.0');
+  });
 });

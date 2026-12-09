@@ -368,6 +368,24 @@ describe('tsSmithyApiGenerator', () => {
     expect(devTarget.options.env).toEqual({ LOCAL_DEV: 'true' });
   });
 
+  it('should bind the local server to loopback unless HOST is set', async () => {
+    await tsSmithyApiGenerator(tree, {
+      name: 'test-api',
+      infra: 'rest-lambda',
+      auth: 'iam',
+      iac: 'cdk',
+    });
+
+    const localServer = tree.read(
+      'test-api/backend/src/local-server.ts',
+      'utf-8',
+    );
+    expect(localServer).toContain(
+      "const HOST = process.env.HOST || '127.0.0.1'",
+    );
+    expect(localServer).toContain('server.listen(PORT, HOST)');
+  });
+
   it('should add dependencies to package.json', async () => {
     await tsSmithyApiGenerator(tree, {
       name: 'test-api',

@@ -25,7 +25,7 @@ export default {
             lineStart: ' * ',
             blockEnd: ' */',
           },
-          '**/*.{py,sh}': { blockStart: '# ', lineStart: '# ', blockEnd: '# ' },
+          '**/*.{py,sh}': { blockStart: '#', lineStart: '# ', blockEnd: '#' },
         },
         exclude: ['e2e/src/linked-templates/**/*'],
       },

@@ -167,15 +167,21 @@ AG-UI 代理可以使用 <Link path="/guides/connection/react-agui">`connection`
 
 <Tabs syncKey="agent-framework">
 <TabItem label="Strands" _filter={{ framework: 'strands' }}>
-```python title="packages/my-project/my_module/agent/agent.py" {16-20,32}
+```python title="packages/my-project/my_module/agent/agent.py" {22-26,38}
 from contextlib import contextmanager
+from datetime import UTC, datetime
 
 from strands import Agent, tool
 from strands.hooks import HookCallback, HookProvider
-from strands_tools import current_time
 from my_scope_agent_connection import log_model_errors, log_tool_errors
 
 from .session import get_session_manager
+
+
+@tool
+def current_time() -> str:
+    """Get the current date and time in UTC (ISO 8601)."""
+    return datetime.now(UTC).isoformat()
 
 
 @tool
@@ -248,10 +254,10 @@ def get_agent():
 
 <Tabs syncKey="agent-framework">
 <TabItem label="Strands" _filter={{ framework: 'strands' }}>
-Strands 通过 `strands-agents-tools` 包提供了一系列预构建工具，生成器已将其添加到您项目的 `pyproject.toml` 中。导入您想要的工具并将它们添加到 `get_agent()`：
+Strands SDK 在 `strands.vended_tools` 中包含预构建工具，因此它们不需要额外的包。导入您想要的工具并将它们添加到 `get_agent()`：
 
 ```python title="packages/my-project/my_module/agent/agent.py" {1,11}
-from strands_tools import current_time, file_read, http_request
+from strands.vended_tools import http_request, read
 
 # ...
 
@@ -261,11 +267,13 @@ def get_agent():
         name="MyAgent",
         description="MyAgent Strands Agent",
         system_prompt="You are a helpful assistant.",
-        tools=[current_time, file_read, http_request],
+        tools=[current_time, read, http_request],
         hooks=AGENT_HOOKS,
         session_manager=get_session_manager(),
     )
 ```
+
+此列表中的 `current_time` 工具是生成器在 `agent.py` 中定义的工具。当模型需要日期或时间时会调用它，它返回当前的 UTC 时间。生成器不会将已弃用的 `strands-agents-tools` 包添加到 `pyproject.toml` 中：从 0.9.0 版本开始，导入其任何工具都会引发 `ImportError`。如果您的项目已经列出了它，请将其固定在 0.9 以下，或者如果您不使用它则将其删除。[Strands 迁移指南](https://strandsagents.com/docs/user-guide/migrate/strands-agents-tools/)列出了其每个工具的替代品。
 </TabItem>
 <TabItem label="LangChain" _filter={{ framework: 'langchain' }}>
 LangChain 提供了一个庞大的[工具和集成](https://docs.langchain.com/oss/python/integrations/tools)生态系统，每个都分布在自己的包中。生成器不会添加这些，因此请先安装您需要的那个 — 例如 `langchain-community`，下面的搜索工具来自该包：
@@ -466,8 +474,10 @@ FastAPI 中有一个[原生支持的开放功能请求](https://github.com/fasta
 
 生成的 `main.py` 公开了一个通过服务器发送事件（SSE）流式传输 [AG-UI](https://docs.ag-ui.com/) 事件的单个 POST 端点，以及用于 AgentCore 运行时健康检查的 `/ping`。连接取决于框架：
 
-- **Strands**：将您的 `Agent` 包装在 `ag_ui_strands.StrandsAgent` 中，在 FastAPI `lifespan` 处理程序内构建（因此构建发生在容器/会话启动时而不是导入时），并从手工编写的 FastAPI `/invocations` 循环中提供服务。
-- **LangChain**：将编译的图包装在 `ag_ui_langgraph.LangGraphAgent` 中，以相同的方式在 `lifespan` 内构建，并从手工编写的 FastAPI `/invocations` 循环中提供服务。
+- **Strands**：将您的 `Agent` 包装在 `ag_ui_strands.StrandsAgent` 中，在第一个需要它的请求时构建，并从手工编写的 FastAPI `/invocations` 循环中提供服务。
+- **LangChain**：将编译的图包装在 `ag_ui_langgraph.LangGraphAgent` 中，以相同的方式构建，并从手工编写的 FastAPI `/invocations` 循环中提供服务。
+
+构建代理会读取运行时配置，而 AgentCore 在创建读取它的运行时之后发布该配置，因此构建被推迟到第一个请求，而不是在进程启动时运行。因此，`/ping` 在代理存在之前就会响应，并且只有成功的构建才会被缓存：构建代理失败的请求会报告 AG-UI `RUN_ERROR`，下一个请求会再次尝试。
 
 大多数用户不需要修改此文件 — 编辑 `agent.py` 以更改工具或系统提示。
 

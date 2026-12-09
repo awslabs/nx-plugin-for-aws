@@ -11,6 +11,7 @@ import {
 } from '../../sdk/connection.js';
 import { greengrassComponentGenerator } from '../../sdk/greengrass.js';
 import { licenseGenerator } from '../../sdk/license.js';
+import { observabilityLangfuseGenerator } from '../../sdk/observability.js';
 import {
   type PyAgentGeneratorSchema,
   type PyApiGeneratorSchema,
@@ -18,6 +19,7 @@ import {
   pyAgentGenerator,
   pyAgentGuardrailsGenerator,
   pyApiGenerator,
+  pyContainerGenerator,
   pyDynamoDBGenerator,
   pyLambdaFunctionGenerator,
   pyMcpServerGenerator,
@@ -35,6 +37,7 @@ import {
   tsAgentGenerator,
   tsAgentGuardrailsGenerator,
   tsApiGenerator,
+  tsContainerGenerator,
   tsDcrProxyGenerator,
   tsDocsGenerator,
   tsDynamoDBGenerator,
@@ -52,6 +55,7 @@ import {
 import { installDependencies } from '../../utils/install.js';
 import { toSnakeCase } from '../../utils/names.js';
 import { getNpmScope, getNpmScopePrefix } from '../../utils/npm-scope.js';
+import { assertSupportedNxVersion } from '../../utils/nx-version.js';
 import type { InternalTestMatrixGeneratorSchema } from './schema';
 
 /**
@@ -79,6 +83,8 @@ export const internalTestMatrixGenerator = async (
   tree: Tree,
   options: InternalTestMatrixGeneratorSchema = {},
 ): Promise<GeneratorCallback> => {
+  assertSupportedNxVersion(tree);
+  const iac = options.infra ?? 'cdk';
   const preferInstallDependencies = options.preferInstallDependencies ?? false;
   const defaults = { preferInstallDependencies };
   const projectDefaults = { ...defaults, directory: 'packages' };
@@ -92,7 +98,7 @@ export const internalTestMatrixGenerator = async (
   // The infrastructure project every other generator deploys into. Which
   // generator owns it depends on the workspace's IaC provider, so the caller
   // asks for the one matching the workspace it created.
-  if (options.infra === 'terraform') {
+  if (iac === 'terraform') {
     await terraformProjectGenerator(tree, {
       name: 'infra',
       type: 'application',
@@ -133,6 +139,7 @@ export const internalTestMatrixGenerator = async (
     cognitoDomain: 'test-no-router',
     allowSignup: true,
     iac: 'inherit',
+    federation: 'oidc',
     ...defaults,
   });
 
@@ -207,6 +214,16 @@ export const internalTestMatrixGenerator = async (
   for (const api of pyApis) {
     await pyApiGenerator(tree, { ...api, ...projectDefaults });
   }
+
+  // No `http-ecs` API here for either framework, deliberately. This
+  // generator's workspace is what the migrate lane upgrades on every release
+  // hop, and `http-ecs` is documented as output that may change between
+  // releases with no migration to carry a workspace across. Its per-API file
+  // and the core construct are both vended `KeepExisting`, so a later template
+  // change would fail that lane with no migration to point at.
+  // `e2e/src/smoke-tests/generator-matrix.ts` generates both instead, where
+  // they are built, synthesised and scanned but never migrated. Add them here
+  // once the option is stable.
 
   // Library projects hosting the components below, each with a lambda function.
   await pyProjectGenerator(tree, {
@@ -412,6 +429,31 @@ export const internalTestMatrixGenerator = async (
   for (const agent of pyAgents) {
     await pyAgentGenerator(tree, { ...agent, ...defaults });
   }
+  if (iac === 'cdk') {
+    await pyProjectGenerator(tree, {
+      name: 'py-langfuse-project',
+      type: 'application',
+      ...projectDefaults,
+    });
+    await pyAgentGenerator(tree, {
+      project: py('py-langfuse-project'),
+      framework: 'strands',
+      protocol: 'http',
+      infra: 'agentcore',
+      iac: 'cdk',
+      auth: 'iam',
+      session: 'in-memory',
+      ...defaults,
+    });
+    await observabilityLangfuseGenerator(tree, {
+      project: py('py-langfuse-project'),
+      host: 'https://langfuse.example.com',
+      secretArn:
+        'arn:aws:secretsmanager:us-east-1:123456789012:secret:langfuse-abcdef',
+      ...defaults,
+    });
+    // The application stack does not instantiate this build-only agent.
+  }
   // Guard the default Python agent, which has AgentCore infrastructure.
   await pyAgentGuardrailsGenerator(tree, {
     project: 'py_project',
@@ -476,6 +518,27 @@ export const internalTestMatrixGenerator = async (
     infra: 'agentcore',
     iac: 'inherit',
     ...projectDefaults,
+  });
+
+  // Container services on ECS, one per language.
+  //
+  // The TypeScript one pins ARM64 and the Python one takes the default, which
+  // is the runner's own architecture: between them one image of each
+  // architecture is built and scanned, the same split `generator-matrix.ts`
+  // uses. Pinning one also keeps this generator's output from depending
+  // entirely on the host it runs on.
+  await tsContainerGenerator(tree, {
+    project: 'ts-project',
+    name: 'my-ts-container',
+    iac: 'inherit',
+    architecture: 'ARM64',
+    ...defaults,
+  });
+  await pyContainerGenerator(tree, {
+    project: 'py_project',
+    name: 'my-py-container',
+    iac: 'inherit',
+    ...defaults,
   });
 
   // Databases — DynamoDB, plus Aurora across both engines and ORMs.

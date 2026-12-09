@@ -21,6 +21,7 @@ import {
   AuthorizationType,
   LambdaIntegration,
   CognitoUserPoolsAuthorizer,
+  RestApiProps as ApiGatewayRestApiProps,
 } from 'aws-cdk-lib/aws-apigateway';
 import { Aspects, Duration } from 'aws-cdk-lib';
 import {
@@ -66,6 +67,17 @@ export interface TestApiProps<
    * @default true
    */
   enableWaf?: boolean;
+  /**
+   * The API's endpoint type, for example PRIVATE with the VPC endpoints that may reach it.
+   *
+   * @default a regional endpoint
+   */
+  endpointConfiguration?: ApiGatewayRestApiProps['endpointConfiguration'];
+  /**
+   * A resource policy that replaces the default one, for example to admit only calls
+   * through a VPC endpoint.
+   */
+  policy?: ApiGatewayRestApiProps['policy'];
 }
 
 /**
@@ -214,8 +226,9 @@ import { RuntimeConfig } from '../../core/runtime-config.js';
 import {
   AuthorizationType,
   LambdaIntegration,
+  RestApiProps as ApiGatewayRestApiProps,
 } from 'aws-cdk-lib/aws-apigateway';
-import { Aspects, Duration } from 'aws-cdk-lib';
+import { Aspects, Duration, Stack, Token, TokenComparison } from 'aws-cdk-lib';
 import {
   PolicyDocument,
   PolicyStatement,
@@ -254,6 +267,17 @@ export interface TestApiProps<
    * @default true
    */
   enableWaf?: boolean;
+  /**
+   * The API's endpoint type, for example PRIVATE with the VPC endpoints that may reach it.
+   *
+   * @default a regional endpoint
+   */
+  endpointConfiguration?: ApiGatewayRestApiProps['endpointConfiguration'];
+  /**
+   * A resource policy that replaces the default one, for example to admit only calls
+   * through a VPC endpoint.
+   */
+  policy?: ApiGatewayRestApiProps['policy'];
 }
 
 /**
@@ -387,20 +411,33 @@ export class TestApi<
     // Here we grant grantee permission to call the api.
     // Machine to machine fine-grained access can be defined here using more specific principals (eg roles or
     // users) and resources (eg which api paths may be invoked by which principal) if required.
-    this.api.addToResourcePolicy(
-      new PolicyStatement({
-        effect: Effect.ALLOW,
-        principals: [grantee.grantPrincipal],
-        actions: ['execute-api:Invoke'],
-        resources: ['execute-api:/*'],
-      }),
-    );
-
-    Grant.addToPrincipal({
+    const grant = Grant.addToPrincipal({
       grantee,
       actions: ['execute-api:Invoke'],
       resourceArns: [this.api.arnForExecuteApi('*', '/*', '*')],
     });
+
+    // The principal's own policy is enough when it is known to be in this account: the
+    // same account, or the same unresolved account token as this stack's. A principal whose
+    // policy cannot be changed, or whose account may differ (another token, say from a
+    // parameter), also needs the resource policy.
+    const { principalAccount } = grantee.grantPrincipal;
+    const stackAccount = Stack.of(this).account;
+    const sameAccount =
+      !!principalAccount &&
+      (principalAccount === stackAccount ||
+        Token.compareStrings(principalAccount, stackAccount) ===
+          TokenComparison.SAME);
+    if (!grant.success || !sameAccount) {
+      this.api.addToResourcePolicy(
+        new PolicyStatement({
+          effect: Effect.ALLOW,
+          principals: [grantee.grantPrincipal],
+          actions: ['execute-api:Invoke'],
+          resources: ['execute-api:/*'],
+        }),
+      );
+    }
   }
 }
 "
@@ -416,7 +453,7 @@ terraform {
   required_providers {
     aws = {
       source  = "hashicorp/aws"
-      version = "6.72.0"
+      version = "6.75.0"
     }
     random = {
       source  = "hashicorp/random"
@@ -732,7 +769,7 @@ exports[`tsSmithyApiGenerator > should generate smithy ts api with Terraform pro
     }
     aws = {
       source  = "hashicorp/aws"
-      version = "6.72.0"
+      version = "6.75.0"
     }
     random = {
       source  = "hashicorp/random"
@@ -2108,6 +2145,7 @@ import { Service } from './service.js';
 import { getTestApiServiceHandler } from './generated/ssdk/index.js';
 
 const PORT = 3001;
+const HOST = process.env.HOST || '127.0.0.1';
 
 const tracer = new Tracer();
 const logger = new Logger();
@@ -2138,8 +2176,8 @@ const server = createServer(async function (
   return writeResponse(httpResponse, res);
 });
 
-server.listen(PORT);
-console.log(\`Started server on port \${PORT}...\`);
+server.listen(PORT, HOST);
+console.log(\`Started server on \${HOST}:\${PORT}...\`);
 "
 `;
 
@@ -2176,7 +2214,7 @@ exports[`tsSmithyApiGenerator > should generate smithy ts api with default optio
           "shx rm -rf dist/{projectRoot}/build",
           "shx rm -rf dist/{projectRoot}/smithy",
           "shx mkdir -p dist/{projectRoot}/build",
-          "npx -y mise@2026.11.4 exec smithy@1.74.1 -- smithy build -c {projectRoot}/smithy-build.json --output dist/{projectRoot}/smithy",
+          "npx -y mise@2026.12.3 exec smithy@1.75.1 -- smithy build -c {projectRoot}/smithy-build.json --output dist/{projectRoot}/smithy",
           "shx mkdir -p dist/{projectRoot}/build/openapi",
           "shx cp \\"dist/{projectRoot}/smithy/source/openapi/*.openapi.json\\" dist/{projectRoot}/build/openapi/openapi.json"
         ],
@@ -2317,7 +2355,7 @@ terraform {
   required_providers {
     aws = {
       source  = "hashicorp/aws"
-      version = "6.72.0"
+      version = "6.75.0"
     }
     random = {
       source  = "hashicorp/random"
@@ -2630,7 +2668,7 @@ output "waf_web_acl_arn" {
     }
     aws = {
       source  = "hashicorp/aws"
-      version = "6.72.0"
+      version = "6.75.0"
     }
     random = {
       source  = "hashicorp/random"
@@ -3692,7 +3730,7 @@ terraform {
   required_providers {
     aws = {
       source  = "hashicorp/aws"
-      version = "6.72.0"
+      version = "6.75.0"
     }
     random = {
       source  = "hashicorp/random"
@@ -4005,7 +4043,7 @@ output "waf_web_acl_arn" {
     }
     aws = {
       source  = "hashicorp/aws"
-      version = "6.72.0"
+      version = "6.75.0"
     }
     random = {
       source  = "hashicorp/random"
@@ -5056,7 +5094,7 @@ exports[`tsSmithyApiGenerator > terraform iac > should generate terraform with c
     }
     aws = {
       source  = "hashicorp/aws"
-      version = "6.72.0"
+      version = "6.75.0"
     }
     random = {
       source  = "hashicorp/random"

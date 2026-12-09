@@ -41,7 +41,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
       - name: Detect docs only change
@@ -74,6 +74,8 @@ jobs:
         with:
           name: build-artifact
           path: dist
+          # Keep dotfile templates (.dockerignore, .gitignore, .gitkeep).
+          include-hidden-files: true
   build:
     name: Build
     runs-on: codebuild-nx-plugin-for-aws-runner-${{ github.run_id }}-${{ github.run_attempt }}-xlarge
@@ -89,6 +91,16 @@ jobs:
           setup-terraform: "false"
       - name: Lint
         run: pnpm nx run-many --target lint --all --output-style=stream
+      # Nx skips a target's sync generators when CI is set, so the lint run above
+      # never applies the license#sync generator registered on it. Without this
+      # step, drifted license headers reach main.
+      - name: Check Sync
+        run: pnpm nx sync:check
+      # The e2e specs are not covered by any other check: `lint` is biome only,
+      # and the smoke tests run through vitest, which strips types rather than
+      # checking them.
+      - name: Type Check e2e
+        run: pnpm nx run @aws/nx-plugin-e2e:typecheck --output-style=stream
       - name: Docs Unit Tests
         run: pnpm nx run docs:test --output-style=stream
       - name: Build docs
@@ -144,6 +156,10 @@ jobs:
           - smoke_test: create-workspace
             size: large
           - smoke_test: dungeon-adventure
+            size: large
+          - smoke_test: dungeon-dice
+            size: large
+          - smoke_test: greengrass-tutorial
             size: large
           - smoke_test: terraform
             size: xlarge

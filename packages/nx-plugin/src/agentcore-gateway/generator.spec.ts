@@ -22,6 +22,23 @@ describe('agentcore-gateway generator', () => {
   });
 
   describe('common behaviour', () => {
+    it.each(['mcp', 'http'] as const)(
+      'binds the %s local gateway to loopback unless HOST is set',
+      async (protocol) => {
+        await agentcoreGatewayGenerator(tree, {
+          name: 'my-gateway',
+          iac: 'cdk',
+          protocol,
+        });
+
+        const localDev = tree.read('packages/my-gateway/local-dev.ts', 'utf-8');
+        expect(localDev).toContain(
+          "const HOST = process.env.HOST || '127.0.0.1'",
+        );
+        expect(localDev).toContain('app.listen(PORT, HOST,');
+      },
+    );
+
     it('scaffolds the project with policies and a dev aggregator', async () => {
       await agentcoreGatewayGenerator(tree, {
         name: 'my-gateway',

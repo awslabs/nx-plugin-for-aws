@@ -5,6 +5,7 @@ from bedrock_agentcore.runtime.models import PingStatus
 from pydantic import BaseModel, Field
 from <%- agentConnectionModuleName %> import get_current_session_id, session_id_context
 
+from .agent import get_cached_agent
 from .init import JsonStreamingResponse, app
 from .middleware.session_id_middleware import SessionIdMiddleware
 
@@ -28,13 +29,13 @@ def _text(content) -> str:
     )
 
 
-async def handle_invoke(input: InvokeInput, session_id: str):
+async def handle_invoke(agent, input: InvokeInput, session_id: str):
     """Streaming handler for agent invocation"""
     # The session id is the LangGraph thread id, so the checkpointer keeps memory per session.
     config = {"configurable": {"thread_id": session_id}}
     # Re-bind the session: the streaming body runs outside the middleware scope.
     with session_id_context(session_id):
-        stream = app.state.graph.astream(
+        stream = agent.astream(
             {"messages": [{"role": "user", "content": input.prompt}]},
             config,
             stream_mode="messages",
@@ -53,7 +54,9 @@ async def handle_invoke(input: InvokeInput, session_id: str):
 async def invoke(input: InvokeInput) -> JsonStreamingResponse:
     """Entry point for agent invocation"""
     session_id = get_current_session_id() or str(uuid.uuid4())
-    return JsonStreamingResponse(handle_invoke(input, session_id))
+    # The agent is resolved here, before the response starts streaming, so a
+    # failure to build it answers with an error rather than a truncated stream.
+    return JsonStreamingResponse(handle_invoke(get_cached_agent(), input, session_id))
 
 
 app.add_middleware(SessionIdMiddleware)

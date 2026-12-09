@@ -4,14 +4,12 @@
  */
 import { defineConfig } from 'vitest/config';
 
-import { nxViteTsPaths } from '@nx/vite/plugins/nx-tsconfig-paths.plugin';
-import { nxCopyAssetsPlugin } from '@nx/vite/plugins/nx-copy-assets.plugin';
-
 export default defineConfig({
+  resolve: {
+    tsconfigPaths: true,
+  },
   root: __dirname,
   cacheDir: '../../node_modules/.vite/packages/nx-plugin',
-
-  plugins: [nxViteTsPaths(), nxCopyAssetsPlugin(['*.md'])],
 
   // Uncomment this if you are using workers.
   // worker: {
@@ -28,7 +26,10 @@ export default defineConfig({
     globals: true,
     environment: 'jsdom',
     include: ['src/**/*.{test,spec}.{js,mjs,cjs,ts,mts,cts,jsx,tsx}'],
-    setupFiles: ['src/utils/mock-project-graph.ts'],
+    setupFiles: [
+      'src/utils/mock-project-graph.ts',
+      'aws-cdk-lib/testhelpers/jest-autoclean',
+    ],
     globalSetup: ['src/utils/test/warm-python-cache.ts'],
     reporters: ['default'],
     coverage: {

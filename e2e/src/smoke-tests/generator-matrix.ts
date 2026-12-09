@@ -38,7 +38,8 @@ export const runGeneratorMatrix = async (
   callerOpts: RunCliOpts,
   {
     preferInstallDependencies = false,
-  }: { preferInstallDependencies?: boolean } = {},
+    iac = 'cdk',
+  }: { preferInstallDependencies?: boolean; iac?: 'cdk' | 'terraform' } = {},
 ) => {
   const deferFlag = preferInstallDependencies
     ? ''
@@ -67,7 +68,7 @@ export const runGeneratorMatrix = async (
     opts,
   );
   await runCLI(
-    `generate @aws/nx-plugin:ts#website#auth --project=@e2e-test/website-no-router --cognitoDomain=test-no-router --no-interactive${deferFlag}`,
+    `generate @aws/nx-plugin:ts#website#auth --project=@e2e-test/website-no-router --cognitoDomain=test-no-router --federation=oidc --no-interactive${deferFlag}`,
     opts,
   );
 
@@ -131,6 +132,25 @@ export const runGeneratorMatrix = async (
     `generate @aws/nx-plugin:py#api --name=py-api-custom-http --infra=http-lambda --auth=custom --no-interactive${deferFlag}`,
     opts,
   );
+
+  // APIs hosted as container services on Amazon ECS, one per framework. Only
+  // the CDK provider implements `http-ecs`. Nothing beyond `--infra` is
+  // passed: the integration pattern defaults to `shared` for this infra, and
+  // the lane covers that default being resolved by the generator rather than
+  // by the caller. `infra-with-stages`, the second CDK app, instantiates both,
+  // so the build synthesises their load balancers and checkov scans them
+  // without `cdk-deploy` deploying them
+  // (`../files/application-stack-ecs.ts.template`).
+  if (iac === 'cdk') {
+    await runCLI(
+      `generate @aws/nx-plugin:ts#api --name=my-api-ecs --infra=http-ecs --no-interactive${deferFlag}`,
+      opts,
+    );
+    await runCLI(
+      `generate @aws/nx-plugin:py#api --name=py-api-ecs --infra=http-ecs --no-interactive${deferFlag}`,
+      opts,
+    );
+  }
 
   // Python project + lambda function.
   await runCLI(
@@ -239,6 +259,22 @@ export const runGeneratorMatrix = async (
     `generate @aws/nx-plugin:ts#agent#guardrails --project=ts-project --agent=agent --no-interactive`,
     opts,
   );
+  // Container services on ECS, one per language. Each is the source of its
+  // language's data connections.
+  //
+  // The TypeScript one pins ARM64 and the Python one takes the default, which
+  // is the runner's own architecture: between them one image of each
+  // architecture is built, bundled and scanned on every lane that generates
+  // this matrix. CI runners are x86_64 and `init-monorepo` registers the QEMU
+  // handlers the ARM64 build needs.
+  await runCLI(
+    `generate @aws/nx-plugin:ts#container --project=ts-project --name=my-ts-container --architecture=ARM64 --no-interactive${deferFlag}`,
+    opts,
+  );
+  await runCLI(
+    `generate @aws/nx-plugin:py#container --project=py_project --name=my-py-container --no-interactive${deferFlag}`,
+    opts,
+  );
   await runCLI(
     `generate @aws/nx-plugin:ts#agent#eval --project=ts-project --agent=my-ts-agent --no-interactive`,
     opts,
@@ -269,6 +305,22 @@ export const runGeneratorMatrix = async (
     `generate @aws/nx-plugin:py#agent --project=py_langchain_project --name=my-py-langchain-a2a-agent --framework=langchain --protocol=a2a --infra=agentcore --no-interactive${deferFlag}`,
     opts,
   );
+
+  if (iac === 'cdk') {
+    await runCLI(
+      `generate @aws/nx-plugin:py#project --name=py-langfuse-project --type=application --no-interactive${deferFlag}`,
+      opts,
+    );
+    await runCLI(
+      `generate @aws/nx-plugin:py#agent --project=py_langfuse_project --framework=strands --protocol=http --infra=agentcore --iac=cdk --auth=iam --session=in-memory --no-interactive${deferFlag}`,
+      opts,
+    );
+    await runCLI(
+      `generate @aws/nx-plugin:observability#langfuse --project=py_langfuse_project --host=https://langfuse.example.com --secretArn=arn:aws:secretsmanager:us-east-1:123456789012:secret:langfuse-abcdef --no-interactive${deferFlag}`,
+      opts,
+    );
+    // The application stack does not instantiate this build-only agent.
+  }
 
   // Website <-> FastAPI connection
   await runCLI(
@@ -534,6 +586,25 @@ export const runGeneratorMatrix = async (
   );
   await runCLI(
     `generate @aws/nx-plugin:connection --sourceProject=py_project --sourceComponent=my-mcp-server --targetProject=py_postgres_db --no-interactive${deferFlag}`,
+    opts,
+  );
+
+  // Container service connections: each service -> its language's rdb and
+  // DynamoDB project.
+  await runCLI(
+    `generate @aws/nx-plugin:connection --sourceProject=ts-project --sourceComponent=my-ts-container --targetProject=postgres-db --no-interactive${deferFlag}`,
+    opts,
+  );
+  await runCLI(
+    `generate @aws/nx-plugin:connection --sourceProject=py_project --sourceComponent=my-py-container --targetProject=py_postgres_db --no-interactive${deferFlag}`,
+    opts,
+  );
+  await runCLI(
+    `generate @aws/nx-plugin:connection --sourceProject=ts-project --sourceComponent=my-ts-container --targetProject=@e2e-test/my-table --no-interactive${deferFlag}`,
+    opts,
+  );
+  await runCLI(
+    `generate @aws/nx-plugin:connection --sourceProject=py_project --sourceComponent=my-py-container --targetProject=my_py_table --no-interactive${deferFlag}`,
     opts,
   );
 

@@ -18,21 +18,45 @@ export interface VersionHold<Name extends IVersionedDep = IVersionedDep> {
   liftWhen: string;
 }
 
+const ADOT_DEPENDENCY_LIFT_WHEN =
+  'the vended ADOT distribution stops requiring these packages at an exact version, since a vended pin that differs from the one ADOT requires makes every generated pyproject.toml unsatisfiable';
+
 /** Python pins the version update keeps at their current version. */
 export const PY_VERSION_HOLDS: readonly VersionHold<IPyDepVersion>[] = [
+  {
+    name: 'opentelemetry-api',
+    reason: 'the generated ADOT distribution requires opentelemetry-api 1.45.2',
+    liftWhen: ADOT_DEPENDENCY_LIFT_WHEN,
+  },
+  {
+    name: 'opentelemetry-exporter-otlp-proto-http',
+    reason:
+      'the generated ADOT distribution requires opentelemetry-exporter-otlp-proto-http 1.45.2',
+    liftWhen: ADOT_DEPENDENCY_LIFT_WHEN,
+  },
+  {
+    name: 'opentelemetry-propagator-aws-xray',
+    reason:
+      'the generated ADOT distribution requires opentelemetry-propagator-aws-xray 1.0.2',
+    liftWhen: ADOT_DEPENDENCY_LIFT_WHEN,
+  },
+  {
+    name: 'opentelemetry-sdk',
+    reason: 'the generated ADOT distribution requires opentelemetry-sdk 1.45.2',
+    liftWhen: ADOT_DEPENDENCY_LIFT_WHEN,
+  },
+  {
+    name: 'opentelemetry-sdk-extension-aws',
+    reason:
+      'the generated ADOT distribution requires opentelemetry-sdk-extension-aws 2.1.0',
+    liftWhen: ADOT_DEPENDENCY_LIFT_WHEN,
+  },
   {
     name: 'ty',
     reason:
       'ty is 0.x and its releases add diagnostics that fail the vended Python templates',
     liftWhen:
       'a newer ty has been checked against all vended Python templates (run the py-client, py#dynamodb and other Python-typecheck specs with it)',
-  },
-  {
-    name: 'strands-agents-tools',
-    reason:
-      'strands-agents-tools 0.9.0 removed current_time, which the vended py#agent strands template imports and passes as a tool',
-    liftWhen:
-      'the py#agent strands template injects the current time with ContextInjector and a migration moves existing agent.py files off current_time',
   },
 ];
 

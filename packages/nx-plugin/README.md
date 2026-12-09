@@ -96,14 +96,16 @@ pnpm nx g @aws/nx-plugin:ts#infra
 | `ts#rdb`               | Relational databases with Aurora RDS                                                                                                     |
 | `ts#dynamodb`          | Type-safe DynamoDB single-table design (TypeScript, ElectroDB)                                                                           |
 | `ts#website`           | React app (Vite)                                                                                                                         |
-| `ts#website#auth`      | Add Cognito auth to a website                                                                                                            |
+| `ts#website#auth`      | Add Cognito auth to a website, optionally with OIDC federation                                                                           |
 | `ts#infra`             | AWS CDK infrastructure project                                                                                                           |
 | `ts#lambda-function`   | TypeScript Lambda with type-safe event sources                                                                                           |
 | `ts#mcp-server`        | MCP server (TypeScript)                                                                                                                  |
 | `ts#dcr-proxy`         | OAuth DCR proxy construct for Cognito-authenticated MCP servers                                                                          |
+| `ts#verified-access`   | AWS Verified Access door in front of a private REST API (experimental)                                                                   |
 | `ts#agent`             | [Strands Agent](https://strandsagents.com/) (TypeScript)                                                                                 |
 | `ts#agent#eval`        | Evaluation harness for a TypeScript Agent (experimental)                                                                                 |
 | `ts#agent#guardrails` | Amazon Bedrock Guardrail for a TypeScript Agent (experimental)                                                                          |
+| `ts#container`         | Containerised service on Amazon ECS (Fargate), private, with no load balancer or API (TypeScript) (experimental) |
 | `ts#nx-generator`      | Nx generator scaffold                                                                                                                    |
 | `ts#docs`              | Documentation site (Astro + Starlight)                                                                                                   |
 | `smithy#project`       | Smithy model project — a service model, or a shape library shared between Smithy projects                                                |
@@ -115,9 +117,11 @@ pnpm nx g @aws/nx-plugin:ts#infra
 | `py#mcp-server`        | MCP server (Python)                                                                                                                      |
 | `py#agent`             | [Strands Agent](https://strandsagents.com/) (Python)                                                                                     |
 | `py#agent#guardrails`  | Amazon Bedrock Guardrail for a Python Agent (experimental)                                                                               |
+| `py#container`         | Containerised service on Amazon ECS (Fargate), private, with no load balancer or API (Python) (experimental) |
 | `agentcore-gateway`    | [AgentCore Gateway](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/gateway.html) project                                  |
 | `greengrass#component` | [AWS IoT Greengrass](https://docs.aws.amazon.com/greengrass/v2/developerguide/) v2 component for Python or TypeScript (experimental) |
 | `agentcore-harness`    | [AgentCore Harness](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/harness.html) agent loop (experimental)                |
+| `observability#langfuse` | Langfuse trace export for Python Strands HTTP agents on AgentCore zip with CDK (experimental)                                             |
 | `connection`           | Connect projects together (e.g. frontend to API)                                                                                         |
 | `terraform#project`    | Terraform project                                                                                                                        |
 | `license`              | Manage LICENSE files and source headers                                                                                                  |

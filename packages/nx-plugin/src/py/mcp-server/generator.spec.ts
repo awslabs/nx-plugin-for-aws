@@ -156,7 +156,7 @@ dev-dependencies = []
       'nx:run-commands',
     );
     expect(projectConfig.targets['mcp-server-serve'].options.commands).toEqual([
-      'uv run uvicorn --reload proj_test_project.mcp_server.http:app --host 0.0.0.0 --port 8000',
+      'uv run uvicorn --reload proj_test_project.mcp_server.http:app --port 8000',
     ]);
 
     expect(projectConfig.targets['mcp-server-inspect']).toBeDefined();
@@ -1181,4 +1181,65 @@ dev-dependencies = []
 
     expect(tree.exists('packages/common/constructs')).toBeTruthy();
   });
+
+  it('should serve on loopback locally unless HOST is set', async () => {
+    await pyMcpServerGenerator(tree, {
+      project: 'test-project',
+      infra: 'none',
+    });
+
+    const projectConfig = JSON.parse(
+      tree.read('apps/test-project/project.json', 'utf-8'),
+    );
+    for (const target of ['mcp-server-serve', 'mcp-server-dev']) {
+      expect(projectConfig.targets[target].options.commands).toEqual([
+        'uv run uvicorn --reload proj_test_project.mcp_server.http:app --port 8000',
+      ]);
+    }
+    expect(
+      tree.read(
+        'apps/test-project/proj_test_project/mcp_server/server.py',
+        'utf-8',
+      ),
+    ).toContain('host=os.environ.get("HOST", "127.0.0.1")');
+  });
+
+  it('should set HOST=0.0.0.0 in the container image', async () => {
+    await pyMcpServerGenerator(tree, {
+      project: 'test-project',
+      infra: 'agentcore-ecr',
+      iac: 'cdk',
+    });
+
+    expect(
+      tree.read(
+        'apps/test-project/proj_test_project/mcp_server/Dockerfile',
+        'utf-8',
+      ),
+    ).toContain('ENV HOST=0.0.0.0');
+  });
+
+  it.each([
+    [
+      'cdk',
+      'packages/common/constructs/src/app/mcp-servers/test-project-mcp-server/test-project-mcp-server.ts',
+      "HOST: '0.0.0.0'",
+    ],
+    [
+      'terraform',
+      'packages/common/terraform/src/app/mcp-servers/test-project-mcp-server/test-project-mcp-server.tf',
+      'HOST                  = "0.0.0.0"',
+    ],
+  ] as const)(
+    'should set HOST=0.0.0.0 on the %s code packaged runtime',
+    async (iac, infraFile, hostEnv) => {
+      await pyMcpServerGenerator(tree, {
+        project: 'test-project',
+        infra: 'agentcore',
+        iac,
+      });
+
+      expect(tree.read(infraFile, 'utf-8')).toContain(hostEnv);
+    },
+  );
 });

@@ -2,6 +2,8 @@
 title: Xác thực Website React
 description: Tài liệu tham khảo cho Xác thực Website React
 generator: ts#website#auth
+when:
+  federation: [none, oidc]
 ---
 import { FileTree } from '@astrojs/starlight/components';
 import Link from '@components/link.astro';
@@ -15,6 +17,8 @@ import ArchitectureDiagram from '@components/architecture-diagram.astro';
 Generator Xác thực Website React thêm xác thực vào website React của bạn bằng cách sử dụng [Amazon Cognito](https://aws.amazon.com/cognito/).
 
 Generator này cấu hình cơ sở hạ tầng CDK hoặc Terraform để tạo Cognito User Pool và Identity Pool liên kết, cũng như giao diện người dùng được lưu trữ để xử lý luồng đăng nhập người dùng và tích hợp nó với website React của bạn.
+
+Để cho phép người dùng đăng nhập thông qua nhà cung cấp danh tính OpenID Connect bên ngoài như Okta, Auth0 hoặc Microsoft Entra ID, hãy chạy generator này với `--federation=oidc` và liệt kê các nhà cung cấp trên `UserIdentity`, như <Link path="guides/react-website-auth-idp">Website Identity Providers</Link> mô tả.
 
 ## Cách sử dụng
 
@@ -150,6 +154,10 @@ module "user_identity" {
 Quy tắc này đánh dấu các địa chỉ loopback trong tham số truy vấn là các nỗ lực [SSRF](https://docs.aws.amazon.com/waf/latest/developerguide/aws-managed-rule-groups-list.html), điều này sẽ chặn đăng nhập cục bộ vì Hosted UI nhận một `redirect_uri` là `localhost`. Do đó, nó được đặt thành [Count](https://docs.aws.amazon.com/waf/latest/developerguide/web-acl-rule-action.html#web-acl-rule-action-count) trong khi các URL callback cục bộ được cấu hình — các kết quả khớp vẫn được ghi lại và mọi quy tắc khác đều chặn. Xóa các URL callback cục bộ để khôi phục nó về Block.
 :::
 
+#### Nhà cung cấp danh tính
+
+Để cho phép người dùng đăng nhập thông qua các nhà cung cấp danh tính OpenID Connect bên ngoài, hãy chạy generator này với `--federation=oidc`. Sau đó liệt kê các nhà cung cấp trong prop `oidcIdentityProviders` của `UserIdentity` (CDK) hoặc biến `oidc_identity_providers` của module `user_identity` (Terraform), như <Link path="guides/react-website-auth-idp">Website Identity Providers</Link> mô tả.
+
 ## Sử dụng Cơ sở hạ tầng
 
 <Infrastructure>
@@ -173,6 +181,13 @@ export class ApplicationStack extends Stack {
 ```
 
 Construct `UserIdentity` tự động thêm <Link path="guides/react-website#runtime-configuration">Cấu hình Runtime</Link> cần thiết để đảm bảo rằng website của bạn có thể trỏ đến Cognito User Pool chính xác để xác thực.
+
+Nếu website của bạn được phục vụ từ một URL khác với phân phối CloudFront trong cùng một stack, hãy cho phép đăng nhập chuyển hướng đến đó bằng `addCallbackUrl`:
+
+```ts
+const identity = new UserIdentity(this, 'Identity');
+identity.addCallbackUrl('https://app.example.com');
+```
 
 :::note[Giữ lại vai trò SMS]
 User Pool được hỗ trợ bởi một vai trò IAM mà Cognito đảm nhận để gửi tin nhắn SMS. Chính sách xóa của vai trò phản ánh User Pool — theo mặc định, `UserPool` của CDK sử dụng `RemovalPolicy.RETAIN`, vì vậy khi `cdk destroy`, cả User Pool và vai trò SMS của nó đều được giữ lại và sẽ cần được dọn dẹp thủ công nếu không còn cần thiết.
@@ -283,3 +298,4 @@ resource "aws_iam_role_policy" "authenticated_fast_api_invoke" {
 ```
 </Fragment>
 </Infrastructure>
+

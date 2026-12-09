@@ -65,6 +65,7 @@ import {
   normalizeTargetKeyOrder,
   readProjectConfigurationUnqualified,
 } from '../../utils/nx.js';
+import { assertSupportedNxVersion } from '../../utils/nx-version.js';
 import { sortObjectKeys } from '../../utils/object.js';
 import { openApiCodegenTarget } from '../../utils/open-api-codegen-target.js';
 import {
@@ -185,10 +186,6 @@ export const DEPENDENCIES = declareDependencies<PyAgentMetadata>()({
       name: 'strands-agents',
       when: (m) => m.framework === 'strands' && m.protocol !== 'a2a',
     },
-    {
-      name: 'strands-agents-tools',
-      when: (m) => m.framework === 'strands',
-    },
     // Declared again here so a Strands AG-UI agent lists it in the same order
     // the generated pyproject.toml had before.
     {
@@ -215,6 +212,7 @@ export const pyAgentGenerator = async (
   tree: Tree,
   options: PyAgentGeneratorSchema,
 ): Promise<GeneratorCallback> => {
+  assertSupportedNxVersion(tree);
   const project = readProjectConfigurationUnqualified(tree, options.project);
 
   const pyProjectPath = joinPathFragments(project.root, 'pyproject.toml');

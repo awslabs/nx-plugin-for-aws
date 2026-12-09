@@ -1,7 +1,7 @@
-# 
+#
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
-# 
+#
 """Run a generated, guarded Python agent against fake_aws.py and report what
 the real SDK sent. Used by guardrail-runtime.spec.ts.
 

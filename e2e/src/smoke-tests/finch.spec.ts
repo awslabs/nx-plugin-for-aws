@@ -14,6 +14,11 @@ smokeTest('pnpm', {
   variant: 'finch',
   setup: () => {
     installFinch();
+    // `setup` returns an optional teardown function; Finch needs none.
+    return undefined;
   },
   onProjectCreate: setFinchAsContainerEngine,
+  // Finch's BuildKit races on the image export when two builds export a shared
+  // layer at once; the other lanes build with the runner's Docker.
+  serialContainerBuilds: true,
 });

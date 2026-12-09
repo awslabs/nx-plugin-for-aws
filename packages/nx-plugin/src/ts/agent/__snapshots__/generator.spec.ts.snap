@@ -650,7 +650,7 @@ RUN apt-get update && \\
     rm -rf /var/lib/apt/lists/*
 
 # Upgrade npm to a version free of known HIGH/CRITICAL vulnerabilities
-RUN npm install -g npm@12.2.2
+RUN npm install -g npm@12.2.3
 
 WORKDIR /app
 
@@ -661,13 +661,15 @@ WORKDIR /app
 # the runtime only needs node, and npm's own bundled dependencies would
 # otherwise carry vulnerabilities into the image.
 RUN npm init -y \\
-  && npm pkg set "overrides.@opentelemetry/propagator-jaeger=2.12.0" \\
-  && npm pkg set "overrides.minimatch=11.0.5" \\
-  && npm install @aws/aws-distro-opentelemetry-node-autoinstrumentation@0.13.0 \\
+  && npm pkg set "overrides.@opentelemetry/propagator-jaeger=2.12.1" \\
+  && npm pkg set "overrides.minimatch=11.0.10" \\
+  && npm install @aws/aws-distro-opentelemetry-node-autoinstrumentation@0.15.0 \\
   && npm uninstall -g npm
 
 # Copy bundled agent
 COPY index.js /app
+
+ENV HOST=0.0.0.0
 
 EXPOSE 8080
 
@@ -875,6 +877,7 @@ export class SnapshotBedrockAgent
       agentRuntimeArtifact: this.dockerImage,
       ...restProps,
       environmentVariables: {
+        HOST: '0.0.0.0',
         RUNTIME_CONFIG_APP_ID: rc.appConfigApplicationId,
         ...restProps?.environmentVariables,
       },
@@ -984,7 +987,7 @@ exports[`ts#agent generator > should match snapshot for Terraform generated file
   required_providers {
     aws = {
       source  = "hashicorp/aws"
-      version = "6.72.0"
+      version = "6.75.0"
     }
     random = {
       source  = "hashicorp/random"
@@ -1212,6 +1215,7 @@ module "agent_core_runtime" {
   subnet_ids = var.subnet_ids
 
   env = merge({
+    HOST                  = "0.0.0.0"
     RUNTIME_CONFIG_APP_ID = var.appconfig_application_id
   }, var.env)
   additional_iam_policy_statements = concat([
@@ -1307,7 +1311,7 @@ exports[`ts#agent generator > should match snapshot for Terraform generated file
   required_providers {
     aws = {
       source  = "hashicorp/aws"
-      version = "6.72.0"
+      version = "6.75.0"
     }
     null = {
       source  = "hashicorp/null"
@@ -1666,7 +1670,7 @@ resource "null_resource" "runtime_ready" {
 
   provisioner "local-exec" {
     command = <<-EOT
-      uv run --with boto3==1.43.126 python -c "
+      uv run --with boto3==1.44.19 python -c "
 import boto3
 import json
 import os
@@ -2005,6 +2009,7 @@ import {
 import { Context } from './init.js';
 
 const PORT = parseInt(process.env.PORT || '8080');
+const HOST = process.env.HOST || '127.0.0.1';
 
 const createContext = (
   opts: CreateHTTPContextOptions | CreateWSSContextFnOptions,
@@ -2049,9 +2054,9 @@ applyWSSHandler<AppRouter>({
   createContext,
 });
 
-server.listen(PORT);
+server.listen(PORT, HOST);
 
-console.log(\`TRPC server listening on port \${PORT}\`);
+console.log(\`TRPC server listening on \${HOST}:\${PORT}\`);
 "
 `;
 
@@ -2265,6 +2270,7 @@ module "agent_core_runtime" {
   subnet_ids = var.subnet_ids
 
   env = merge({
+    HOST                  = "0.0.0.0"
     RUNTIME_CONFIG_APP_ID = var.appconfig_application_id
   }, var.env)
   additional_iam_policy_statements = concat([
@@ -2395,6 +2401,7 @@ export class InMemoryAgent
       agentRuntimeArtifact: this.dockerImage,
       ...props,
       environmentVariables: {
+        HOST: '0.0.0.0',
         RUNTIME_CONFIG_APP_ID: rc.appConfigApplicationId,
         ...props?.environmentVariables,
       },
