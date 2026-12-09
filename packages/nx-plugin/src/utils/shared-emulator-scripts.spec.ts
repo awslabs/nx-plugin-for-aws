@@ -4,6 +4,7 @@
  */
 import { spawnSync } from 'node:child_process';
 import {
+  existsSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
@@ -11,6 +12,7 @@ import {
   rmSync,
   statSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from 'node:fs';
 import { constants, tmpdir } from 'node:os';
@@ -797,7 +799,8 @@ describe('shared emulator scripts', () => {
         join(import.meta.dirname, '.tmp-emulator-'),
       );
       const path = join(directory, 'emulator-launcher.cjs');
-      writeFileSync(path, launcher ?? '');
+      expect(launcher).toBeDefined();
+      writeFileSync(path, launcher);
 
       try {
         const program = ts.createProgram([path], {
@@ -1428,6 +1431,39 @@ describe('running the vended scripts', () => {
         `--telemetry off --bind 127.0.0.1 --port ${PORT} --idle-timeout 30`,
       );
       expect(statSync(second.logPath).mode & 0o777).toBe(0o600);
+    });
+
+    it("should prune only this port's day-old logs", async () => {
+      process.env.AWS_EMULATOR_BINARY = '/bin/echo';
+      const otherPort = PORT + 1;
+      mkdirSync(cacheDir, { recursive: true });
+
+      /** A file in the cache that nothing has touched for two days. */
+      const stale = (name: string): string => {
+        const path = join(cacheDir, name);
+        writeFileSync(path, '');
+        const twoDaysAgo = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000);
+        utimesSync(path, twoDaysAgo, twoDaysAgo);
+        return path;
+      };
+      const ownLog = stale(`emulator-${PORT}-1.log`);
+      const otherPortLog = stale(`emulator-${otherPort}-1.log`);
+      const caBundle = stale(`ca-bundle-${PORT}.pem`);
+
+      const launch = emulator.launchEmulator({
+        port: PORT,
+        cacheDir,
+        idleTimeoutSeconds: 60,
+      });
+      await waitForExit(launch);
+
+      // The cache is not a record of past launches, so this port's own old logs
+      // go. Nothing else in it does: an emulator on another port may still be
+      // writing to its log, and the certificate bundle beside them is what a
+      // target hands its AWS clients for however long that emulator runs.
+      expect(existsSync(ownLog)).toBe(false);
+      expect(existsSync(otherPortLog)).toBe(true);
+      expect(existsSync(caBundle)).toBe(true);
     });
 
     it('should name the launcher it could not run, and say what node said', () => {
