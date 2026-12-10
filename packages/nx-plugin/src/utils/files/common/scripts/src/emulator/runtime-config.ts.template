@@ -143,26 +143,86 @@ const hostedContent = async (
   return Content ? new TextDecoder().decode(Content) : undefined;
 };
 
-/** The newest hosted version of this profile, or undefined when it has none. */
+/** One page of an AppConfig list. */
+interface ListPage<T> {
+  readonly Items?: T[];
+  readonly NextToken?: string;
+}
+
+/** More pages than any emulator holds, so a list that never ends stops here. */
+const MAX_LIST_PAGES = 1000;
+
+/**
+ * Folds every page of an AppConfig list through `onPage`.
+ *
+ * The emulator on this machine answers these calls rather than AppConfig, so a
+ * token it repeats, or never stops sending, would otherwise hang the target
+ * before it has started anything. Either one fails the target instead, naming
+ * the API and how far it got.
+ */
+const forEachPage = async <T>(
+  api: string,
+  listPage: (nextToken: string | undefined) => Promise<ListPage<T>>,
+  onPage: (items: T[]) => void,
+): Promise<void> => {
+  const seenTokens = new Set<string>();
+  let nextToken: string | undefined;
+  let pages = 0;
+  do {
+    const page = await listPage(nextToken);
+    onPage(page.Items ?? []);
+    pages += 1;
+    nextToken = page.NextToken;
+    if (nextToken !== undefined) {
+      if (seenTokens.has(nextToken)) {
+        throw new Error(
+          `${api} returned the page token '${nextToken}' a second time after ${pages} pages, so its pages never end`,
+        );
+      }
+      if (pages >= MAX_LIST_PAGES) {
+        throw new Error(
+          `${api} is still paginating after ${pages} pages, which is more than this script reads`,
+        );
+      }
+      seenTokens.add(nextToken);
+    }
+  } while (nextToken);
+};
+
+/**
+ * The newest hosted version of this profile, or undefined when it has none.
+ *
+ * A profile gains a version per content change for the life of the emulator, so
+ * every page is read and the newest is the highest version number across them.
+ */
 const newestHostedVersion = async (
   client: AppConfigClient,
   applicationId: string,
   profileId: string,
 ): Promise<number | undefined> => {
-  const { Items } = await client.send(
-    new ListHostedConfigurationVersionsCommand({
-      ApplicationId: applicationId,
-      ConfigurationProfileId: profileId,
-    }),
+  let newest: number | undefined;
+  await forEachPage(
+    'ListHostedConfigurationVersions',
+    (nextToken: string | undefined) =>
+      client.send(
+        new ListHostedConfigurationVersionsCommand({
+          ApplicationId: applicationId,
+          ConfigurationProfileId: profileId,
+          NextToken: nextToken,
+        }),
+      ),
+    (items) => {
+      newest = items.reduce<number | undefined>(
+        (highest, item) =>
+          item.VersionNumber !== undefined &&
+          (highest === undefined || item.VersionNumber > highest)
+            ? item.VersionNumber
+            : highest,
+        newest,
+      );
+    },
   );
-  return (Items ?? []).reduce<number | undefined>(
-    (highest, item) =>
-      item.VersionNumber !== undefined &&
-      (highest === undefined || item.VersionNumber > highest)
-        ? item.VersionNumber
-        : highest,
-    undefined,
-  );
+  return newest;
 };
 
 /** States in which a deployment is not the one being served. */
@@ -192,34 +252,36 @@ const deployedVersion = async (
   namespace: string,
 ): Promise<number | undefined> => {
   let latest: { number: number; version?: string } | undefined;
-  let nextToken: string | undefined;
-  do {
-    const page = await client.send(
-      new ListDeploymentsCommand({
-        ApplicationId: applicationId,
-        EnvironmentId: environmentId,
-        NextToken: nextToken,
-      }),
-    );
-    latest = (page.Items ?? [])
-      .filter(
-        (item) =>
-          item.ConfigurationName === namespace &&
-          !ABANDONED_DEPLOYMENT_STATES.includes(String(item.State)),
-      )
-      .reduce<{ number: number; version?: string } | undefined>(
-        (newest, item) =>
-          item.DeploymentNumber !== undefined &&
-          (newest === undefined || item.DeploymentNumber > newest.number)
-            ? {
-                number: item.DeploymentNumber,
-                version: item.ConfigurationVersion,
-              }
-            : newest,
-        latest,
-      );
-    nextToken = page.NextToken;
-  } while (nextToken);
+  await forEachPage(
+    'ListDeployments',
+    (nextToken: string | undefined) =>
+      client.send(
+        new ListDeploymentsCommand({
+          ApplicationId: applicationId,
+          EnvironmentId: environmentId,
+          NextToken: nextToken,
+        }),
+      ),
+    (items) => {
+      latest = items
+        .filter(
+          (item) =>
+            item.ConfigurationName === namespace &&
+            !ABANDONED_DEPLOYMENT_STATES.includes(String(item.State)),
+        )
+        .reduce<{ number: number; version?: string } | undefined>(
+          (newest, item) =>
+            item.DeploymentNumber !== undefined &&
+            (newest === undefined || item.DeploymentNumber > newest.number)
+              ? {
+                  number: item.DeploymentNumber,
+                  version: item.ConfigurationVersion,
+                }
+              : newest,
+          latest,
+        );
+    },
+  );
   const version = Number(latest?.version);
   return Number.isInteger(version) && version > 0 ? version : undefined;
 };

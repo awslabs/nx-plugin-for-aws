@@ -264,11 +264,17 @@ interface FakeCommand {
  * hosted versions, and one deployment per profile that refuses a second while
  * it is still in flight, which is the behaviour the skip decision turns on.
  *
- * `ListDeployments` pages, as the service does. The page holds the deployments
- * of every namespace in the environment, so `deploymentsPerPage` is what puts a
- * namespace's newest deployment out of reach of a single call.
+ * `ListDeployments` and `ListHostedConfigurationVersions` both page, as the
+ * service does, honouring `MaxResults` and `NextToken`. One page of deployments
+ * holds every namespace in the environment, so `deploymentsPerPage` is what puts
+ * a namespace's newest deployment out of reach of a single call;
+ * `hostedVersionsPerPage` does the same for a profile's newest version. Both
+ * page oldest first, which is the ordering that hides the newest entry.
  */
-const fakeAppConfig = ({ deploymentsPerPage = 50 } = {}) => {
+const fakeAppConfig = ({
+  deploymentsPerPage = 50,
+  hostedVersionsPerPage = 50,
+} = {}) => {
   const applications = new Map<string, string>();
   const environments = new Map<string, string>();
   const profiles = new Map<string, string>();
@@ -326,16 +332,23 @@ const fakeAppConfig = ({ deploymentsPerPage = 50 } = {}) => {
           profiles.set(input.Name as unknown as string, profileId);
           return { Id: profileId };
         }
-        case 'ListHostedConfigurationVersions':
+        case 'ListHostedConfigurationVersions': {
+          const all = versions.filter(
+            (version) =>
+              version.profileId ===
+              (input.ConfigurationProfileId as unknown as string),
+          );
+          const from = Number((input.NextToken as unknown as string) ?? 0);
+          const size = Number(
+            (input.MaxResults as unknown as number) ?? hostedVersionsPerPage,
+          );
+          const page = all.slice(from, from + size);
+          const next = from + page.length;
           return {
-            Items: versions
-              .filter(
-                (version) =>
-                  version.profileId ===
-                  (input.ConfigurationProfileId as unknown as string),
-              )
-              .map((version) => ({ VersionNumber: version.number })),
+            Items: page.map((version) => ({ VersionNumber: version.number })),
+            NextToken: next < all.length ? String(next) : undefined,
           };
+        }
         case 'GetHostedConfigurationVersion': {
           const found = versions.find(
             (version) =>
@@ -426,6 +439,32 @@ const fakeAppConfig = ({ deploymentsPerPage = 50 } = {}) => {
       for (const deployment of deployments) {
         deployment.state = 'COMPLETE';
       }
+    },
+  };
+};
+
+/**
+ * The fake, with `ListDeployments` answering the way a pager that never ends
+ * would: a page and a `NextToken`, for ever. The counterparty is the emulator on
+ * this machine rather than AppConfig, so this is the shape a target has to fail
+ * on instead of spinning before it starts anything.
+ *
+ * `token` names the token for each page in turn, so a caller chooses between a
+ * token that repeats and an endless run of fresh ones.
+ */
+const withEndlessDeploymentPages = (
+  appConfig: ReturnType<typeof fakeAppConfig>,
+  token: (page: number) => string,
+) => {
+  let pages = 0;
+  return {
+    send: async (command: FakeCommand) => {
+      if (command.kind !== 'ListDeployments') {
+        return appConfig.client.send(command);
+      }
+      appConfig.sent.push(command);
+      pages += 1;
+      return { Items: [], NextToken: token(pages) };
     },
   };
 };
@@ -1439,6 +1478,85 @@ describe('running the vended scripts', () => {
         appConfig.sent.filter((command) => command.kind === 'ListDeployments')
           .length,
       ).toBeGreaterThan(1);
+    });
+
+    it('should deploy a hosted version that sits beyond the first page', async () => {
+      // The same sequence as above, with the profile's versions paged one at a
+      // time: run C has to find version 2 past the first page and deploy it. A
+      // single call sees version 1 only, decides the content is not published
+      // yet, and publishes the same bytes a third time.
+      const appConfig = fakeAppConfig({ hostedVersionsPerPage: 1 });
+      const first = { dynamodb: { myTable: { tableName: 'my-table' } } };
+      const changed = { dynamodb: { myTable: { tableName: 'renamed' } } };
+
+      await runtimeConfig.publishRuntimeConfig({
+        client: appConfig.client,
+        applicationName: APPLICATION,
+        namespaces: first,
+      });
+      await runtimeConfig.publishRuntimeConfig({
+        client: appConfig.client,
+        applicationName: APPLICATION,
+        namespaces: changed,
+      });
+      expect(appConfig.hostedVersionCount()).toBe(2);
+      appConfig.finishDeployments();
+
+      await runtimeConfig.publishRuntimeConfig({
+        client: appConfig.client,
+        applicationName: APPLICATION,
+        namespaces: changed,
+      });
+
+      expect(appConfig.deployedVersion('dynamodb')).toBe('2');
+      expect(appConfig.hostedVersionCount()).toBe(2);
+      expect(
+        appConfig.sent.filter(
+          (command) => command.kind === 'ListHostedConfigurationVersions',
+        ).length,
+      ).toBeGreaterThan(1);
+    });
+
+    it('should fail the target when a page token repeats, rather than spin', async () => {
+      const appConfig = fakeAppConfig();
+
+      await expect(
+        runtimeConfig.publishRuntimeConfig({
+          client: withEndlessDeploymentPages(appConfig, () => 'same-token'),
+          applicationName: APPLICATION,
+          namespaces: { dynamodb: { myTable: { tableName: 'my-table' } } },
+        }),
+      ).rejects.toThrow(
+        "ListDeployments returned the page token 'same-token' a second time after 2 pages",
+      );
+
+      // It stopped at the repeat rather than reading on.
+      expect(
+        appConfig.sent.filter((command) => command.kind === 'ListDeployments')
+          .length,
+      ).toBe(2);
+    });
+
+    it('should fail the target when the pages never run out', async () => {
+      const appConfig = fakeAppConfig();
+
+      await expect(
+        runtimeConfig.publishRuntimeConfig({
+          client: withEndlessDeploymentPages(
+            appConfig,
+            (page) => `page-${page}`,
+          ),
+          applicationName: APPLICATION,
+          namespaces: { dynamodb: { myTable: { tableName: 'my-table' } } },
+        }),
+      ).rejects.toThrow(
+        'ListDeployments is still paginating after 1000 pages, which is more than this script reads',
+      );
+
+      expect(
+        appConfig.sent.filter((command) => command.kind === 'ListDeployments')
+          .length,
+      ).toBe(1000);
     });
 
     it('should publish nothing when no contributor added a namespace', async () => {
