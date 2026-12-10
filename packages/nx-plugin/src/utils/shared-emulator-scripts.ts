@@ -176,15 +176,86 @@ export interface AddEmulateTargetOptions {
 const mergedDependsOn = (
   existing: TargetConfiguration | undefined,
   serve: TargetConfiguration,
+): TargetConfiguration['dependsOn'] | undefined =>
+  dedupeDependsOn([...(serve.dependsOn ?? []), ...(existing?.dependsOn ?? [])]);
+
+/**
+ * The dependencies with any repeat removed, or undefined when there are none.
+ * An entry is a target name or an object naming projects and a target, so
+ * duplicates are compared by value rather than by identity.
+ */
+export const dedupeDependsOn = (
+  dependencies: NonNullable<TargetConfiguration['dependsOn']>,
 ): TargetConfiguration['dependsOn'] | undefined => {
-  const merged = [...(serve.dependsOn ?? [])];
-  for (const dependency of existing?.dependsOn ?? []) {
-    if (!merged.some((kept) => isDeepStrictEqual(kept, dependency))) {
-      merged.push(dependency);
+  const kept: NonNullable<TargetConfiguration['dependsOn']> = [];
+  for (const dependency of dependencies) {
+    if (!kept.some((already) => isDeepStrictEqual(already, dependency))) {
+      kept.push(dependency);
     }
   }
-  return merged.length > 0 ? merged : undefined;
+  return kept.length > 0 ? kept : undefined;
 };
+
+/**
+ * The orchestrator call that runs `command` against the emulator, as an
+ * `emulate` target's command. Posix separators whatever the host, so a
+ * workspace generated on Windows commits the same command as one generated on
+ * Linux or macOS.
+ *
+ * `addEmulateTarget` derives its command from `serve`; this is for a project
+ * that cannot. Both go through here, so the relative path to the vended
+ * orchestrator and the way it is invoked have one source.
+ *
+ * The command is spawned without a shell, so shell syntax in it would reach
+ * the orchestrator as literal argv entries and fail at run time rather than
+ * here.
+ */
+export const emulateCommand = (
+  project: ProjectConfiguration,
+  command: string,
+): string => {
+  if (SHELL_SYNTAX.test(command)) {
+    throw new Error(
+      `Cannot run '${command}' against the emulator from ${project.name}: an emulate command must be a plain command with no shell syntax, because the orchestrator spawns it without a shell.`,
+    );
+  }
+  const emulatorDir = toProjectRelativePath(
+    project,
+    joinPathFragments(PACKAGES_DIR, SHARED_SCRIPTS_DIR, 'src', 'emulator'),
+  );
+  return `tsx ${emulatorDir}/emulate.ts ${command}`;
+};
+
+export interface EmulateTargetForCommandOptions {
+  readonly project: ProjectConfiguration;
+  /** What to run against the emulator, in place of the project's `serve`. */
+  readonly command: string;
+  readonly dependsOn?: TargetConfiguration['dependsOn'];
+}
+
+/**
+ * An `emulate` target running a command the caller names, for a project whose
+ * own `serve` target cannot supply one.
+ *
+ * A React website is that project: its `serve` is inferred by `@nx/vite/plugin`
+ * and absent from `project.json`, so there is nothing for `addEmulateTarget` to
+ * read — and its emulate command is not its serve command anyway, because the
+ * dev server has to be pinned to a loopback host and run in the mode that
+ * points it at local APIs.
+ */
+export const emulateTargetForCommand = ({
+  project,
+  command,
+  dependsOn,
+}: EmulateTargetForCommandOptions): TargetConfiguration => ({
+  executor: 'nx:run-commands',
+  continuous: true,
+  ...(dependsOn && { dependsOn }),
+  options: {
+    command: emulateCommand(project, command),
+    cwd: '{projectRoot}',
+  },
+});
 
 /**
  * Adds the project's `emulate` target: its own `serve` command, run against the
@@ -228,13 +299,8 @@ export async function addEmulateTarget<const D extends DependencyDeclaration>(
 
   // Posix separators whatever the host, so a workspace generated on Windows
   // commits the same command as one generated on Linux or macOS.
-  const emulatorDir = toProjectRelativePath(
-    project,
-    joinPathFragments(PACKAGES_DIR, SHARED_SCRIPTS_DIR, 'src', 'emulator'),
-  );
-
   const existing = project.targets[EMULATE_TARGET];
-  const wrapped = `tsx ${emulatorDir}/emulate.ts ${command}`;
+  const wrapped = emulateCommand(project, command);
 
   const options = {
     // Anything a connection generator added survives a re-run, including an

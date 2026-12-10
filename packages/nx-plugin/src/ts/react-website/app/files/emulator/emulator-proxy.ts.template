@@ -1,0 +1,222 @@
+import type { Plugin } from 'vite';
+
+/**
+ * Puts every AWS Emulator endpoint the browser needs on this website's own
+ * origin, under `/__emu`, for the `emulate` target's dev server only.
+ *
+ * Three things otherwise stop a browser reaching an emulated User Pool:
+ *
+ * 1. The emulator's TLS certificate is self-signed and it generates a new one
+ *    on every start, so a browser cannot be asked to trust it. This process
+ *    trusts it instead, through the `NODE_EXTRA_CA_CERTS` the `emulate` script
+ *    sets, and the browser only ever speaks plain HTTP to this dev server.
+ * 2. The emulator refuses a request that looks cross-site — one carrying an
+ *    `Origin` header or `Sec-Fetch-Site: cross-site`, including a top-level
+ *    navigation to `/oauth2/authorize`. Those headers are dropped here.
+ * 3. Its OIDC discovery document names absolute `https://127.0.0.1:<port>`
+ *    endpoints, which the browser cannot reach for reason 1. They are rewritten
+ *    to point back through this proxy. `issuer` is left alone, because
+ *    oidc-client-ts checks it against the id_token's `iss` claim and the
+ *    emulator issues tokens naming the AWS host.
+ *
+ * It is inactive unless the `emulate` target pointed this process at an
+ * emulator on this machine, so `serve`, `dev`, `build` and `preview` behave as
+ * they do without it.
+ */
+
+/** Where the emulator is mounted on this origin. */
+const PREFIX = '/__emu';
+
+/** Only this machine. A hostname is not resolved, so only literals count. */
+const LOOPBACK_HOSTS = ['127.0.0.1', '[::1]'];
+
+/**
+ * The emulator this process was pointed at, or undefined when there is none to
+ * proxy. `AWS_ENDPOINT_URL` is what the `emulate` script sets, and it always
+ * names the emulator on this machine; anything else is a real AWS endpoint or
+ * another host, and the browser is never proxied there.
+ */
+export const emulatorTarget = (
+  env: NodeJS.ProcessEnv = process.env,
+): string | undefined => {
+  if (!env.AWS_ENDPOINT_URL) {
+    return undefined;
+  }
+  try {
+    const { hostname, origin } = new URL(env.AWS_ENDPOINT_URL);
+    return LOOPBACK_HOSTS.includes(hostname) ? origin : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+/**
+ * Headers not to forward: the ones that make the emulator treat the request as
+ * cross-site, plus the ones that belong to this hop rather than the next.
+ */
+const isDropped = (name: string): boolean =>
+  [
+    'origin',
+    'referer',
+    'host',
+    'connection',
+    'keep-alive',
+    'transfer-encoding',
+    'content-length',
+    // The body is read and re-sent decoded, so the response is too.
+    'accept-encoding',
+  ].includes(name) ||
+  name.startsWith('sec-fetch-') ||
+  name.startsWith('sec-ch-');
+
+/** Whether the request reached this dev server from this machine. */
+const isFromThisMachine = (address: string | undefined): boolean =>
+  ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(address ?? '');
+
+export const emulatorProxy = (): Plugin => {
+  const target = emulatorTarget();
+
+  return {
+    name: 'aws-emulator-proxy',
+    // `vite build` and `vite preview` never serve the emulator.
+    apply: 'serve',
+    ...(target && {
+      configureServer(server) {
+        server.middlewares.use(PREFIX, async (req, res) => {
+          // The dev server binds loopback, but `--host` can widen it, and this
+          // mount is the emulator with no authentication in front of it.
+          if (!isFromThisMachine(req.socket?.remoteAddress)) {
+            res.statusCode = 403;
+            return res.end();
+          }
+
+          const path = req.url || '/';
+          const selfOrigin = `http://${req.headers.host}`;
+          const self = `${selfOrigin}${PREFIX}`;
+          const origin = req.headers.origin;
+          const allowedOrigin = origin === selfOrigin ? origin : undefined;
+
+          // Answered here rather than forwarded: the emulator refuses a
+          // preflight on most paths, and only this origin is ever allowed.
+          if (req.method === 'OPTIONS') {
+            res.statusCode = 204;
+            if (allowedOrigin) {
+              res.setHeader('access-control-allow-origin', allowedOrigin);
+              res.setHeader(
+                'access-control-allow-methods',
+                'GET, POST, OPTIONS',
+              );
+              res.setHeader(
+                'access-control-allow-headers',
+                req.headers['access-control-request-headers'] || '*',
+              );
+              res.setHeader('access-control-allow-credentials', 'true');
+              res.setHeader('access-control-max-age', '600');
+            }
+            return res.end();
+          }
+
+          // The emulator's own `/logout` answers 500, so the session is ended
+          // here instead: the cookie it set is on this origin.
+          if (path === '/logout' || path.startsWith('/logout?')) {
+            const query = new URL(path, selfOrigin).searchParams;
+            const requested =
+              query.get('logout_uri') || query.get('redirect_uri');
+            let destination = '/';
+            if (requested) {
+              try {
+                const url = new URL(requested, selfOrigin);
+                // Never an open redirect, however local the dev server is.
+                if (url.origin === selfOrigin) {
+                  destination = url.href.replace(/\/$/, '') || '/';
+                }
+              } catch {
+                // Left at the root.
+              }
+            }
+            res.statusCode = 302;
+            res.setHeader('location', destination);
+            res.setHeader('set-cookie', [
+              `cognito=; Path=/; Max-Age=0`,
+              `cognito=; Path=${PREFIX}; Max-Age=0`,
+            ]);
+            return res.end();
+          }
+
+          const chunks: Buffer[] = [];
+          for await (const chunk of req) {
+            chunks.push(chunk as Buffer);
+          }
+
+          const headers: Record<string, string> = {};
+          for (const [name, value] of Object.entries(req.headers)) {
+            if (typeof value === 'string' && !isDropped(name.toLowerCase())) {
+              headers[name] = value;
+            }
+          }
+
+          let upstream: Response;
+          try {
+            upstream = await fetch(`${target}${path}`, {
+              method: req.method,
+              headers,
+              body:
+                req.method === 'GET' || req.method === 'HEAD'
+                  ? undefined
+                  : Buffer.concat(chunks),
+              redirect: 'manual',
+            });
+          } catch (error) {
+            res.statusCode = 502;
+            return res.end(
+              `Could not reach the AWS Emulator at ${target}: ${
+                error instanceof Error ? error.message : String(error)
+              }`,
+            );
+          }
+
+          const raw = Buffer.from(await upstream.arrayBuffer());
+          // Everything the emulator names its own origin in has to come back
+          // through here, or the browser follows it to an origin it cannot
+          // reach: the discovery document's endpoints, and the `action` of the
+          // sign-in form it serves as HTML. The discovery document's `issuer`
+          // is untouched by this because the emulator issues tokens naming the
+          // AWS host, not its own. A response that is not text is passed
+          // through byte for byte.
+          const contentType = upstream.headers.get('content-type') ?? '';
+          const isTextual =
+            /^(?:text\/|application\/(?:json|xhtml|javascript|[\w.+-]+\+json))/i.test(
+              contentType,
+            );
+          const body = isTextual
+            ? Buffer.from(raw.toString('utf-8').replaceAll(target, self))
+            : raw;
+
+          res.statusCode = upstream.status;
+          upstream.headers.forEach((value, name) => {
+            if (
+              name === 'content-length' ||
+              name === 'content-encoding' ||
+              name === 'set-cookie'
+            ) {
+              return;
+            }
+            res.setHeader(
+              name,
+              name === 'location' ? value.replace(target, self) : value,
+            );
+          });
+          const cookies = upstream.headers.getSetCookie?.() ?? [];
+          if (cookies.length > 0) {
+            res.setHeader('set-cookie', cookies);
+          }
+          if (allowedOrigin) {
+            res.setHeader('access-control-allow-origin', allowedOrigin);
+            res.setHeader('access-control-allow-credentials', 'true');
+          }
+          res.end(body);
+        });
+      },
+    }),
+  };
+};

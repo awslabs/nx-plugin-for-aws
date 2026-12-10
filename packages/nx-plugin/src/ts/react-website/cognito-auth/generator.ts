@@ -43,7 +43,12 @@ import {
   SHARED_CONSTRUCTS_DEPENDENCIES,
   sharedConstructsGenerator,
 } from '../../../utils/shared-constructs.js';
+import {
+  EMULATE_TARGET,
+  SHARED_EMULATOR_SCRIPTS_DEPENDENCIES,
+} from '../../../utils/shared-emulator-scripts.js';
 import { runtimeConfigGenerator } from '../runtime-config/generator.js';
+import { addWebsiteCognitoContributor } from './emulator-contributor.js';
 import type { TsReactWebsiteAuthGeneratorSchema } from './schema';
 import {
   addCloudscapeAuthMenu,
@@ -63,7 +68,13 @@ export const DEPENDENCIES = declareDependencies()({
   ts: [
     { name: 'oidc-client-ts' },
     { name: 'react-oidc-context' },
+    // The emulator contributor below creates the pool the website signs in
+    // against, so these reach only a workspace that has a website with auth.
+    { name: '@aws-sdk/client-cognito-identity-provider' },
+    { name: '@aws-sdk/client-cognito-identity' },
+    { name: '@aws-sdk/client-iam' },
     ...ownedElsewhere(SHARED_CONSTRUCTS_DEPENDENCIES),
+    ...ownedElsewhere(SHARED_EMULATOR_SCRIPTS_DEPENDENCIES),
   ],
   py: ownedElsewhere(IDENTITY_CONSTRUCTS_PY_DEPENDENCIES),
 });
@@ -139,6 +150,13 @@ export async function tsReactWebsiteAuthGenerator(
   );
 
   addTsDependencies(tree, DEPENDENCIES, { projectRoot: projectConfig.root });
+
+  // Only a website that can run against the emulator gets the contributor: it
+  // writes `cognitoProps` naming the dev-server proxy, and a website with no
+  // `emulate` target has no proxy to name. The migration adds both together.
+  if (projectConfig.targets?.[EMULATE_TARGET]) {
+    await addWebsiteCognitoContributor(tree, projectConfig, DEPENDENCIES);
+  }
 
   const mainTsxPath = joinPathFragments(srcRoot, 'main.tsx');
 

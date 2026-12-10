@@ -40,7 +40,10 @@ import {
 } from '../../../utils/nx.js';
 import { assertSupportedNxVersion } from '../../../utils/nx-version.js';
 import { sortObjectKeys } from '../../../utils/object.js';
-import { getRelativePathToRoot } from '../../../utils/paths.js';
+import {
+  getRelativePathToRoot,
+  toProjectRelativePath,
+} from '../../../utils/paths.js';
 import { getPackageManagerDisplayCommands } from '../../../utils/pkg-manager.js';
 import { assignPort } from '../../../utils/port.js';
 import {
@@ -50,9 +53,16 @@ import {
 import {
   type IacMetadata,
   PACKAGES_DIR,
+  SHARED_SCRIPTS_DIR,
   SHARED_SHADCN_DIR,
   TERRAFORM_WEBSITE_RUNTIME_CONFIG_FILE,
 } from '../../../utils/shared-constructs-constants.js';
+import {
+  EMULATE_TARGET,
+  emulateTargetForCommand,
+  SHARED_EMULATOR_SCRIPTS_DEPENDENCIES,
+  sharedEmulatorScriptsGenerator,
+} from '../../../utils/shared-emulator-scripts.js';
 import {
   addSharedShadcnDependency,
   SHADCN_DEPENDENCIES,
@@ -157,6 +167,7 @@ export const DEPENDENCIES = declareDependencies<TsReactWebsiteMetadata>()({
     ...ownedElsewhere(SHADCN_DEPENDENCIES),
     ...ownedElsewhere(VITEST_DEPENDENCIES),
     ...ownedElsewhere(SHARED_CONSTRUCTS_DEPENDENCIES),
+    ...ownedElsewhere(SHARED_EMULATOR_SCRIPTS_DEPENDENCIES),
   ],
   py: ownedElsewhere(WEBSITE_CONSTRUCTS_PY_DEPENDENCIES),
 });
@@ -169,6 +180,22 @@ export type Ux = UxOption;
 
 export const REACT_WEBSITE_APP_GENERATOR_INFO: NxGeneratorInfo =
   getGeneratorInfo(import.meta.filename);
+
+/**
+ * What the `emulate` target runs, in place of the project's own `serve`.
+ *
+ * `--host 127.0.0.1` is explicit because the vite config inherits @nx/react's
+ * `host: 'localhost'`, and the browser has to reach the dev-server proxy on the
+ * same origin the emulated User Pool names. `local-dev` is the mode so a
+ * connected API's existing override points the website at its local server;
+ * the emulator contributor writes the emulated `cognitoProps`, which switches
+ * off that mode's sign-in bypass.
+ *
+ * The migration that backfills this target holds its own copy, so changing this
+ * fails that migration's convergence test rather than silently leaving migrated
+ * workspaces on the old command.
+ */
+const WEBSITE_EMULATE_COMMAND = 'vite --mode local-dev --host 127.0.0.1';
 
 export async function tsReactWebsiteGenerator(
   tree: Tree,
@@ -348,6 +375,22 @@ export async function tsReactWebsiteGenerator(
     };
   }
 
+  // The same local run, against AWS Emulator on this machine rather than local
+  // servers alone. `serve` is inferred by @nx/vite and absent from
+  // project.json, so there is no command for `addEmulateTarget` to wrap: the
+  // command is named here and wrapped by the same helper.
+  //
+  // Set when absent rather than only on first generation, so a website whose
+  // target was removed gets it back, while an edited one is left alone.
+  if (!targets[EMULATE_TARGET]) {
+    targets[EMULATE_TARGET] = emulateTargetForCommand({
+      project: projectConfiguration,
+      command: WEBSITE_EMULATE_COMMAND,
+    });
+  }
+
+  await sharedEmulatorScriptsGenerator(tree, DEPENDENCIES);
+
   projectConfiguration.targets = sortObjectKeys(targets);
 
   updateProjectConfiguration(tree, fullyQualifiedName, projectConfiguration);
@@ -524,6 +567,16 @@ export async function tsReactWebsiteGenerator(
   }
   const viteConfigPath = joinPathFragments(libraryRoot, 'vite.config.mts');
 
+  // The dev-server proxy the `emulate` target's sign-in goes through. It is
+  // inactive outside that target, so it changes nothing for `serve` or `dev`.
+  generateFiles(
+    tree,
+    joinPathFragments(import.meta.dirname, './files/emulator'),
+    libraryRoot,
+    templateOptions,
+    { overwriteStrategy: OverwriteStrategy.KeepExisting },
+  );
+
   if (tree.exists(viteConfigPath)) {
     // Add Tanstack Router import if enabled
     if (tanstackRouter) {
@@ -595,6 +648,22 @@ export async function tsReactWebsiteGenerator(
         { scope: 'defineConfig($_)' },
       );
     }
+
+    // The emulator proxy, last so it sees the request before vite's own
+    // transforms do nothing with it.
+    await addDestructuredImport(
+      tree,
+      viteConfigPath,
+      ['emulatorProxy'],
+      './emulator-proxy',
+    );
+    await appendToArrayViaGritQL(
+      tree,
+      viteConfigPath,
+      'plugins:',
+      'emulatorProxy()',
+      { scope: 'defineConfig($_)' },
+    );
 
     // Use Vite's native tsconfig paths resolution (replaces vite-tsconfig-paths).
     // `dedupe` forces a single copy of react/react-dom into the bundle: each
