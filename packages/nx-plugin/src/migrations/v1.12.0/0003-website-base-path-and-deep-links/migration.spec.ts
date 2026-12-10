@@ -8,6 +8,7 @@ import { addProjectConfiguration, type Tree } from '@nx/devkit';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { formatFilesInSubtree } from '../../../utils/format.js';
 import { createTreeUsingTsSolutionSetup } from '../../../utils/test.js';
+import { importMigration } from '../../../utils/test-migration.js';
 import migration from './migration.js';
 
 const read = (name: string) =>
@@ -64,6 +65,8 @@ describe('website-base-path-and-deep-links', () => {
 
   it('should leave CognitoAuth and RuntimeConfig as the generator writes them now, comments aside', async () => {
     await migration(tree);
+    // As nx migrate would, run the later migration that edits the same files
+    await (await importMigration('website-auth-endpoint-overrides'))(tree);
 
     const expected = createTreeUsingTsSolutionSetup();
     for (const [path, { now }] of Object.entries(FILES)) {
