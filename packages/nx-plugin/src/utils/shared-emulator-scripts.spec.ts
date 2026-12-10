@@ -454,6 +454,35 @@ const addServeProject = (
   return project;
 };
 
+/**
+ * A project whose serve target spells its one command the other way
+ * `nx:run-commands` allows, as ts#smithy-api's does, with the dependencies
+ * that keep its generated client in step.
+ */
+const addSingularServeProject = (tree: Tree): ProjectConfiguration => {
+  const project: ProjectConfiguration = {
+    name: '@proj/api',
+    root: 'packages/api',
+    targets: {
+      serve: {
+        executor: 'nx:run-commands',
+        continuous: true,
+        dependsOn: ['copy-ssdk', 'watch-copy-ssdk'],
+        options: {
+          command: 'tsx --watch src/local-server.ts',
+          cwd: '{projectRoot}',
+        },
+      },
+    },
+  };
+  addProjectConfiguration(tree, project.name, project);
+  return project;
+};
+
+/** What the wrapper runs, for a project one level down from the scripts. */
+const WRAPPED_COMMAND =
+  'tsx ../common/scripts/src/emulator/emulate.ts tsx --watch src/local-server.ts';
+
 describe('shared emulator scripts', () => {
   let tree: Tree;
 
@@ -661,6 +690,58 @@ describe('shared emulator scripts', () => {
         addEmulateTarget(tree, { project }, declaration),
       ).rejects.toThrow("its 'serve' target must run exactly one command");
     });
+
+    it('should write the target back in the singular shape serve used', async () => {
+      const project = addSingularServeProject(tree);
+
+      await addEmulateTarget(tree, { project }, declaration);
+
+      expect(project.targets[EMULATE_TARGET]).toEqual({
+        executor: 'nx:run-commands',
+        continuous: true,
+        dependsOn: ['copy-ssdk', 'watch-copy-ssdk'],
+        options: {
+          command: WRAPPED_COMMAND,
+          cwd: '{projectRoot}',
+        },
+      });
+    });
+
+    it('should be idempotent on a singular serve target', async () => {
+      const project = addSingularServeProject(tree);
+
+      await addEmulateTarget(tree, { project }, declaration);
+      const first = JSON.parse(JSON.stringify(project.targets));
+      await addEmulateTarget(tree, { project }, declaration);
+
+      expect(JSON.parse(JSON.stringify(project.targets))).toEqual(first);
+    });
+
+    it('should leave no command key of the shape serve does not use', async () => {
+      const project = addSingularServeProject(tree);
+      await addEmulateTarget(tree, { project }, declaration);
+      // A hand edit, or a target written before `serve` changed shape. Nx
+      // refuses a target carrying both keys, so only one may survive.
+      project.targets[EMULATE_TARGET].options.commands = [
+        'tsx my-own-wrapper.ts',
+      ];
+
+      await addEmulateTarget(tree, { project }, declaration);
+
+      expect(project.targets[EMULATE_TARGET].options.commands).toBeUndefined();
+      expect(project.targets[EMULATE_TARGET].options.command).toBe(
+        WRAPPED_COMMAND,
+      );
+    });
+
+    it('should refuse a serve target that spells its command both ways', async () => {
+      const project = addServeProject(tree);
+      project.targets.serve.options.command = 'tsx --watch src/local-server.ts';
+
+      await expect(
+        addEmulateTarget(tree, { project }, declaration),
+      ).rejects.toThrow('must run exactly one command');
+    });
   });
 
   describe('emulateTargetBlocker', () => {
@@ -700,6 +781,45 @@ describe('shared emulator scripts', () => {
 
     it('should block a command that is not a string', () => {
       expect(emulateTargetBlocker(serve(42))).toContain('no shell syntax');
+    });
+
+    it('should pass a serve target that spells its one command singular', () => {
+      expect(
+        emulateTargetBlocker({
+          executor: 'nx:run-commands',
+          options: { command: 'tsx --watch src/x.ts' },
+        }),
+      ).toBeUndefined();
+    });
+
+    it('should block a singular command that needs a shell', () => {
+      expect(
+        emulateTargetBlocker({
+          executor: 'nx:run-commands',
+          options: { command: 'tsx --watch src/x.ts && echo done' },
+        }),
+      ).toContain('no shell syntax');
+    });
+
+    it('should block a serve target that spells its command both ways', () => {
+      expect(
+        emulateTargetBlocker({
+          executor: 'nx:run-commands',
+          options: {
+            command: 'tsx --watch src/x.ts',
+            commands: ['tsx --watch src/x.ts'],
+          },
+        }),
+      ).toContain('must run exactly one command');
+    });
+
+    it('should block a serve target that names no command at all', () => {
+      expect(
+        emulateTargetBlocker({
+          executor: 'nx:run-commands',
+          options: { cwd: '{projectRoot}' },
+        }),
+      ).toContain('must run exactly one command');
     });
   });
 
