@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { isDeepStrictEqual } from 'node:util';
 import {
   generateFiles,
   joinPathFragments,
@@ -80,6 +81,42 @@ export async function sharedEmulatorScriptsGenerator<
 const SHELL_SYNTAX = /[|&;<>$`(){}[\]*?!~"'\\]/;
 
 /**
+ * The option a `serve` target spells its command in, with that command.
+ *
+ * `nx:run-commands` accepts either, and the generators use both: a singular
+ * `command` string, or a `commands` array. The shape matters beyond reading it,
+ * because the `emulate` target is written back in the same one — a target
+ * carrying both keys is one Nx refuses to run.
+ */
+interface ServeCommand {
+  readonly key: 'command' | 'commands';
+  readonly command: unknown;
+}
+
+/**
+ * The one command a `serve` target runs, or undefined when it does not run
+ * exactly one. A target with both `command` and `commands`, with neither, or
+ * with a `commands` array of any length but one, has no single command to wrap.
+ */
+const serveCommand = (
+  serve: TargetConfiguration | undefined,
+): ServeCommand | undefined => {
+  const options = serve?.options;
+  const hasCommand = options?.command !== undefined;
+  const hasCommands = options?.commands !== undefined;
+  if (hasCommand === hasCommands) {
+    return undefined;
+  }
+  if (hasCommand) {
+    return { key: 'command', command: options.command };
+  }
+  const commands: unknown = options.commands;
+  return Array.isArray(commands) && commands.length === 1
+    ? { key: 'commands', command: commands[0] }
+    : undefined;
+};
+
+/**
  * Why this `serve` target cannot be wrapped, or undefined when it can. One
  * decision for both callers: the generator throws on it, because vending a
  * target that fails at run time is worse than refusing to write one, and the
@@ -89,11 +126,11 @@ const SHELL_SYNTAX = /[|&;<>$`(){}[\]*?!~"'\\]/;
 export const emulateTargetBlocker = (
   serve: TargetConfiguration | undefined,
 ): string | undefined => {
-  const commands = serve?.options?.commands;
-  if (!Array.isArray(commands) || commands.length !== 1) {
+  const resolved = serveCommand(serve);
+  if (!resolved) {
     return `its 'serve' target must run exactly one command`;
   }
-  const [command] = commands;
+  const { command } = resolved;
   if (typeof command !== 'string' || SHELL_SYNTAX.test(command)) {
     return `its 'serve' command must be a plain command with no shell syntax, but is '${String(command)}'`;
   }
@@ -102,26 +139,52 @@ export const emulateTargetBlocker = (
 
 /**
  * The project's serve command, as an argv the emulator script can spawn without
- * a second shell. A serve target the wrapper cannot carry is a generator bug
- * rather than something to leave half-working in a user's workspace, so this
- * throws instead of writing a target that would fail at run time.
+ * a second shell, and the option it was spelled in. A serve target the wrapper
+ * cannot carry is a generator bug rather than something to leave half-working
+ * in a user's workspace, so this throws instead of writing a target that would
+ * fail at run time.
  */
-const serveCommand = (
+const requireServeCommand = (
   projectName: string,
   serve: TargetConfiguration | undefined,
-): string => {
+): { key: ServeCommand['key']; command: string } => {
   const blocker = emulateTargetBlocker(serve);
   if (blocker) {
     throw new Error(
       `Cannot add an '${EMULATE_TARGET}' target to ${projectName}: ${blocker}.`,
     );
   }
-  return serve.options.commands[0] as string;
+  // Resolved again rather than returned from the blocker, so the blocker stays
+  // the single decision both callers share. It is a plain string by now.
+  const { key, command } = serveCommand(serve);
+  return { key, command: command as string };
 };
 
 export interface AddEmulateTargetOptions {
   readonly project: ProjectConfiguration;
 }
+
+/**
+ * `serve`'s dependencies, in an array of their own, with anything already on
+ * `emulate` kept after them. Each target holds its own array, so a connection
+ * generator pushing onto `emulate.dependsOn` cannot change what `serve` depends
+ * on, and `serve` leads because that is where the command comes from.
+ *
+ * An entry is a target name or an object naming projects and a target, so
+ * duplicates are compared by value rather than by identity.
+ */
+const mergedDependsOn = (
+  existing: TargetConfiguration | undefined,
+  serve: TargetConfiguration,
+): TargetConfiguration['dependsOn'] | undefined => {
+  const merged = [...(serve.dependsOn ?? [])];
+  for (const dependency of existing?.dependsOn ?? []) {
+    if (!merged.some((kept) => isDeepStrictEqual(kept, dependency))) {
+      merged.push(dependency);
+    }
+  }
+  return merged.length > 0 ? merged : undefined;
+};
 
 /**
  * Adds the project's `emulate` target: its own `serve` command, run against the
@@ -138,6 +201,14 @@ export interface AddEmulateTargetOptions {
  *
  * Call it after any surgery on `serve`, so the command it reads is final.
  *
+ * The target is written in the same shape `serve` uses — a singular `command`
+ * or a one-element `commands` — rather than one of them always, since a target
+ * carrying both keys is one Nx refuses to run.
+ *
+ * `dependsOn` is `serve`'s own, in a fresh array, with anything already on
+ * `emulate` kept after it: a connection generator adding to one target must not
+ * change the other.
+ *
  * The scripts themselves are written `KeepExisting`, so a later change to one
  * of them does not reach a workspace that already has it: that change needs its
  * own migration, anchored on the text as shipped (see CONTRIBUTING, Migrations).
@@ -148,7 +219,7 @@ export async function addEmulateTarget<const D extends DependencyDeclaration>(
   declaration: D & MustDeclare<typeof SHARED_EMULATOR_SCRIPTS_DEPENDENCIES, D>,
 ): Promise<void> {
   const serve = project.targets?.serve;
-  const command = serveCommand(project.name, serve);
+  const { key, command } = requireServeCommand(project.name, serve);
 
   await sharedEmulatorScriptsGenerator(
     tree,
@@ -163,20 +234,31 @@ export async function addEmulateTarget<const D extends DependencyDeclaration>(
   );
 
   const existing = project.targets[EMULATE_TARGET];
+  const wrapped = `tsx ${emulatorDir}/emulate.ts ${command}`;
+
+  const options = {
+    // Anything a connection generator added survives a re-run, including an
+    // option of its own and an extra env entry. This generator owns the command
+    // and whatever `serve` itself sets.
+    ...existing?.options,
+    ...serve.options,
+    ...((existing?.options?.env || serve.options?.env) && {
+      env: { ...existing?.options?.env, ...serve.options?.env },
+    }),
+    // Assigned to the key `serve` already put there, so it keeps its place and
+    // the serialized target does not move between runs.
+    [key]: key === 'command' ? wrapped : [wrapped],
+  };
+  // A target of the other shape — one `existing` carries from a hand edit —
+  // would leave Nx with both keys to choose between.
+  delete options[key === 'command' ? 'commands' : 'command'];
+
+  const dependsOn = mergedDependsOn(existing, serve);
 
   project.targets[EMULATE_TARGET] = {
-    // Anything a connection generator added survives a re-run, including an
-    // option of its own and an extra env entry. This generator owns `commands`
-    // and whatever `serve` itself sets.
     ...existing,
     ...serve,
-    options: {
-      ...existing?.options,
-      ...serve.options,
-      ...((existing?.options?.env || serve.options?.env) && {
-        env: { ...existing?.options?.env, ...serve.options?.env },
-      }),
-      commands: [`tsx ${emulatorDir}/emulate.ts ${command}`],
-    },
+    ...(dependsOn && { dependsOn }),
+    options,
   };
 }

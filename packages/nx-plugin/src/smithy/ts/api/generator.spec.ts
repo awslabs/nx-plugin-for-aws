@@ -368,6 +368,47 @@ describe('tsSmithyApiGenerator', () => {
     expect(devTarget.options.env).toEqual({ LOCAL_DEV: 'true' });
   });
 
+  it('should configure an emulate target that runs serve against the AWS Emulator', async () => {
+    await tsSmithyApiGenerator(tree, {
+      name: 'test-api',
+      infra: 'rest-lambda',
+      auth: 'custom',
+      iac: 'cdk',
+    });
+
+    const backendProjectConfig = readJson(
+      tree,
+      'test-api/backend/project.json',
+    );
+    const emulateTarget = backendProjectConfig.targets.emulate;
+
+    expect(emulateTarget.executor).toBe('nx:run-commands');
+    expect(emulateTarget.continuous).toBe(true);
+    // The generated SSDK is copied and watched for the emulated server too.
+    expect(emulateTarget.dependsOn).toEqual(['copy-ssdk', 'watch-copy-ssdk']);
+    // Written back in the shape `serve` uses, which here is one `command`.
+    expect(emulateTarget.options.command).toBe(
+      'tsx ../../packages/common/scripts/src/emulator/emulate.ts tsx --watch src/local-server.ts',
+    );
+    expect(emulateTarget.options.commands).toBeUndefined();
+    expect(emulateTarget.options.cwd).toBe('{projectRoot}');
+    // What distinguishes it from `dev`: the API takes its deployed code path,
+    // reading its runtime configuration from the emulator's AppConfig.
+    expect(emulateTarget.options.env ?? {}).not.toHaveProperty('LOCAL_DEV');
+
+    // The scripts the target runs are vended into the shared scripts package.
+    expect(
+      tree.exists('packages/common/scripts/src/emulator/emulate.ts'),
+    ).toBeTruthy();
+    expect(
+      readJson(tree, 'packages/common/scripts/package.json').dependencies,
+    ).toHaveProperty('@aws-sdk/client-appconfig');
+    // tsx runs the wrapper from the workspace root.
+    expect(readJson(tree, 'package.json').devDependencies).toHaveProperty(
+      'tsx',
+    );
+  });
+
   it('should bind the local server to loopback unless HOST is set', async () => {
     await tsSmithyApiGenerator(tree, {
       name: 'test-api',

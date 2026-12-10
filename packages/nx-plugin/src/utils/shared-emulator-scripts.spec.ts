@@ -263,8 +263,18 @@ interface FakeCommand {
  * Enough of AppConfig to run `publishRuntimeConfig` against: named resources,
  * hosted versions, and one deployment per profile that refuses a second while
  * it is still in flight, which is the behaviour the skip decision turns on.
+ *
+ * `ListDeployments` and `ListHostedConfigurationVersions` both page, as the
+ * service does, honouring `MaxResults` and `NextToken`. One page of deployments
+ * holds every namespace in the environment, so `deploymentsPerPage` is what puts
+ * a namespace's newest deployment out of reach of a single call;
+ * `hostedVersionsPerPage` does the same for a profile's newest version. Both
+ * page oldest first, which is the ordering that hides the newest entry.
  */
-const fakeAppConfig = () => {
+const fakeAppConfig = ({
+  deploymentsPerPage = 50,
+  hostedVersionsPerPage = 50,
+} = {}) => {
   const applications = new Map<string, string>();
   const environments = new Map<string, string>();
   const profiles = new Map<string, string>();
@@ -322,16 +332,23 @@ const fakeAppConfig = () => {
           profiles.set(input.Name as unknown as string, profileId);
           return { Id: profileId };
         }
-        case 'ListHostedConfigurationVersions':
+        case 'ListHostedConfigurationVersions': {
+          const all = versions.filter(
+            (version) =>
+              version.profileId ===
+              (input.ConfigurationProfileId as unknown as string),
+          );
+          const from = Number((input.NextToken as unknown as string) ?? 0);
+          const size = Number(
+            (input.MaxResults as unknown as number) ?? hostedVersionsPerPage,
+          );
+          const page = all.slice(from, from + size);
+          const next = from + page.length;
           return {
-            Items: versions
-              .filter(
-                (version) =>
-                  version.profileId ===
-                  (input.ConfigurationProfileId as unknown as string),
-              )
-              .map((version) => ({ VersionNumber: version.number })),
+            Items: page.map((version) => ({ VersionNumber: version.number })),
+            NextToken: next < all.length ? String(next) : undefined,
           };
+        }
         case 'GetHostedConfigurationVersion': {
           const found = versions.find(
             (version) =>
@@ -359,15 +376,25 @@ const fakeAppConfig = () => {
           });
           return { VersionNumber: number };
         }
-        case 'ListDeployments':
+        case 'ListDeployments': {
+          // AppConfig returns a page at a time, newest deployment last. The
+          // token is the index the next page starts at.
+          const from = Number((input.NextToken as unknown as string) ?? 0);
+          const size = Number(
+            (input.MaxResults as unknown as number) ?? deploymentsPerPage,
+          );
+          const page = deployments.slice(from, from + size);
+          const next = from + page.length;
           return {
-            Items: deployments.map((deployment) => ({
+            Items: page.map((deployment) => ({
               DeploymentNumber: deployment.number,
               ConfigurationName: deployment.profileName,
               ConfigurationVersion: deployment.version,
               State: deployment.state,
             })),
+            NextToken: next < deployments.length ? String(next) : undefined,
           };
+        }
         case 'StartDeployment': {
           const profileId = input.ConfigurationProfileId as unknown as string;
           const profileName = [...profiles].find(
@@ -416,6 +443,32 @@ const fakeAppConfig = () => {
   };
 };
 
+/**
+ * The fake, with `ListDeployments` answering the way a pager that never ends
+ * would: a page and a `NextToken`, for ever. The counterparty is the emulator on
+ * this machine rather than AppConfig, so this is the shape a target has to fail
+ * on instead of spinning before it starts anything.
+ *
+ * `token` names the token for each page in turn, so a caller chooses between a
+ * token that repeats and an endless run of fresh ones.
+ */
+const withEndlessDeploymentPages = (
+  appConfig: ReturnType<typeof fakeAppConfig>,
+  token: (page: number) => string,
+) => {
+  let pages = 0;
+  return {
+    send: async (command: FakeCommand) => {
+      if (command.kind !== 'ListDeployments') {
+        return appConfig.client.send(command);
+      }
+      appConfig.sent.push(command);
+      pages += 1;
+      return { Items: [], NextToken: token(pages) };
+    },
+  };
+};
+
 /** A project whose serve target looks like one a service generator writes. */
 const addServeProject = (
   tree: Tree,
@@ -439,6 +492,35 @@ const addServeProject = (
   addProjectConfiguration(tree, project.name, project);
   return project;
 };
+
+/**
+ * A project whose serve target spells its one command the other way
+ * `nx:run-commands` allows, as ts#smithy-api's does, with the dependencies
+ * that keep its generated client in step.
+ */
+const addSingularServeProject = (tree: Tree): ProjectConfiguration => {
+  const project: ProjectConfiguration = {
+    name: '@proj/api',
+    root: 'packages/api',
+    targets: {
+      serve: {
+        executor: 'nx:run-commands',
+        continuous: true,
+        dependsOn: ['copy-ssdk', 'watch-copy-ssdk'],
+        options: {
+          command: 'tsx --watch src/local-server.ts',
+          cwd: '{projectRoot}',
+        },
+      },
+    },
+  };
+  addProjectConfiguration(tree, project.name, project);
+  return project;
+};
+
+/** What the wrapper runs, for a project one level down from the scripts. */
+const WRAPPED_COMMAND =
+  'tsx ../common/scripts/src/emulator/emulate.ts tsx --watch src/local-server.ts';
 
 describe('shared emulator scripts', () => {
   let tree: Tree;
@@ -570,6 +652,74 @@ describe('shared emulator scripts', () => {
       ]);
     });
 
+    it('should preserve a dependsOn added to a serve target that has its own', async () => {
+      // The same case against a serve target shaped like ts#smithy-api's, which
+      // is the first one to bring dependencies of its own.
+      const project = addSingularServeProject(tree);
+      await addEmulateTarget(tree, { project }, declaration);
+      project.targets[EMULATE_TARGET].dependsOn.push({
+        projects: ['@proj/my-table'],
+        target: EMULATE_TARGET,
+      });
+
+      await addEmulateTarget(tree, { project }, declaration);
+
+      expect(project.targets[EMULATE_TARGET].dependsOn).toEqual([
+        'copy-ssdk',
+        'watch-copy-ssdk',
+        { projects: ['@proj/my-table'], target: EMULATE_TARGET },
+      ]);
+    });
+
+    it("should give emulate its own dependsOn array, not serve's", async () => {
+      const project = addSingularServeProject(tree);
+
+      await addEmulateTarget(tree, { project }, declaration);
+      project.targets[EMULATE_TARGET].dependsOn.push('build-my-client');
+
+      expect(project.targets.serve.dependsOn).toEqual([
+        'copy-ssdk',
+        'watch-copy-ssdk',
+      ]);
+    });
+
+    it('should add no duplicate when emulate already depends on what serve does', async () => {
+      const project = addSingularServeProject(tree);
+      project.targets[EMULATE_TARGET] = {
+        dependsOn: [
+          'copy-ssdk',
+          'my-own-target',
+          { projects: ['@proj/my-table'], target: EMULATE_TARGET },
+        ],
+      };
+
+      await addEmulateTarget(tree, { project }, declaration);
+
+      // serve's own first, in its order, then whatever else emulate carried.
+      expect(project.targets[EMULATE_TARGET].dependsOn).toEqual([
+        'copy-ssdk',
+        'watch-copy-ssdk',
+        'my-own-target',
+        { projects: ['@proj/my-table'], target: EMULATE_TARGET },
+      ]);
+    });
+
+    it('should dedupe a dependsOn entry that is an object rather than a name', async () => {
+      const project = addSingularServeProject(tree);
+      project.targets.serve.dependsOn = [
+        { projects: ['@proj/model'], target: 'build' },
+      ];
+      project.targets[EMULATE_TARGET] = {
+        dependsOn: [{ projects: ['@proj/model'], target: 'build' }],
+      };
+
+      await addEmulateTarget(tree, { project }, declaration);
+
+      expect(project.targets[EMULATE_TARGET].dependsOn).toEqual([
+        { projects: ['@proj/model'], target: 'build' },
+      ]);
+    });
+
     it('should preserve options a connection generator added, including an env entry', async () => {
       const project = addServeProject(tree);
       project.targets.serve.options.env = { PORT: '2022' };
@@ -647,6 +797,72 @@ describe('shared emulator scripts', () => {
         addEmulateTarget(tree, { project }, declaration),
       ).rejects.toThrow("its 'serve' target must run exactly one command");
     });
+
+    it('should write the target back in the singular shape serve used', async () => {
+      const project = addSingularServeProject(tree);
+
+      await addEmulateTarget(tree, { project }, declaration);
+
+      expect(project.targets[EMULATE_TARGET]).toEqual({
+        executor: 'nx:run-commands',
+        continuous: true,
+        dependsOn: ['copy-ssdk', 'watch-copy-ssdk'],
+        options: {
+          command: WRAPPED_COMMAND,
+          cwd: '{projectRoot}',
+        },
+      });
+    });
+
+    it('should be idempotent on a singular serve target', async () => {
+      const project = addSingularServeProject(tree);
+
+      await addEmulateTarget(tree, { project }, declaration);
+      const first = JSON.parse(JSON.stringify(project.targets));
+      await addEmulateTarget(tree, { project }, declaration);
+
+      expect(JSON.parse(JSON.stringify(project.targets))).toEqual(first);
+    });
+
+    it('should leave no command key of the shape serve does not use', async () => {
+      const project = addSingularServeProject(tree);
+      await addEmulateTarget(tree, { project }, declaration);
+      // A hand edit, or a target written before `serve` changed shape. Nx
+      // refuses a target carrying both keys, so only one may survive.
+      project.targets[EMULATE_TARGET].options.commands = [
+        'tsx my-own-wrapper.ts',
+      ];
+
+      await addEmulateTarget(tree, { project }, declaration);
+
+      expect(project.targets[EMULATE_TARGET].options.commands).toBeUndefined();
+      expect(project.targets[EMULATE_TARGET].options.command).toBe(
+        WRAPPED_COMMAND,
+      );
+    });
+
+    it('should leave no singular command key on a target serve spells as an array', async () => {
+      // The mirror of the case above, which is the one a tRPC workspace hits.
+      const project = addServeProject(tree);
+      await addEmulateTarget(tree, { project }, declaration);
+      project.targets[EMULATE_TARGET].options.command = 'tsx my-own-wrapper.ts';
+
+      await addEmulateTarget(tree, { project }, declaration);
+
+      expect(project.targets[EMULATE_TARGET].options.command).toBeUndefined();
+      expect(project.targets[EMULATE_TARGET].options.commands).toEqual([
+        WRAPPED_COMMAND,
+      ]);
+    });
+
+    it('should refuse a serve target that spells its command both ways', async () => {
+      const project = addServeProject(tree);
+      project.targets.serve.options.command = 'tsx --watch src/local-server.ts';
+
+      await expect(
+        addEmulateTarget(tree, { project }, declaration),
+      ).rejects.toThrow('must run exactly one command');
+    });
   });
 
   describe('emulateTargetBlocker', () => {
@@ -686,6 +902,45 @@ describe('shared emulator scripts', () => {
 
     it('should block a command that is not a string', () => {
       expect(emulateTargetBlocker(serve(42))).toContain('no shell syntax');
+    });
+
+    it('should pass a serve target that spells its one command singular', () => {
+      expect(
+        emulateTargetBlocker({
+          executor: 'nx:run-commands',
+          options: { command: 'tsx --watch src/x.ts' },
+        }),
+      ).toBeUndefined();
+    });
+
+    it('should block a singular command that needs a shell', () => {
+      expect(
+        emulateTargetBlocker({
+          executor: 'nx:run-commands',
+          options: { command: 'tsx --watch src/x.ts && echo done' },
+        }),
+      ).toContain('no shell syntax');
+    });
+
+    it('should block a serve target that spells its command both ways', () => {
+      expect(
+        emulateTargetBlocker({
+          executor: 'nx:run-commands',
+          options: {
+            command: 'tsx --watch src/x.ts',
+            commands: ['tsx --watch src/x.ts'],
+          },
+        }),
+      ).toContain('must run exactly one command');
+    });
+
+    it('should block a serve target that names no command at all', () => {
+      expect(
+        emulateTargetBlocker({
+          executor: 'nx:run-commands',
+          options: { cwd: '{projectRoot}' },
+        }),
+      ).toContain('must run exactly one command');
     });
   });
 
@@ -1266,6 +1521,124 @@ describe('running the vended scripts', () => {
       expect(appConfig.deployedVersion('dynamodb')).toBe('2');
       // It deployed what was already published rather than publishing again.
       expect(appConfig.hostedVersionCount()).toBe(2);
+    });
+
+    it("should find a namespace's newest deployment beyond the first page", async () => {
+      // One emulator serves every namespace of the workspace and keeps one
+      // deployment per content change, so the list it pages through is shared:
+      // a couple of other namespaces are enough to push this one's deployment
+      // off the first page, where a single call cannot see it.
+      const appConfig = fakeAppConfig({ deploymentsPerPage: 2 });
+      const others = { first: { a: 1 }, second: { b: 2 } };
+      const namespaces = { dynamodb: { myTable: { tableName: 'my-table' } } };
+
+      await runtimeConfig.publishRuntimeConfig({
+        client: appConfig.client,
+        applicationName: APPLICATION,
+        namespaces: others,
+      });
+      appConfig.finishDeployments();
+      await runtimeConfig.publishRuntimeConfig({
+        client: appConfig.client,
+        applicationName: APPLICATION,
+        namespaces,
+      });
+      appConfig.finishDeployments();
+      expect(appConfig.deploymentCount('dynamodb')).toBe(1);
+
+      // The re-run has to recognise that deployment, which now sits on the
+      // second page, and leave the namespace alone.
+      await runtimeConfig.publishRuntimeConfig({
+        client: appConfig.client,
+        applicationName: APPLICATION,
+        namespaces,
+      });
+
+      expect(appConfig.deploymentCount('dynamodb')).toBe(1);
+      expect(appConfig.hostedVersionCount()).toBe(3);
+      expect(
+        appConfig.sent.filter((command) => command.kind === 'ListDeployments')
+          .length,
+      ).toBeGreaterThan(1);
+    });
+
+    it('should deploy a hosted version that sits beyond the first page', async () => {
+      // The same sequence as above, with the profile's versions paged one at a
+      // time: run C has to find version 2 past the first page and deploy it. A
+      // single call sees version 1 only, decides the content is not published
+      // yet, and publishes the same bytes a third time.
+      const appConfig = fakeAppConfig({ hostedVersionsPerPage: 1 });
+      const first = { dynamodb: { myTable: { tableName: 'my-table' } } };
+      const changed = { dynamodb: { myTable: { tableName: 'renamed' } } };
+
+      await runtimeConfig.publishRuntimeConfig({
+        client: appConfig.client,
+        applicationName: APPLICATION,
+        namespaces: first,
+      });
+      await runtimeConfig.publishRuntimeConfig({
+        client: appConfig.client,
+        applicationName: APPLICATION,
+        namespaces: changed,
+      });
+      expect(appConfig.hostedVersionCount()).toBe(2);
+      appConfig.finishDeployments();
+
+      await runtimeConfig.publishRuntimeConfig({
+        client: appConfig.client,
+        applicationName: APPLICATION,
+        namespaces: changed,
+      });
+
+      expect(appConfig.deployedVersion('dynamodb')).toBe('2');
+      expect(appConfig.hostedVersionCount()).toBe(2);
+      expect(
+        appConfig.sent.filter(
+          (command) => command.kind === 'ListHostedConfigurationVersions',
+        ).length,
+      ).toBeGreaterThan(1);
+    });
+
+    it('should fail the target when a page token repeats, rather than spin', async () => {
+      const appConfig = fakeAppConfig();
+
+      await expect(
+        runtimeConfig.publishRuntimeConfig({
+          client: withEndlessDeploymentPages(appConfig, () => 'same-token'),
+          applicationName: APPLICATION,
+          namespaces: { dynamodb: { myTable: { tableName: 'my-table' } } },
+        }),
+      ).rejects.toThrow(
+        "ListDeployments returned the page token 'same-token' a second time after 2 pages",
+      );
+
+      // It stopped at the repeat rather than reading on.
+      expect(
+        appConfig.sent.filter((command) => command.kind === 'ListDeployments')
+          .length,
+      ).toBe(2);
+    });
+
+    it('should fail the target when the pages never run out', async () => {
+      const appConfig = fakeAppConfig();
+
+      await expect(
+        runtimeConfig.publishRuntimeConfig({
+          client: withEndlessDeploymentPages(
+            appConfig,
+            (page) => `page-${page}`,
+          ),
+          applicationName: APPLICATION,
+          namespaces: { dynamodb: { myTable: { tableName: 'my-table' } } },
+        }),
+      ).rejects.toThrow(
+        'ListDeployments is still paginating after 1000 pages, which is more than this script reads',
+      );
+
+      expect(
+        appConfig.sent.filter((command) => command.kind === 'ListDeployments')
+          .length,
+      ).toBe(1000);
     });
 
     it('should publish nothing when no contributor added a namespace', async () => {
