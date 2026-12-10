@@ -263,8 +263,12 @@ interface FakeCommand {
  * Enough of AppConfig to run `publishRuntimeConfig` against: named resources,
  * hosted versions, and one deployment per profile that refuses a second while
  * it is still in flight, which is the behaviour the skip decision turns on.
+ *
+ * `ListDeployments` pages, as the service does. The page holds the deployments
+ * of every namespace in the environment, so `deploymentsPerPage` is what puts a
+ * namespace's newest deployment out of reach of a single call.
  */
-const fakeAppConfig = () => {
+const fakeAppConfig = ({ deploymentsPerPage = 50 } = {}) => {
   const applications = new Map<string, string>();
   const environments = new Map<string, string>();
   const profiles = new Map<string, string>();
@@ -359,15 +363,25 @@ const fakeAppConfig = () => {
           });
           return { VersionNumber: number };
         }
-        case 'ListDeployments':
+        case 'ListDeployments': {
+          // AppConfig returns a page at a time, newest deployment last. The
+          // token is the index the next page starts at.
+          const from = Number((input.NextToken as unknown as string) ?? 0);
+          const size = Number(
+            (input.MaxResults as unknown as number) ?? deploymentsPerPage,
+          );
+          const page = deployments.slice(from, from + size);
+          const next = from + page.length;
           return {
-            Items: deployments.map((deployment) => ({
+            Items: page.map((deployment) => ({
               DeploymentNumber: deployment.number,
               ConfigurationName: deployment.profileName,
               ConfigurationVersion: deployment.version,
               State: deployment.state,
             })),
+            NextToken: next < deployments.length ? String(next) : undefined,
           };
+        }
         case 'StartDeployment': {
           const profileId = input.ConfigurationProfileId as unknown as string;
           const profileName = [...profiles].find(
@@ -1266,6 +1280,45 @@ describe('running the vended scripts', () => {
       expect(appConfig.deployedVersion('dynamodb')).toBe('2');
       // It deployed what was already published rather than publishing again.
       expect(appConfig.hostedVersionCount()).toBe(2);
+    });
+
+    it("should find a namespace's newest deployment beyond the first page", async () => {
+      // One emulator serves every namespace of the workspace and keeps one
+      // deployment per content change, so the list it pages through is shared:
+      // a couple of other namespaces are enough to push this one's deployment
+      // off the first page, where a single call cannot see it.
+      const appConfig = fakeAppConfig({ deploymentsPerPage: 2 });
+      const others = { first: { a: 1 }, second: { b: 2 } };
+      const namespaces = { dynamodb: { myTable: { tableName: 'my-table' } } };
+
+      await runtimeConfig.publishRuntimeConfig({
+        client: appConfig.client,
+        applicationName: APPLICATION,
+        namespaces: others,
+      });
+      appConfig.finishDeployments();
+      await runtimeConfig.publishRuntimeConfig({
+        client: appConfig.client,
+        applicationName: APPLICATION,
+        namespaces,
+      });
+      appConfig.finishDeployments();
+      expect(appConfig.deploymentCount('dynamodb')).toBe(1);
+
+      // The re-run has to recognise that deployment, which now sits on the
+      // second page, and leave the namespace alone.
+      await runtimeConfig.publishRuntimeConfig({
+        client: appConfig.client,
+        applicationName: APPLICATION,
+        namespaces,
+      });
+
+      expect(appConfig.deploymentCount('dynamodb')).toBe(1);
+      expect(appConfig.hostedVersionCount()).toBe(3);
+      expect(
+        appConfig.sent.filter((command) => command.kind === 'ListDeployments')
+          .length,
+      ).toBeGreaterThan(1);
     });
 
     it('should publish nothing when no contributor added a namespace', async () => {

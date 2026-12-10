@@ -1146,7 +1146,8 @@ const ABANDONED_DEPLOYMENT_STATES = [
  * skip the deployment that conflict asked the user to re-run for, and the
  * emulator would serve the older configuration for the rest of its life. The
  * deployment summary names its profile (\`ConfigurationName\` is the profile's
- * name, which is the namespace), so one call answers it.
+ * name, which is the namespace), and one page holds the deployments of every
+ * namespace, so every page is read.
  */
 const deployedVersion = async (
   client: AppConfigClient,
@@ -1154,26 +1155,35 @@ const deployedVersion = async (
   environmentId: string,
   namespace: string,
 ): Promise<number | undefined> => {
-  const { Items } = await client.send(
-    new ListDeploymentsCommand({
-      ApplicationId: applicationId,
-      EnvironmentId: environmentId,
-    }),
-  );
-  const latest = (Items ?? [])
-    .filter(
-      (item) =>
-        item.ConfigurationName === namespace &&
-        !ABANDONED_DEPLOYMENT_STATES.includes(String(item.State)),
-    )
-    .reduce<{ number: number; version?: string } | undefined>(
-      (newest, item) =>
-        item.DeploymentNumber !== undefined &&
-        (newest === undefined || item.DeploymentNumber > newest.number)
-          ? { number: item.DeploymentNumber, version: item.ConfigurationVersion }
-          : newest,
-      undefined,
+  let latest: { number: number; version?: string } | undefined;
+  let nextToken: string | undefined;
+  do {
+    const page = await client.send(
+      new ListDeploymentsCommand({
+        ApplicationId: applicationId,
+        EnvironmentId: environmentId,
+        NextToken: nextToken,
+      }),
     );
+    latest = (page.Items ?? [])
+      .filter(
+        (item) =>
+          item.ConfigurationName === namespace &&
+          !ABANDONED_DEPLOYMENT_STATES.includes(String(item.State)),
+      )
+      .reduce<{ number: number; version?: string } | undefined>(
+        (newest, item) =>
+          item.DeploymentNumber !== undefined &&
+          (newest === undefined || item.DeploymentNumber > newest.number)
+            ? {
+                number: item.DeploymentNumber,
+                version: item.ConfigurationVersion,
+              }
+            : newest,
+        latest,
+      );
+    nextToken = page.NextToken;
+  } while (nextToken);
   const version = Number(latest?.version);
   return Number.isInteger(version) && version > 0 ? version : undefined;
 };
