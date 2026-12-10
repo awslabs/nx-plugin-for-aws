@@ -708,6 +708,38 @@ When running with `dev`, you can specify any environment variables required by y
 Note that your local API servers will run with the AWS credentials you have configured locally.
 :::
 
+### Emulate Target
+
+The `emulate` target starts the same dev server as `dev`, with every AWS endpoint pointed at [AWS Emulator](https://docs.aws.amazon.com/emulator/latest/userguide/what-is-service.html) on your own machine, and a Cognito user pool seeded there to sign in against. It needs no deployment, no AWS credentials and no `runtime-config.json` of your own:
+
+<NxCommands commands={['emulate <my-website>']} />
+
+```
+@my-scope/website: sign in at http://127.0.0.1:4200 as emuuser with password <printed here>
+@my-scope/website: seeded User Pool us-east-1_abc123, app client ..., Identity Pool us-east-1:...
+```
+
+Open the address it prints and sign in with the username and password on that first line. The password is new each time the emulator starts and is written to no file, so take it from the target's output.
+
+Two things to know before you use it:
+
+- **It writes your website's `public/runtime-config.json`**, replacing whatever [`load-runtime-config`](#local-runtime-config) last fetched. The browser cannot read AppConfig, which is where every other project's runtime configuration goes, so the website's half has to reach it as a file. Run `load-runtime-config` again when you go back to a deployed backend.
+- **The seeded pool has no MFA**, while the user pool your infrastructure deploys requires it. Signing in locally therefore does not prove a deployed sign-in works.
+
+The <Link path="guides/aws-emulator">AWS Emulator</Link> guide covers what the target seeds in full, what the emulator does not do, and how to stop it. For `emulate` to sign you in, your website needs <Link path="/guides/react-website-auth">Cognito authentication</Link>; without it the target still runs the dev server against the emulator and seeds nothing.
+
+:::note[Open the address the target prints]
+Sign-in is served from the website's own origin, so the address has to match the one the seeded app client was told about: `http://127.0.0.1:<port>`, which is what the target prints. Opening `http://localhost:<port>` instead leaves the browser asking a different origin for the sign-in configuration, and it is refused.
+:::
+
+### Bind address
+
+Your website's dev server listens on `127.0.0.1`, so it accepts connections only from your own machine, under `serve`, `dev` and `emulate` alike. To reach it from another machine, a VM or a container, pass `--host 0.0.0.0`, which makes it reachable by anything that can reach your machine:
+
+<NxCommands commands={['dev <my-website> --host 0.0.0.0']} />
+
+Under `emulate`, the proxy that puts the emulator's sign-in endpoints on your website's origin still answers requests from your own machine only, whatever the dev server binds — so widening the bind does not put your emulator on the network.
+
 ## Building
 
 You can build your website using the `build` target. This runs the `bundle`, `compile`, `test` and `lint` targets, type-checking, bundling, testing and linting your website.
