@@ -109,7 +109,7 @@ export const TS_VERSIONS = {
   '@vitest/ui': '5.1.2',
   '@astrojs/react': '6.0.6',
   '@astrojs/starlight': '0.43.2',
-  astro: '7.4.14',
+  astro: '7.5.0',
   cookie: '2.0.2',
   aws4fetch: '1.0.20',
   'aws-cdk': '2.1149.0',
