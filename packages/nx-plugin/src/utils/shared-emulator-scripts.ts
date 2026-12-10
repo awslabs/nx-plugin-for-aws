@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { isDeepStrictEqual } from 'node:util';
 import {
   generateFiles,
   joinPathFragments,
@@ -164,6 +165,28 @@ export interface AddEmulateTargetOptions {
 }
 
 /**
+ * `serve`'s dependencies, in an array of their own, with anything already on
+ * `emulate` kept after them. Each target holds its own array, so a connection
+ * generator pushing onto `emulate.dependsOn` cannot change what `serve` depends
+ * on, and `serve` leads because that is where the command comes from.
+ *
+ * An entry is a target name or an object naming projects and a target, so
+ * duplicates are compared by value rather than by identity.
+ */
+const mergedDependsOn = (
+  existing: TargetConfiguration | undefined,
+  serve: TargetConfiguration,
+): TargetConfiguration['dependsOn'] | undefined => {
+  const merged = [...(serve.dependsOn ?? [])];
+  for (const dependency of existing?.dependsOn ?? []) {
+    if (!merged.some((kept) => isDeepStrictEqual(kept, dependency))) {
+      merged.push(dependency);
+    }
+  }
+  return merged.length > 0 ? merged : undefined;
+};
+
+/**
  * Adds the project's `emulate` target: its own `serve` command, run against the
  * AWS Emulator on this machine rather than a deployed account.
  *
@@ -181,6 +204,10 @@ export interface AddEmulateTargetOptions {
  * The target is written in the same shape `serve` uses — a singular `command`
  * or a one-element `commands` — rather than one of them always, since a target
  * carrying both keys is one Nx refuses to run.
+ *
+ * `dependsOn` is `serve`'s own, in a fresh array, with anything already on
+ * `emulate` kept after it: a connection generator adding to one target must not
+ * change the other.
  *
  * The scripts themselves are written `KeepExisting`, so a later change to one
  * of them does not reach a workspace that already has it: that change needs its
@@ -226,9 +253,12 @@ export async function addEmulateTarget<const D extends DependencyDeclaration>(
   // would leave Nx with both keys to choose between.
   delete options[key === 'command' ? 'commands' : 'command'];
 
+  const dependsOn = mergedDependsOn(existing, serve);
+
   project.targets[EMULATE_TARGET] = {
     ...existing,
     ...serve,
+    ...(dependsOn && { dependsOn }),
     options,
   };
 }

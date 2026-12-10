@@ -652,6 +652,74 @@ describe('shared emulator scripts', () => {
       ]);
     });
 
+    it('should preserve a dependsOn added to a serve target that has its own', async () => {
+      // The same case against a serve target shaped like ts#smithy-api's, which
+      // is the first one to bring dependencies of its own.
+      const project = addSingularServeProject(tree);
+      await addEmulateTarget(tree, { project }, declaration);
+      project.targets[EMULATE_TARGET].dependsOn.push({
+        projects: ['@proj/my-table'],
+        target: EMULATE_TARGET,
+      });
+
+      await addEmulateTarget(tree, { project }, declaration);
+
+      expect(project.targets[EMULATE_TARGET].dependsOn).toEqual([
+        'copy-ssdk',
+        'watch-copy-ssdk',
+        { projects: ['@proj/my-table'], target: EMULATE_TARGET },
+      ]);
+    });
+
+    it("should give emulate its own dependsOn array, not serve's", async () => {
+      const project = addSingularServeProject(tree);
+
+      await addEmulateTarget(tree, { project }, declaration);
+      project.targets[EMULATE_TARGET].dependsOn.push('build-my-client');
+
+      expect(project.targets.serve.dependsOn).toEqual([
+        'copy-ssdk',
+        'watch-copy-ssdk',
+      ]);
+    });
+
+    it('should add no duplicate when emulate already depends on what serve does', async () => {
+      const project = addSingularServeProject(tree);
+      project.targets[EMULATE_TARGET] = {
+        dependsOn: [
+          'copy-ssdk',
+          'my-own-target',
+          { projects: ['@proj/my-table'], target: EMULATE_TARGET },
+        ],
+      };
+
+      await addEmulateTarget(tree, { project }, declaration);
+
+      // serve's own first, in its order, then whatever else emulate carried.
+      expect(project.targets[EMULATE_TARGET].dependsOn).toEqual([
+        'copy-ssdk',
+        'watch-copy-ssdk',
+        'my-own-target',
+        { projects: ['@proj/my-table'], target: EMULATE_TARGET },
+      ]);
+    });
+
+    it('should dedupe a dependsOn entry that is an object rather than a name', async () => {
+      const project = addSingularServeProject(tree);
+      project.targets.serve.dependsOn = [
+        { projects: ['@proj/model'], target: 'build' },
+      ];
+      project.targets[EMULATE_TARGET] = {
+        dependsOn: [{ projects: ['@proj/model'], target: 'build' }],
+      };
+
+      await addEmulateTarget(tree, { project }, declaration);
+
+      expect(project.targets[EMULATE_TARGET].dependsOn).toEqual([
+        { projects: ['@proj/model'], target: 'build' },
+      ]);
+    });
+
     it('should preserve options a connection generator added, including an env entry', async () => {
       const project = addServeProject(tree);
       project.targets.serve.options.env = { PORT: '2022' };
@@ -771,6 +839,20 @@ describe('shared emulator scripts', () => {
       expect(project.targets[EMULATE_TARGET].options.command).toBe(
         WRAPPED_COMMAND,
       );
+    });
+
+    it('should leave no singular command key on a target serve spells as an array', async () => {
+      // The mirror of the case above, which is the one a tRPC workspace hits.
+      const project = addServeProject(tree);
+      await addEmulateTarget(tree, { project }, declaration);
+      project.targets[EMULATE_TARGET].options.command = 'tsx my-own-wrapper.ts';
+
+      await addEmulateTarget(tree, { project }, declaration);
+
+      expect(project.targets[EMULATE_TARGET].options.command).toBeUndefined();
+      expect(project.targets[EMULATE_TARGET].options.commands).toEqual([
+        WRAPPED_COMMAND,
+      ]);
     });
 
     it('should refuse a serve target that spells its command both ways', async () => {
