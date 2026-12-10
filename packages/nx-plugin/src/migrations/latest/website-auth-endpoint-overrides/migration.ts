@@ -10,6 +10,7 @@ import {
 } from '@nx/devkit';
 import {
   applyGritQL,
+  GRIT_INSERT_PLACEHOLDER,
   insertViaGritQL,
   matchGritQL,
 } from '../../../utils/ast.js';
@@ -31,10 +32,13 @@ import { formatFilesInSubtree } from '../../../utils/format.js';
  *
  * Guardrails: GritQL checks for the shape these files were generated with, and
  * makes each edit. The authority keeps whatever User Pool URL the file holds,
- * so only the `??` in front of it is added. A file that has diverged is
- * reported through `nextSteps` and left alone, and a migrated file no longer
- * matches, so the migration is idempotent. This is a surgical edit, not a file
- * replacement: an unrelated change elsewhere in the file is kept.
+ * so only the `||` in front of it is added, which treats an authority written
+ * as an empty string as unset, the way `identityEndpoint` is read. A file that
+ * has diverged is reported through `nextSteps` and left alone, and a migrated
+ * file no longer matches, so the migration is idempotent. A file holding the
+ * client config shape more than once counts as diverged too, since the insert
+ * fills only the first match. This is a surgical edit, not a file replacement:
+ * an unrelated change elsewhere in the file is kept.
  */
 
 /** The User Pool URL CognitoAuth was generated with */
@@ -57,7 +61,7 @@ const GROUPS: {
     old: [USER_POOL_AUTHORITY],
     edits: [
       {
-        rewrite: `${USER_POOL_AUTHORITY} => \`authority: cognitoProps.authority ?? $authority\``,
+        rewrite: `${USER_POOL_AUTHORITY} => \`authority: cognitoProps.authority || $authority\``,
       },
     ],
     diverged:
@@ -69,8 +73,7 @@ const GROUPS: {
     old: ['`clientConfig: { region: cognitoProps.region }`'],
     edits: [
       {
-        rewrite:
-          '`clientConfig: { region: cognitoProps.region }` => `clientConfig: __GRIT_INSERT_PLACEHOLDER__`',
+        rewrite: `\`clientConfig: { region: cognitoProps.region }\` => \`clientConfig: ${GRIT_INSERT_PLACEHOLDER}\``,
         text: `{
   region: cognitoProps.region,
   ...(cognitoProps.identityEndpoint
@@ -108,6 +111,10 @@ export default async function migration(
             ? await applyGritQL(tree, path, rewrite)
             : await insertViaGritQL(tree, path, rewrite, text);
       }
+      // An edit that matched more than once leaves a placeholder behind
+      applied &&= !(tree.read(path, 'utf-8') ?? '').includes(
+        GRIT_INSERT_PLACEHOLDER,
+      );
       if (!applied) {
         // Left as it was, rather than half migrated
         tree.write(path, original);
