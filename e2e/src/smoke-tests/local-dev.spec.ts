@@ -4,9 +4,16 @@
  */
 
 import { createHash, randomBytes } from 'node:crypto';
+import { pipeline } from 'node:stream/promises';
 import { stripVTControlCharacters } from 'node:util';
 import { type ChildProcess, execSync, spawn } from 'child_process';
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import {
+  createReadStream,
+  existsSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'fs';
 import { ensureDirSync } from 'fs-extra';
 import type { MockServer } from 'llm-mock-server';
 import { createConnection } from 'net';
@@ -2204,6 +2211,15 @@ def list_examples_by_category(category: str) -> list[ExampleItem]:
  * Raise `EMULATOR_VERSION` deliberately, and only with this suite passing on it.
  */
 const EMULATOR_VERSION = '1.0.1172';
+
+/**
+ * That release's RPM per architecture, downloaded and hashed on 2026-12-11.
+ * Raise these with `EMULATOR_VERSION`, never on their own.
+ */
+const EMULATOR_SHA256: Record<string, string> = {
+  x86_64: '8dbd7a6f9d9f31b10c6817d0158700cda1234b71cc83627a3e4a16d3c66ee4cd',
+  aarch64: 'ed7992186702486f4cf1465f9b55698a9aa9c0c66c922b254150d19267b7e4fb',
+};
 // Not the emulator's default 9297, so a developer's own emulator is neither
 // used by this suite nor disturbed by it.
 const EMULATOR_PORT = 9397;
@@ -2212,6 +2228,9 @@ const EMULATE_API_PORT = 2022;
 
 /** The sign-in line the website's emulator contributor prints. */
 const SEEDED_SIGN_IN = /sign in at (\S+) as (\S+) with password (.+)$/m;
+
+/** Every such line, one per process that ran the contributor. */
+const SEEDED_SIGN_IN_ALL = /sign in at (\S+) as (\S+) with password (.+)$/gm;
 
 /** The runtime config the contributor writes for the browser to read. */
 interface EmulatedCognitoProps {
@@ -2226,25 +2245,65 @@ interface EmulatedCognitoProps {
 /**
  * Unpacks the pinned emulator RPM. `rpm2cpio` needs no root, where installing
  * the package would — and a CI runner should not be left with it installed.
+ *
+ * Only `LTS/latest` can be downloaded: every versioned path under it answers
+ * 403 (checked for both architectures on 2026-12-11), so the pin is held to by
+ * checking what `latest` turns out to be rather than by asking for it. Both
+ * checks matter — the checksum catches a release that moved, and the binary's
+ * own version catches a checksum raised without the version beside it.
+ *
+ * The unpacked tree is cached beside the test workspace rather than inside it,
+ * because `beforeAll` deletes the workspace on every run.
  */
-function installEmulator(targetDir: string): string {
+async function installEmulator(): Promise<string> {
   const arch = process.arch === 'arm64' ? 'aarch64' : 'x86_64';
-  const dir = `${targetDir}/.aws-emulator-${EMULATOR_VERSION}`;
+  const dir = `${tmpProjPath()}/.aws-emulator-${EMULATOR_VERSION}`;
   const binary = `${dir}/opt/aws-emulator/bin/aws-emulator`;
   if (existsSync(binary)) return binary;
 
+  for (const [tool, install] of [
+    ['curl', 'curl'],
+    ['rpm2cpio', 'rpm'],
+    ['cpio', 'cpio'],
+  ]) {
+    try {
+      execSync(`command -v ${tool}`, { stdio: 'ignore' });
+    } catch {
+      throw new Error(
+        `The website-emulate suite unpacks the AWS Emulator RPM, which needs ${tool}. Install the ${install} package on the runner, or run this suite on a host that has it.`,
+      );
+    }
+  }
+
+  rmSync(dir, { force: true, recursive: true });
   ensureDirSync(dir);
-  const url = `https://downloads.aws.com/aws-emulator/packages/aws-emulator/LTS/${EMULATOR_VERSION}/aws-emulator-${arch}.rpm`;
-  execSync(`curl -fsSLo aws-emulator.rpm '${url}'`, {
-    cwd: dir,
-    stdio: 'inherit',
-  });
+  const url = `https://downloads.aws.com/aws-emulator/packages/aws-emulator/LTS/latest/aws-emulator-${arch}.rpm`;
+  const rpm = `${dir}/aws-emulator.rpm`;
+  execSync(`curl -fsSLo '${rpm}' '${url}'`, { stdio: 'inherit' });
+
+  const digest = createHash('sha256');
+  await pipeline(createReadStream(rpm), digest);
+  const sha256 = digest.digest('hex');
+  if (sha256 !== EMULATOR_SHA256[arch]) {
+    throw new Error(
+      `${url} is sha256 ${sha256}, not the ${EMULATOR_SHA256[arch]} pinned for ${EMULATOR_VERSION}. AWS has published a newer LTS release. Run this suite against it, then raise EMULATOR_VERSION and the ${arch} entry in EMULATOR_SHA256 together.`,
+    );
+  }
+
   execSync('rpm2cpio aws-emulator.rpm | cpio -idm', {
     cwd: dir,
     stdio: 'inherit',
   });
   if (!existsSync(binary)) {
     throw new Error(`The emulator RPM unpacked without ${binary}`);
+  }
+  const reported = execSync(`'${binary}' --version`, {
+    encoding: 'utf-8',
+  }).trim();
+  if (!reported.includes(EMULATOR_VERSION)) {
+    throw new Error(
+      `${url} installed "${reported}", not the pinned ${EMULATOR_VERSION}, although its checksum matched. Raise EMULATOR_VERSION and EMULATOR_SHA256 together.`,
+    );
   }
   return binary;
 }
@@ -2306,11 +2365,14 @@ describe('smoke test - website-emulate', { timeout: 30 * 60 * 1000 }, () => {
   beforeAll(async () => {
     if (process.platform !== 'linux') return;
 
+    // Before the workspace, so a runner without the unpacking tools or against
+    // a release that has moved fails here with something to act on.
+    const binary = await installEmulator();
+
     if (existsSync(targetDir))
       rmSync(targetDir, { force: true, recursive: true });
     ensureDirSync(targetDir);
 
-    const binary = installEmulator(targetDir);
     emulator = spawn(
       binary,
       [
@@ -2414,6 +2476,21 @@ describe('smoke test - website-emulate', { timeout: 30 * 60 * 1000 }, () => {
       ).toBeTruthy();
       const [, printedOrigin, username, password] = printed!;
       expect(printedOrigin).toBe(origin);
+
+      // The contributor runs in both processes — the website's target and the
+      // API's — and each prints what it settled on. One pool and one password
+      // across the two is what the lock they take exists for; two of either
+      // means they raced, and the call for credentials below would fail.
+      const seededPools = new Set(
+        [...output.matchAll(/seeded User Pool (\S+),/g)].map(([, id]) => id),
+      );
+      const seededPasswords = new Set(
+        [...output.matchAll(SEEDED_SIGN_IN_ALL)].map(
+          ([, , , secret]) => secret,
+        ),
+      );
+      expect([...seededPools]).toEqual([cognito.userPoolId]);
+      expect([...seededPasswords]).toEqual([password]);
 
       const jar: string[] = [];
 
@@ -2572,7 +2649,8 @@ describe('smoke test - website-emulate', { timeout: 30 * 60 * 1000 }, () => {
         jar,
       );
       expect(signedOut.status).toBe(302);
-      expect(signedOut.headers.get('location')).toBe(origin);
+      // A path, so the browser stays on the loopback spelling it opened.
+      expect(signedOut.headers.get('location')).toBe('/');
 
       const offOrigin = await browserFetch(
         `${discovery.end_session_endpoint}?logout_uri=${encodeURIComponent('https://example.com/')}`,
