@@ -94,6 +94,13 @@ export const TS_VERSIONS = {
   '@trpc/tanstack-react-query': '11.36.5',
   '@trpc/client': '11.36.5',
   '@trpc/server': '11.36.5',
+  '@orpc/client': '1.17.3',
+  '@orpc/contract': '1.17.3',
+  '@orpc/openapi': '1.17.3',
+  '@orpc/openapi-client': '1.17.3',
+  '@orpc/server': '1.17.3',
+  '@orpc/tanstack-query': '1.17.3',
+  '@orpc/zod': '1.17.3',
   '@types/node': '26.6.11',
   '@types/aws-lambda': '8.10.164',
   '@types/cors': '2.8.19',
@@ -186,6 +193,16 @@ export const LOCKSTEP_GROUPS = [
   ['@astral-sh/ruff-wasm-nodejs', 'ruff'],
   // vitest pins its coverage provider and UI at its own exact version.
   ['vitest', '@vitest/coverage-v8', '@vitest/ui'],
+  // All @orpc/* packages release together and share internal symbol contracts.
+  [
+    '@orpc/client',
+    '@orpc/contract',
+    '@orpc/openapi',
+    '@orpc/openapi-client',
+    '@orpc/server',
+    '@orpc/tanstack-query',
+    '@orpc/zod',
+  ],
 ] as const satisfies readonly (readonly [string, string, ...string[]])[];
 
 /**

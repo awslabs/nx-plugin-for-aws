@@ -1,0 +1,37 @@
+import { os } from '@orpc/server';
+import { Metrics, MetricUnit } from '@aws-lambda-powertools/metrics';
+
+export interface IMetricsContext {
+  metrics?: Metrics;
+}
+
+export const createMetricsPlugin = () => {
+  // Cold start belongs to the execution environment, not to a request, and the
+  // flag that decides it lives on the Metrics object.
+  const environmentMetrics = new Metrics();
+
+  return os.$context<IMetricsContext>().middleware(async ({ path, next }) => {
+    const metrics = new Metrics();
+
+    metrics.addDimensions({
+      procedure: path.join('.'),
+    });
+    environmentMetrics.captureColdStartMetric();
+    metrics.addMetric('RequestCount', MetricUnit.Count, 1);
+
+    try {
+      const response = await next({
+        context: {
+          metrics,
+        },
+      });
+      metrics.addMetric('Success', MetricUnit.Count, 1);
+      return response;
+    } catch (error) {
+      metrics.addMetric('Failure', MetricUnit.Count, 1);
+      throw error;
+    } finally {
+      metrics.publishStoredMetrics();
+    }
+  });
+};

@@ -92,7 +92,7 @@ pnpm nx g @aws/nx-plugin:ts#infra
 | ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
 | `init`                 | Configure an existing Nx workspace to use the plugin                                                                                     |
 | `ts#project`           | TypeScript library                                                                                                                       |
-| `ts#api`               | TypeScript API (tRPC or Smithy) with API Gateway + Lambda + [Powertools](https://github.com/aws-powertools/powertools-lambda-typescript) |
+| `ts#api`               | TypeScript API (tRPC, oRPC, or Smithy) with API Gateway + Lambda + [Powertools](https://github.com/aws-powertools/powertools-lambda-typescript) |
 | `ts#rdb`               | Relational databases with Aurora RDS                                                                                                     |
 | `ts#dynamodb`          | Type-safe DynamoDB single-table design (TypeScript, ElectroDB)                                                                           |
 | `ts#website`           | React app (Vite)                                                                                                                         |

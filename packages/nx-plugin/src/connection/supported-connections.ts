@@ -9,6 +9,7 @@ export type Connection = { source: string; target: string };
 // by introspection) or component generator ids (from component metadata).
 export const SUPPORTED_PROJECT_TYPES = [
   'ts#trpc-api',
+  'ts#orpc-api',
   'py#fast-api',
   'ts#react-website',
   'ts#smithy-api',
@@ -31,6 +32,7 @@ export const SUPPORTED_CONNECTIONS = [
   { source: 'ts#mcp-server', target: 'ts#rdb' },
   { source: 'ts#mcp-server', target: 'ts#dynamodb' },
   { source: 'ts#react-website', target: 'ts#trpc-api' },
+  { source: 'ts#react-website', target: 'ts#orpc-api' },
   { source: 'ts#react-website', target: 'py#fast-api' },
   { source: 'ts#react-website', target: 'ts#smithy-api' },
   { source: 'ts#react-website', target: 'ts#agent' },

@@ -1,0 +1,61 @@
+import type { AppRouter } from '<%- backendProjectAlias %>';
+import { createORPCClient } from '@orpc/client';
+import { RPCLink } from '@orpc/client/fetch';
+import type { RouterClient } from '@orpc/server';
+import { createTanstackQueryUtils } from '@orpc/tanstack-query';
+import { createContext, type FC, type PropsWithChildren, useMemo } from 'react';
+import { useRuntimeConfig } from '../hooks/useRuntimeConfig';
+<%_ if (auth === 'iam') { _%>
+import { useSigV4 } from '../hooks/useSigV4';
+<%_ } else if (auth === 'cognito') { _%>
+import { useAuth } from 'react-oidc-context';
+<%_ } _%>
+
+export interface <%= apiNameClassName %>ORPCContextValue {
+  orpc: ReturnType<typeof createTanstackQueryUtils<RouterClient<AppRouter>>>;
+  client: RouterClient<AppRouter>;
+}
+
+export const <%= apiNameClassName %>ORPCContext = createContext<<%= apiNameClassName %>ORPCContextValue | null>(null);
+
+export const <%= apiNameClassName %>ClientProvider: FC<PropsWithChildren> = ({
+  children,
+}) => {
+  const runtimeConfig = useRuntimeConfig();
+  const apiUrl = runtimeConfig.apis.<%= apiNameClassName %>;
+  <%_ if (auth === 'iam') { _%>
+  const sigv4Client = useSigV4();
+  <%_ } else if (auth === 'cognito') { _%>
+  const auth = useAuth();
+  const user = auth?.user;
+  <%_ } _%>
+
+  const container = useMemo<<%= apiNameClassName %>ORPCContextValue>(() => {
+    const link = new RPCLink({
+      url: apiUrl,
+      <%_ if (auth === 'iam') { _%>
+      fetch: (request, init) => sigv4Client.fetch(request, init),
+      <%_ } else if (auth === 'cognito') { _%>
+      headers: () => ({
+        Authorization: `Bearer ${user?.access_token}`,
+      }),
+      <%_ } else if (auth === 'custom') { _%>
+      // TODO: Add headers required by your custom authorizer
+      headers: () => ({}),
+      <%_ } _%>
+    });
+
+    const client = createORPCClient<RouterClient<AppRouter>>(link);
+    const orpc = createTanstackQueryUtils(client);
+
+    return { orpc, client };
+  }, [apiUrl<% if (auth === 'iam') { %>, sigv4Client<% } else if (auth === 'cognito') { %>, user<% } %>]);
+
+  return (
+    <<%= apiNameClassName %>ORPCContext.Provider value={container}>
+      {children}
+    </<%= apiNameClassName %>ORPCContext.Provider>
+  );
+};
+
+export default <%= apiNameClassName %>ClientProvider;

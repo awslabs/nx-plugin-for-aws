@@ -4,6 +4,7 @@
  */
 import { type Tree, updateJson } from '@nx/devkit';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import orpcReactGenerator from '../orpc/react/generator.js';
 import fastApiReactGenerator from '../py/fast-api/react/generator.js';
 import smithyReactConnectionGenerator from '../smithy/react-connection/generator.js';
 import trpcReactGenerator from '../trpc/react/generator.js';
@@ -22,6 +23,10 @@ import {
 
 // Mock the generators
 vi.mock('../trpc/react/generator', () => ({
+  default: vi.fn(),
+}));
+
+vi.mock('../orpc/react/generator', () => ({
   default: vi.fn(),
 }));
 
@@ -75,6 +80,21 @@ describe('connection generator', () => {
         root: `apps/${name}`,
         metadata: {
           apiType: 'trpc',
+          ...(components ? { components } : {}),
+        },
+      }),
+    );
+  };
+
+  // Helper to set up an oRPC API project
+  const setupOrpcProject = (name = 'api', components?: any[]) => {
+    tree.write(
+      `apps/${name}/project.json`,
+      JSON.stringify({
+        name,
+        root: `apps/${name}`,
+        metadata: {
+          apiType: 'orpc',
           ...(components ? { components } : {}),
         },
       }),
@@ -246,6 +266,21 @@ describe('connection generator', () => {
         expect(result.connection).toEqual({
           source: 'ts#react-website',
           target: 'ts#trpc-api',
+        });
+        expect(result.sourceComponent).toBeUndefined();
+        expect(result.targetComponent).toBeUndefined();
+      });
+
+      it('should resolve react -> orpc', async () => {
+        setupReactProject();
+        setupOrpcProject();
+        const result = await resolveConnection(tree, {
+          sourceProject: 'frontend',
+          targetProject: 'api',
+        });
+        expect(result.connection).toEqual({
+          source: 'ts#react-website',
+          target: 'ts#orpc-api',
         });
         expect(result.sourceComponent).toBeUndefined();
         expect(result.targetComponent).toBeUndefined();
@@ -1875,6 +1910,74 @@ describe('connection generator', () => {
         expect.objectContaining({
           sourceProject: 'api',
           targetProject: 'db',
+        }),
+      );
+    });
+  });
+
+  describe('ts#orpc-api connections', () => {
+    it('should determine ts#orpc-api from metadata before checking AppRouter', async () => {
+      setupOrpcProject();
+      tree.write('apps/api/src/index.ts', 'export type AppRouter = {};');
+      expect(await determineProjectType(tree, 'api')).toBe('ts#orpc-api');
+    });
+
+    it('should not misclassify a React website that depends on @orpc/server as ts#orpc-api', async () => {
+      setupReactProject('frontend');
+      tree.write(
+        'apps/frontend/package.json',
+        JSON.stringify({
+          name: '@proj/frontend',
+          dependencies: { '@orpc/server': 'catalog:' },
+        }),
+      );
+      expect(await determineProjectType(tree, 'frontend')).toBe(
+        'ts#react-website',
+      );
+    });
+
+    it('should determine ts#orpc-api from @orpc/server package dependency', async () => {
+      tree.write(
+        'apps/api/project.json',
+        JSON.stringify({ name: 'api', root: 'apps/api' }),
+      );
+      tree.write(
+        'apps/api/package.json',
+        JSON.stringify({
+          name: '@proj/api',
+          dependencies: { '@orpc/server': 'catalog:' },
+        }),
+      );
+      tree.write('apps/api/src/index.ts', 'export type AppRouter = {};');
+      expect(await determineProjectType(tree, 'api')).toBe('ts#orpc-api');
+    });
+
+    it('should not misclassify a React website that depends on @orpc/server as ts#orpc-api', async () => {
+      setupReactProject('frontend');
+      tree.write(
+        'apps/frontend/package.json',
+        JSON.stringify({
+          name: '@proj/frontend',
+          dependencies: { '@orpc/server': 'catalog:' },
+        }),
+      );
+      expect(await determineProjectType(tree, 'frontend')).toBe(
+        'ts#react-website',
+      );
+    });
+
+    it('should call orpcReactGenerator for ts#react-website -> ts#orpc-api', async () => {
+      setupReactProject();
+      setupOrpcProject();
+      await connectionGenerator(tree, {
+        sourceProject: 'frontend',
+        targetProject: 'api',
+      });
+      expect(orpcReactGenerator).toHaveBeenCalledWith(
+        tree,
+        expect.objectContaining({
+          frontendProjectName: 'frontend',
+          backendProjectName: 'api',
         }),
       );
     });

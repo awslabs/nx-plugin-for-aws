@@ -9,6 +9,7 @@ import copilotkitLogo from '@assets/logos/copilotkit.png';
 import dynamodbLogo from '@assets/logos/dynamodb.svg';
 import fastapiLogo from '@assets/logos/fastapi.svg';
 import mcpLogo from '@assets/logos/mcp.svg';
+import orpcLogo from '@assets/logos/orpc.svg';
 import pythonLogo from '@assets/logos/python.svg';
 import reactLogo from '@assets/logos/react.svg';
 import smithyLogo from '@assets/logos/smithy.svg';
@@ -29,6 +30,7 @@ const LOGOS: Record<string, { src: string }> = {
   dynamodb: dynamodbLogo,
   fastapi: fastapiLogo,
   mcp: mcpLogo,
+  orpc: orpcLogo,
   python: pythonLogo,
   react: reactLogo,
   smithy: smithyLogo,
