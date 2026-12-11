@@ -110,11 +110,14 @@ export default async function migration(
           text === undefined
             ? await applyGritQL(tree, path, rewrite)
             : await insertViaGritQL(tree, path, rewrite, text);
+        // An edit that matched more than once leaves a placeholder behind.
+        // Checked per edit rather than after them all, because a second
+        // insert's indexOf would otherwise replace the first edit's leftover
+        // placeholder with its own text, leaving nothing to find.
+        applied &&= !(tree.read(path, 'utf-8') ?? '').includes(
+          GRIT_INSERT_PLACEHOLDER,
+        );
       }
-      // An edit that matched more than once leaves a placeholder behind
-      applied &&= !(tree.read(path, 'utf-8') ?? '').includes(
-        GRIT_INSERT_PLACEHOLDER,
-      );
       if (!applied) {
         // Left as it was, rather than half migrated
         tree.write(path, original);

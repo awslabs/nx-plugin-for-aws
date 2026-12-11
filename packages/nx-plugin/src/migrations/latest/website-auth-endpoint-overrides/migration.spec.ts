@@ -117,7 +117,11 @@ describe('website-auth-endpoint-overrides', () => {
   // one anywhere in the tree.
   afterEach(() => {
     for (const change of tree.listChanges()) {
-      expect(change.content?.toString()).not.toContain(GRIT_INSERT_PLACEHOLDER);
+      // `?? ''` because a DELETE change carries no content, and `toContain`
+      // throws on undefined rather than passing.
+      expect(change.content?.toString() ?? '').not.toContain(
+        GRIT_INSERT_PLACEHOLDER,
+      );
     }
   });
 
