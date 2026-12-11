@@ -2210,15 +2210,15 @@ def list_examples_by_category(category: str) -> list[ExampleItem]:
  * floating version would fail this suite for reasons outside this repository.
  * Raise `EMULATOR_VERSION` deliberately, and only with this suite passing on it.
  */
-const EMULATOR_VERSION = '1.0.1172';
+const EMULATOR_VERSION = '1.0.1202';
 
 /**
  * That release's RPM per architecture, downloaded and hashed on 2026-12-11.
  * Raise these with `EMULATOR_VERSION`, never on their own.
  */
 const EMULATOR_SHA256: Record<string, string> = {
-  x86_64: '8dbd7a6f9d9f31b10c6817d0158700cda1234b71cc83627a3e4a16d3c66ee4cd',
-  aarch64: 'ed7992186702486f4cf1465f9b55698a9aa9c0c66c922b254150d19267b7e4fb',
+  x86_64: 'c9c035cf927506151f3f82744c139bfb34a361b3133d514006dc078b4d64509d',
+  aarch64: '27fdc3165deac6d000291b9eec96a1bdf141ae933818e7284a8348b21d31306a',
 };
 // Not the emulator's default 9297, so a developer's own emulator is neither
 // used by this suite nor disturbed by it.
