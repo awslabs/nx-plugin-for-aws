@@ -231,6 +231,12 @@ export interface EmulateTargetForCommandOptions {
   /** What to run against the emulator, in place of the project's `serve`. */
   readonly command: string;
   readonly dependsOn?: TargetConfiguration['dependsOn'];
+  /**
+   * Variables the command runs with, for something only this target may do.
+   * They reach the orchestrator, which passes its own environment on to the
+   * command it starts.
+   */
+  readonly env?: Record<string, string>;
 }
 
 /**
@@ -247,6 +253,7 @@ export const emulateTargetForCommand = ({
   project,
   command,
   dependsOn,
+  env,
 }: EmulateTargetForCommandOptions): TargetConfiguration => ({
   executor: 'nx:run-commands',
   continuous: true,
@@ -254,6 +261,7 @@ export const emulateTargetForCommand = ({
   options: {
     command: emulateCommand(project, command),
     cwd: '{projectRoot}',
+    ...(env && { env }),
   },
 });
 

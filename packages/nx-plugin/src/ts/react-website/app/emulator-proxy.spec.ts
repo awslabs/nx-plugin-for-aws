@@ -20,6 +20,12 @@ const EMULATOR = 'https://127.0.0.1:9297';
 const WEBSITE_HOST = '127.0.0.1:4200';
 const WEBSITE_ORIGIN = `http://${WEBSITE_HOST}`;
 
+/** What the `emulate` target sets, and nothing else does. */
+const EMULATE_ENV = {
+  AWS_EMULATOR_DEV_PROXY: '1',
+  AWS_ENDPOINT_URL: EMULATOR,
+};
+
 interface ProxyModule {
   emulatorTarget: (env: NodeJS.ProcessEnv) => string | undefined;
   emulatorProxy: () => {
@@ -92,7 +98,7 @@ describe('vended emulator proxy', () => {
   let upstream: { url: string; init: RequestInit }[];
   let answer: (url: string) => Response;
   const originalFetch = globalThis.fetch;
-  const originalEndpoint = process.env.AWS_ENDPOINT_URL;
+  const originalEnv = { ...process.env };
 
   beforeAll(async () => {
     proxy = await importTypeScriptModule<ProxyModule>(TEMPLATE);
@@ -105,15 +111,17 @@ describe('vended emulator proxy', () => {
       upstream.push({ url: String(url), init });
       return answer(String(url));
     }) as unknown as typeof fetch;
-    process.env.AWS_ENDPOINT_URL = EMULATOR;
+    Object.assign(process.env, EMULATE_ENV);
   });
 
   afterEach(() => {
     globalThis.fetch = originalFetch;
-    if (originalEndpoint === undefined) {
-      delete process.env.AWS_ENDPOINT_URL;
-    } else {
-      process.env.AWS_ENDPOINT_URL = originalEndpoint;
+    for (const name of Object.keys(EMULATE_ENV)) {
+      if (originalEnv[name] === undefined) {
+        delete process.env[name];
+      } else {
+        process.env[name] = originalEnv[name];
+      }
     }
   });
 
@@ -145,11 +153,34 @@ describe('vended emulator proxy', () => {
   describe('choosing a target', () => {
     it('should take the loopback endpoint the orchestrator sets', () => {
       expect(
-        proxy.emulatorTarget({ AWS_ENDPOINT_URL: 'https://127.0.0.1:9297' }),
+        proxy.emulatorTarget({
+          AWS_EMULATOR_DEV_PROXY: '1',
+          AWS_ENDPOINT_URL: 'https://127.0.0.1:9297',
+        }),
       ).toBe('https://127.0.0.1:9297');
       expect(
-        proxy.emulatorTarget({ AWS_ENDPOINT_URL: 'https://[::1]:9297' }),
+        proxy.emulatorTarget({
+          AWS_EMULATOR_DEV_PROXY: '1',
+          AWS_ENDPOINT_URL: 'https://[::1]:9297',
+        }),
       ).toBe('https://[::1]:9297');
+    });
+
+    // A developer who keeps a LocalStack endpoint in their shell runs `dev`
+    // with it set; that must not mount an unauthenticated proxy at /__emu.
+    it('should refuse an endpoint no emulate target pointed it at', () => {
+      expect(
+        proxy.emulatorTarget({ AWS_ENDPOINT_URL: 'http://127.0.0.1:4566' }),
+      ).toBeUndefined();
+      expect(
+        proxy.emulatorTarget({
+          AWS_EMULATOR_DEV_PROXY: '',
+          AWS_ENDPOINT_URL: 'http://127.0.0.1:4566',
+        }),
+      ).toBeUndefined();
+      expect(
+        proxy.emulatorTarget({ AWS_EMULATOR_DEV_PROXY: '1' }),
+      ).toBeUndefined();
     });
 
     it('should refuse an endpoint that is not on this machine', () => {
@@ -162,7 +193,10 @@ describe('vended emulator proxy', () => {
         '',
       ]) {
         expect(
-          proxy.emulatorTarget({ AWS_ENDPOINT_URL: endpoint }),
+          proxy.emulatorTarget({
+            AWS_EMULATOR_DEV_PROXY: '1',
+            AWS_ENDPOINT_URL: endpoint,
+          }),
         ).toBeUndefined();
       }
       expect(proxy.emulatorTarget({})).toBeUndefined();
@@ -172,6 +206,18 @@ describe('vended emulator proxy', () => {
   describe('when the emulator environment is absent', () => {
     it('should mount no middleware at all', () => {
       delete process.env.AWS_ENDPOINT_URL;
+      const used: string[] = [];
+      const server = {
+        middlewares: { use: (prefix: string) => used.push(prefix) },
+      };
+
+      proxy.emulatorProxy().configureServer?.(server);
+
+      expect(used).toEqual([]);
+    });
+
+    it('should mount no middleware for a dev server the target did not start', () => {
+      delete process.env.AWS_EMULATOR_DEV_PROXY;
       const used: string[] = [];
       const server = {
         middlewares: { use: (prefix: string) => used.push(prefix) },
@@ -329,6 +375,27 @@ describe('vended emulator proxy', () => {
       ]);
     });
 
+    // Who may read a proxied response is the dev server's decision, not the
+    // emulator's, so the emulator's own CORS headers do not come back.
+    it('should not forward the emulator s access-control headers', async () => {
+      answer = () =>
+        new Response('{}', {
+          status: 200,
+          headers: {
+            'content-type': 'application/json',
+            'access-control-allow-origin': '*',
+            'access-control-allow-credentials': 'true',
+            'access-control-expose-headers': 'x-amzn-requestid',
+          },
+        });
+
+      const captured = await call({ url: '/', headers: { origin: 'null' } });
+
+      for (const name of Object.keys(captured.headers)) {
+        expect(name).not.toMatch(/^access-control-/);
+      }
+    });
+
     it('should not forward a request that did not come from this machine', async () => {
       const captured = await call({ remoteAddress: '10.1.2.3' });
 
@@ -346,7 +413,9 @@ describe('vended emulator proxy', () => {
 
       expect(upstream).toEqual([]);
       expect(captured.statusCode).toBe(302);
-      expect(captured.headers['location']).toBe(WEBSITE_ORIGIN);
+      // A path, so the browser stays on whichever loopback spelling it opened
+      // and the redirect does not depend on the Host header.
+      expect(captured.headers['location']).toBe('/');
       expect(captured.headers['set-cookie']).toEqual(
         expect.arrayContaining([expect.stringContaining('cognito=;')]),
       );
@@ -357,16 +426,32 @@ describe('vended emulator proxy', () => {
         url: `/logout?redirect_uri=${encodeURIComponent(`${WEBSITE_ORIGIN}/bye`)}`,
       });
 
-      expect(captured.headers['location']).toBe(`${WEBSITE_ORIGIN}/bye`);
+      expect(captured.headers['location']).toBe('/bye');
+    });
+
+    // `logout_uri=http://127.0.0.1:4200/signed-out/` names a route whose
+    // trailing slash the website's router needs.
+    it('should keep the path the website asked for exactly', async () => {
+      const captured = await call({
+        url: `/logout?logout_uri=${encodeURIComponent(`${WEBSITE_ORIGIN}/signed-out/?from=logout#top`)}`,
+      });
+
+      expect(captured.headers['location']).toBe('/signed-out/?from=logout#top');
     });
 
     it('should refuse to send the browser off this origin', async () => {
-      const captured = await call({
-        url: `/logout?logout_uri=${encodeURIComponent('https://evil.example.com/')}`,
-      });
+      for (const destination of [
+        'https://evil.example.com/',
+        '//evil.example.com',
+        `${WEBSITE_ORIGIN}@evil.example.com`,
+      ]) {
+        const captured = await call({
+          url: `/logout?logout_uri=${encodeURIComponent(destination)}`,
+        });
 
-      expect(captured.statusCode).toBe(302);
-      expect(captured.headers['location']).toBe('/');
+        expect(captured.statusCode).toBe(302);
+        expect(captured.headers['location']).toBe('/');
+      }
     });
 
     it('should go to the root when no destination is named', async () => {

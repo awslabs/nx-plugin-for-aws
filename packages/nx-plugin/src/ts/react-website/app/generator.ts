@@ -6,6 +6,7 @@ import {
   detectPackageManager,
   generateFiles,
   joinPathFragments,
+  logger,
   names,
   OverwriteStrategy,
   readProjectConfiguration,
@@ -40,10 +41,7 @@ import {
 } from '../../../utils/nx.js';
 import { assertSupportedNxVersion } from '../../../utils/nx-version.js';
 import { sortObjectKeys } from '../../../utils/object.js';
-import {
-  getRelativePathToRoot,
-  toProjectRelativePath,
-} from '../../../utils/paths.js';
+import { getRelativePathToRoot } from '../../../utils/paths.js';
 import { getPackageManagerDisplayCommands } from '../../../utils/pkg-manager.js';
 import { assignPort } from '../../../utils/port.js';
 import {
@@ -53,7 +51,6 @@ import {
 import {
   type IacMetadata,
   PACKAGES_DIR,
-  SHARED_SCRIPTS_DIR,
   SHARED_SHADCN_DIR,
   TERRAFORM_WEBSITE_RUNTIME_CONFIG_FILE,
 } from '../../../utils/shared-constructs-constants.js';
@@ -85,6 +82,11 @@ import {
   assertHostingFilesCurrent,
   assertRestApiProject,
 } from './api-gateway-hosting.js';
+import {
+  PROXY_MANUAL_STEP,
+  PROXY_TEMPLATE_DIR,
+  registerEmulatorProxy,
+} from './emulator-proxy-registration.js';
 // typescript factory imports removed — now using GritQL for vite config transforms
 import type {
   TsReactWebsiteGeneratorSchema,
@@ -196,6 +198,21 @@ export const REACT_WEBSITE_APP_GENERATOR_INFO: NxGeneratorInfo =
  * workspaces on the old command.
  */
 const WEBSITE_EMULATE_COMMAND = 'vite --mode local-dev --host 127.0.0.1';
+
+/**
+ * What marks the dev server this target starts as the one allowed to mount the
+ * emulator proxy.
+ *
+ * The proxy puts the emulator behind an unauthenticated mount on the website's
+ * own origin, so a loopback `AWS_ENDPOINT_URL` — which a developer with a
+ * LocalStack habit has in their shell — must not be enough to turn it on. Only
+ * this target sets this, so `serve`, `dev`, `build` and `preview` leave the
+ * proxy unmounted whatever else is in the environment.
+ *
+ * The migration that backfills this target holds its own copy, as it does for
+ * the command above.
+ */
+const WEBSITE_EMULATE_ENV = { AWS_EMULATOR_DEV_PROXY: '1' };
 
 export async function tsReactWebsiteGenerator(
   tree: Tree,
@@ -386,6 +403,7 @@ export async function tsReactWebsiteGenerator(
     targets[EMULATE_TARGET] = emulateTargetForCommand({
       project: projectConfiguration,
       command: WEBSITE_EMULATE_COMMAND,
+      env: WEBSITE_EMULATE_ENV,
     });
   }
 
@@ -569,13 +587,9 @@ export async function tsReactWebsiteGenerator(
 
   // The dev-server proxy the `emulate` target's sign-in goes through. It is
   // inactive outside that target, so it changes nothing for `serve` or `dev`.
-  generateFiles(
-    tree,
-    joinPathFragments(import.meta.dirname, './files/emulator'),
-    libraryRoot,
-    templateOptions,
-    { overwriteStrategy: OverwriteStrategy.KeepExisting },
-  );
+  generateFiles(tree, PROXY_TEMPLATE_DIR, libraryRoot, templateOptions, {
+    overwriteStrategy: OverwriteStrategy.KeepExisting,
+  });
 
   if (tree.exists(viteConfigPath)) {
     // Add Tanstack Router import if enabled
@@ -650,20 +664,15 @@ export async function tsReactWebsiteGenerator(
     }
 
     // The emulator proxy, last so it sees the request before vite's own
-    // transforms do nothing with it.
-    await addDestructuredImport(
-      tree,
-      viteConfigPath,
-      ['emulatorProxy'],
-      './emulator-proxy',
-    );
-    await appendToArrayViaGritQL(
-      tree,
-      viteConfigPath,
-      'plugins:',
-      'emulatorProxy()',
-      { scope: 'defineConfig($_)' },
-    );
+    // transforms do nothing with it. A config that cannot take both edits is
+    // left as it was and the user told what to add, rather than half written:
+    // the config is what the nx project graph loads, so a broken one stops
+    // every command in the workspace.
+    if (!(await registerEmulatorProxy(tree, viteConfigPath))) {
+      logger.warn(
+        `Could not register the AWS Emulator dev-server proxy in ${viteConfigPath}, because it no longer matches the generated shape. It was left unchanged, so the '${EMULATE_TARGET}' target's sign-in will not work until you do this by hand. ${PROXY_MANUAL_STEP}`,
+      );
+    }
 
     // Use Vite's native tsconfig paths resolution (replaces vite-tsconfig-paths).
     // `dedupe` forces a single copy of react/react-dom into the bundle: each

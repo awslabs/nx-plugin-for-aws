@@ -19,9 +19,10 @@ import type { Plugin } from 'vite';
  *    oidc-client-ts checks it against the id_token's `iss` claim and the
  *    emulator issues tokens naming the AWS host.
  *
- * It is inactive unless the `emulate` target pointed this process at an
- * emulator on this machine, so `serve`, `dev`, `build` and `preview` behave as
- * they do without it.
+ * It is inactive unless the `emulate` target started this dev server, which is
+ * the only thing that sets `AWS_EMULATOR_DEV_PROXY`, so `serve`, `dev`, `build`
+ * and `preview` behave as they do without it — including for a developer who
+ * keeps a loopback `AWS_ENDPOINT_URL` in their shell.
  */
 
 /** Where the emulator is mounted on this origin. */
@@ -32,14 +33,19 @@ const LOOPBACK_HOSTS = ['127.0.0.1', '[::1]'];
 
 /**
  * The emulator this process was pointed at, or undefined when there is none to
- * proxy. `AWS_ENDPOINT_URL` is what the `emulate` script sets, and it always
- * names the emulator on this machine; anything else is a real AWS endpoint or
- * another host, and the browser is never proxied there.
+ * proxy.
+ *
+ * Both variables have to be there. `AWS_EMULATOR_DEV_PROXY` is set by the
+ * `emulate` target and by nothing else, so this mount — the emulator with no
+ * authentication in front of it — exists only while that target is what is
+ * running. `AWS_ENDPOINT_URL` names the emulator, and only a literal loopback
+ * address is proxied: anything else is a real AWS endpoint or another host, and
+ * the browser is never sent there.
  */
 export const emulatorTarget = (
   env: NodeJS.ProcessEnv = process.env,
 ): string | undefined => {
-  if (!env.AWS_ENDPOINT_URL) {
+  if (!env.AWS_EMULATOR_DEV_PROXY || !env.AWS_ENDPOINT_URL) {
     return undefined;
   }
   try {
@@ -128,7 +134,10 @@ export const emulatorProxy = (): Plugin => {
                 const url = new URL(requested, selfOrigin);
                 // Never an open redirect, however local the dev server is.
                 if (url.origin === selfOrigin) {
-                  destination = url.href.replace(/\/$/, '') || '/';
+                  // A path rather than the absolute URL, so the browser stays
+                  // on whichever loopback spelling it opened and a trailing
+                  // slash the website's router needs is kept.
+                  destination = `${url.pathname}${url.search}${url.hash}`;
                 }
               } catch {
                 // Left at the root.
@@ -197,7 +206,10 @@ export const emulatorProxy = (): Plugin => {
             if (
               name === 'content-length' ||
               name === 'content-encoding' ||
-              name === 'set-cookie'
+              name === 'set-cookie' ||
+              // Who may read a proxied response is this dev server's decision,
+              // so the emulator's own answer to that is not forwarded.
+              name.startsWith('access-control-')
             ) {
               return;
             }
