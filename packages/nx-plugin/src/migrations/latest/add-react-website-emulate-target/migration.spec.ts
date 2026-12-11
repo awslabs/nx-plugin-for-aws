@@ -184,6 +184,26 @@ describe('add-react-website-emulate-target migration', () => {
     ).toHaveProperty('@aws-sdk/client-cognito-identity');
   });
 
+  it('should keep the contributor s AWS clients out of the website app', async () => {
+    await seedWebsite(tree);
+
+    await migration(tree);
+
+    const scripts = readJson(tree, 'packages/common/scripts/package.json');
+    const website = readJson(tree, `${WEBSITE}/package.json`);
+    for (const client of [
+      '@aws-sdk/client-cognito-identity-provider',
+      '@aws-sdk/client-cognito-identity',
+      '@aws-sdk/client-iam',
+    ] as const) {
+      // The contributor that imports them lives in the shared scripts
+      // package; the website itself imports none of them.
+      expect(scripts.dependencies).toHaveProperty(client);
+      expect(website.dependencies ?? {}).not.toHaveProperty(client);
+      expect(website.devDependencies ?? {}).not.toHaveProperty(client);
+    }
+  });
+
   it('should leave a website with no auth without a contributor', async () => {
     await seedWebsite(tree, { authGenerator: null });
 

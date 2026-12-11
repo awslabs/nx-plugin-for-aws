@@ -12,6 +12,13 @@ const CONTRIBUTOR =
   'packages/common/scripts/src/emulator/contributors/test-project-cognito.ts';
 const SCRIPTS_PACKAGE_JSON = 'packages/common/scripts/package.json';
 
+/** The AWS clients only the contributor imports. */
+const CONTRIBUTOR_CLIENTS = [
+  '@aws-sdk/client-cognito-identity-provider',
+  '@aws-sdk/client-cognito-identity',
+  '@aws-sdk/client-iam',
+] as const;
+
 describe('cognito-auth generator emulator contributor', () => {
   let tree: Tree;
 
@@ -127,14 +134,30 @@ describe('cognito-auth generator emulator contributor', () => {
 
     const { dependencies } = readJson(tree, SCRIPTS_PACKAGE_JSON);
     const catalog = tree.read('pnpm-workspace.yaml', 'utf-8') ?? '';
-    for (const client of [
-      '@aws-sdk/client-cognito-identity-provider',
-      '@aws-sdk/client-cognito-identity',
-      '@aws-sdk/client-iam',
-    ] as const) {
+    for (const client of CONTRIBUTOR_CLIENTS) {
       // Declared through the catalog, which is where the version lands.
       expect(dependencies).toHaveProperty(client);
       expect(catalog).toContain(`'${client}': ${TS_VERSIONS[client]}`);
+    }
+  });
+
+  it('should keep the contributor s AWS clients out of the website app', async () => {
+    writeWebsite(true);
+
+    await tsReactWebsiteAuthGenerator(tree, options);
+
+    const websitePackageJson = readJson(
+      tree,
+      'packages/test-project/package.json',
+    );
+    // The contributor that imports them lives in the shared scripts package,
+    // and nothing in the website itself does, so a browser application's
+    // manifest must not name them.
+    for (const client of CONTRIBUTOR_CLIENTS) {
+      expect(websitePackageJson.dependencies ?? {}).not.toHaveProperty(client);
+      expect(websitePackageJson.devDependencies ?? {}).not.toHaveProperty(
+        client,
+      );
     }
   });
 

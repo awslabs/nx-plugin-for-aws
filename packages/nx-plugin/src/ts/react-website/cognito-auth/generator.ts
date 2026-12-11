@@ -48,7 +48,10 @@ import {
   SHARED_EMULATOR_SCRIPTS_DEPENDENCIES,
 } from '../../../utils/shared-emulator-scripts.js';
 import { runtimeConfigGenerator } from '../runtime-config/generator.js';
-import { addWebsiteCognitoContributor } from './emulator-contributor.js';
+import {
+  addWebsiteCognitoContributor,
+  WEBSITE_COGNITO_CONTRIBUTOR_DEPENDENCIES,
+} from './emulator-contributor.js';
 import type { TsReactWebsiteAuthGeneratorSchema } from './schema';
 import {
   addCloudscapeAuthMenu,
@@ -68,11 +71,7 @@ export const DEPENDENCIES = declareDependencies()({
   ts: [
     { name: 'oidc-client-ts' },
     { name: 'react-oidc-context' },
-    // The emulator contributor below creates the pool the website signs in
-    // against, so these reach only a workspace that has a website with auth.
-    { name: '@aws-sdk/client-cognito-identity-provider' },
-    { name: '@aws-sdk/client-cognito-identity' },
-    { name: '@aws-sdk/client-iam' },
+    ...ownedElsewhere(WEBSITE_COGNITO_CONTRIBUTOR_DEPENDENCIES),
     ...ownedElsewhere(SHARED_CONSTRUCTS_DEPENDENCIES),
     ...ownedElsewhere(SHARED_EMULATOR_SCRIPTS_DEPENDENCIES),
   ],
