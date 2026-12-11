@@ -14,15 +14,16 @@ import {
   updateProjectConfiguration,
 } from '@nx/devkit';
 import {
+  PROXY_FILE,
+  PROXY_MANUAL_STEP,
+  PROXY_TEMPLATE_DIR,
+  registerEmulatorProxy,
+} from '../../../ts/react-website/app/emulator-proxy-registration.js';
+import {
   addWebsiteCognitoContributor,
   WEBSITE_COGNITO_CONTRIBUTOR_DEPENDENCIES,
 } from '../../../ts/react-website/cognito-auth/emulator-contributor.js';
-import {
-  addDestructuredImport,
-  appendToArrayViaGritQL,
-  GRIT_INSERT_PLACEHOLDER,
-  matchGritQL,
-} from '../../../utils/ast.js';
+import { matchGritQL } from '../../../utils/ast.js';
 import { declareDependencies } from '../../../utils/declared-dependencies.js';
 import { formatFilesInSubtree } from '../../../utils/format.js';
 import { sortObjectKeys } from '../../../utils/object.js';
@@ -53,7 +54,10 @@ import {
  * Guardrails: the vite config is edited through GritQL, and a config that does
  * not take both edits is restored and reported through `nextSteps` rather than
  * half written — a website left with the target but no proxy would fail at
- * sign-in instead of failing now, visibly. A project that already has an
+ * sign-in instead of failing now, visibly. So is a website whose `CognitoAuth`
+ * or `useSigV4` the `website-auth-endpoint-overrides` migration could not edit,
+ * for the same reason: those files would still name the regional Cognito
+ * endpoints rather than the emulated ones. A project that already has an
  * `emulate` target is skipped, so a re-run changes nothing.
  *
  * How to write a migration:
@@ -88,31 +92,67 @@ const DEPENDENCIES = declareDependencies()({
   ],
 });
 
-/** Where the proxy template lives, shared with the generator that vends it. */
-const PROXY_TEMPLATE_DIR = joinPathFragments(
-  import.meta.dirname,
-  '..',
-  '..',
-  '..',
-  'ts',
-  'react-website',
-  'app',
-  'files',
-  'emulator',
-);
-
 /**
  * What the target runs. The generator holds its own copy, so a change to
  * either fails this migration's convergence spec rather than silently leaving
  * migrated workspaces on the old command.
  */
 const WEBSITE_EMULATE_COMMAND = 'vite --mode local-dev --host 127.0.0.1';
+/**
+ * What marks the dev server this target starts as the one allowed to mount the
+ * emulator proxy. The generator holds its own copy, for the same reason as the
+ * command above.
+ */
+const WEBSITE_EMULATE_ENV = { AWS_EMULATOR_DEV_PROXY: '1' };
 
-/** What the vite config imports the proxy from, as the generator writes it. */
-const PROXY_MODULE = './emulator-proxy';
+/**
+ * The two files `website-auth-endpoint-overrides` edits, with the GritQL that
+ * matches the shape it leaves. That migration runs before this one in the same
+ * release, and a file it could not edit still signs in against the regional
+ * Cognito endpoints — so nothing in it would read the emulated ones this
+ * target's contributor seeds.
+ */
+const AUTH_OVERRIDE_FILES = [
+  {
+    file: ['components', 'CognitoAuth', 'index.tsx'],
+    overridden: '`cognitoProps.authority`',
+  },
+  {
+    file: ['hooks', 'useSigV4.tsx'],
+    overridden: '`cognitoProps.identityEndpoint`',
+  },
+] as const;
 
-/** The file that module names, in the project. */
-const PROXY_FILE = 'emulator-proxy.ts';
+/**
+ * Whether both of those files read the endpoints runtime config can override.
+ *
+ * A file the website does not have is not a file that has diverged: `useSigV4`
+ * reaches a website only through an IAM-authenticated API connection, and the
+ * earlier migration skips what is not there in the same way.
+ */
+const honoursEndpointOverrides = async (
+  tree: Tree,
+  project: ProjectConfiguration,
+): Promise<boolean> => {
+  const sourceRoot =
+    project.sourceRoot ?? joinPathFragments(project.root, 'src');
+  for (const { file, overridden } of AUTH_OVERRIDE_FILES) {
+    const path = joinPathFragments(sourceRoot, ...file);
+    if (tree.exists(path) && !(await matchGritQL(tree, path, overridden))) {
+      return false;
+    }
+  }
+  return true;
+};
+
+/** Both of those files, named from the workspace root, for a report. */
+const authOverrideFilePaths = (project: ProjectConfiguration): string[] => {
+  const sourceRoot =
+    project.sourceRoot ?? joinPathFragments(project.root, 'src');
+  return AUTH_OVERRIDE_FILES.map(({ file }) =>
+    joinPathFragments(sourceRoot, ...file),
+  );
+};
 
 /**
  * `emulate`'s own dependencies, read off `dev`. A connection generator put
@@ -123,73 +163,43 @@ const PROXY_FILE = 'emulator-proxy.ts';
  * is left out, exactly as the connection generator leaves it out: naming it
  * would give the user a target that cannot run. A plain target name — code
  * generation the dev server reads — carries over as it is.
+ *
+ * An entry naming a `dev` target but no project at all is carried nowhere and
+ * returned in `dropped` instead, because there is nothing here to say whose
+ * `emulate` was meant. No connection generator writes that, but a hand-edited
+ * `dev` can.
  */
 const emulateDependsOn = (
   tree: Tree,
   dev: TargetConfiguration | undefined,
-): TargetConfiguration['dependsOn'] | undefined => {
+): {
+  dependsOn: TargetConfiguration['dependsOn'] | undefined;
+  dropped: NonNullable<TargetConfiguration['dependsOn']>;
+} => {
   const projects = getProjects(tree);
   const hasEmulate = (names: readonly string[]): boolean =>
-    names.length > 0 &&
     names.every(
       (name) => projects.get(name)?.targets?.[EMULATE_TARGET]?.continuous,
     );
 
   const dependsOn: NonNullable<TargetConfiguration['dependsOn']> = [];
+  const dropped: NonNullable<TargetConfiguration['dependsOn']> = [];
   for (const dependency of dev?.dependsOn ?? []) {
     if (typeof dependency === 'string' || dependency.target !== 'dev') {
       dependsOn.push(dependency);
-    } else if (
-      hasEmulate(
-        typeof dependency.projects === 'string'
-          ? [dependency.projects]
-          : (dependency.projects ?? []),
-      )
-    ) {
+      continue;
+    }
+    const names =
+      typeof dependency.projects === 'string'
+        ? [dependency.projects]
+        : (dependency.projects ?? []);
+    if (names.length === 0) {
+      dropped.push(dependency);
+    } else if (hasEmulate(names)) {
       dependsOn.push({ ...dependency, target: EMULATE_TARGET });
     }
   }
-  return dedupeDependsOn(dependsOn);
-};
-
-/**
- * Registers the proxy in the project's vite config, or reports that it could
- * not. Both edits are GritQL, and the file is restored untouched unless both
- * applied and neither left a placeholder behind, so a config a user has
- * reshaped is reported rather than half rewritten.
- */
-const wireProxyIntoViteConfig = async (
-  tree: Tree,
-  configPath: string,
-): Promise<boolean> => {
-  const original = tree.read(configPath, 'utf-8') ?? '';
-  await addDestructuredImport(
-    tree,
-    configPath,
-    ['emulatorProxy'],
-    PROXY_MODULE,
-  );
-  // The import helper reports nothing, so the file is asked instead.
-  let applied = await matchGritQL(
-    tree,
-    configPath,
-    `\`import { $imports } from '${PROXY_MODULE}'\` where { $imports <: contains \`emulatorProxy\` }`,
-  );
-  applied &&= await appendToArrayViaGritQL(
-    tree,
-    configPath,
-    'plugins:',
-    'emulatorProxy()',
-    { scope: 'defineConfig($_)' },
-  );
-  // An append that matched more than once leaves a placeholder behind.
-  applied &&= !(tree.read(configPath, 'utf-8') ?? '').includes(
-    GRIT_INSERT_PLACEHOLDER,
-  );
-  if (!applied) {
-    tree.write(configPath, original);
-  }
-  return applied;
+  return { dependsOn: dedupeDependsOn(dependsOn), dropped };
 };
 
 export default async function migration(
@@ -208,6 +218,25 @@ export default async function migration(
 
     // Already migrated, so a re-run changes nothing.
     if (project.targets?.[EMULATE_TARGET]) continue;
+
+    // Only a website that signs in needs the pool seeded.
+    const signsIn = (metadata?.components ?? []).some((component) =>
+      WEBSITE_AUTH_GENERATOR_IDS.includes(component.generator ?? ''),
+    );
+
+    // A website whose CognitoAuth or useSigV4 the earlier migration could not
+    // edit still names the regional Cognito endpoints, so it would never read
+    // the emulated ones the contributor writes. Better no target than one
+    // whose sign-in dies at the first discovery fetch.
+    if (
+      signsIn &&
+      !(await honoursEndpointOverrides(tree, project as ProjectConfiguration))
+    ) {
+      nextSteps.push(
+        `Add an '${EMULATE_TARGET}' target to ${projectName} by hand if you want to run it against AWS Emulator — ${authOverrideFilePaths(project as ProjectConfiguration).join(' and ')} still sign in against the regional Cognito endpoints, so nothing would read the emulated ones the target seeds. Make the edits the 'website-auth-endpoint-overrides' next steps name first.`,
+      );
+      continue;
+    }
 
     const configPath = joinPathFragments(project.root, 'vite.config.mts');
     if (!tree.exists(configPath)) {
@@ -228,38 +257,40 @@ export default async function migration(
       { overwriteStrategy: OverwriteStrategy.KeepExisting },
     );
 
-    if (!(await wireProxyIntoViteConfig(tree, configPath))) {
+    if (!(await registerEmulatorProxy(tree, configPath))) {
       if (!hadProxy) {
         tree.delete(joinPathFragments(project.root, PROXY_FILE));
       }
       nextSteps.push(
-        `Add an '${EMULATE_TARGET}' target to ${projectName} by hand if you want to run it against AWS Emulator — ${configPath} has changed since it was generated, so the dev-server proxy the emulated sign-in goes through could not be registered. Register it by adding emulatorProxy() from '${PROXY_MODULE}' to the plugins a newly generated website's vite config declares.`,
+        `Add an '${EMULATE_TARGET}' target to ${projectName} by hand if you want to run it against AWS Emulator — ${configPath} has changed since it was generated, so the dev-server proxy the emulated sign-in goes through could not be registered. ${PROXY_MANUAL_STEP}`,
       );
       continue;
     }
 
     await sharedEmulatorScriptsGenerator(tree, DEPENDENCIES);
 
+    const { dependsOn, dropped } = emulateDependsOn(tree, project.targets?.dev);
     const targets = {
       ...project.targets,
       [EMULATE_TARGET]: emulateTargetForCommand({
         project: project as ProjectConfiguration,
         command: WEBSITE_EMULATE_COMMAND,
-        dependsOn: emulateDependsOn(tree, project.targets?.dev),
+        env: WEBSITE_EMULATE_ENV,
+        dependsOn,
       }),
     };
+    if (dropped.length > 0) {
+      nextSteps.push(
+        `${projectName}'s 'dev' target depends on ${dropped.map((dependency) => JSON.stringify(dependency)).join(', ')}, which names no project, so the matching '${EMULATE_TARGET}' dependency could not be added. Add it to the '${EMULATE_TARGET}' target by hand if the projects it meant have one.`,
+      );
+    }
 
     updateProjectConfiguration(tree, projectName, {
       ...project,
       targets: sortObjectKeys(targets),
     });
 
-    // Only a website that signs in needs the pool seeded.
-    if (
-      (metadata?.components ?? []).some((component) =>
-        WEBSITE_AUTH_GENERATOR_IDS.includes(component.generator ?? ''),
-      )
-    ) {
+    if (signsIn) {
       await addWebsiteCognitoContributor(
         tree,
         { ...project, name: projectName } as ProjectConfiguration,

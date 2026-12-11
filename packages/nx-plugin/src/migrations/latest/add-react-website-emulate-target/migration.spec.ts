@@ -152,7 +152,11 @@ describe('add-react-website-emulate-target migration', () => {
     expect(emulateTarget(tree)).toEqual({
       executor: 'nx:run-commands',
       continuous: true,
-      options: { command: EMULATE_COMMAND, cwd: '{projectRoot}' },
+      options: {
+        command: EMULATE_COMMAND,
+        cwd: '{projectRoot}',
+        env: { AWS_EMULATOR_DEV_PROXY: '1' },
+      },
     });
     expect(tree.exists(PROXY)).toBe(true);
     const config = tree.read(VITE_CONFIG, 'utf-8')!;
@@ -239,6 +243,22 @@ describe('add-react-website-emulate-target migration', () => {
 
     // Naming it would give the user a target that cannot run.
     expect(emulateTarget(tree)?.dependsOn).toBeUndefined();
+  });
+
+  it('should report a dev dependency that names no project to mirror', async () => {
+    // No connection generator writes this, but a hand-edited `dev` can, and
+    // there is nothing here to say which project's `emulate` was meant.
+    await seedWebsite(tree, {
+      dev: { dev: { dependsOn: [{ target: 'dev' }] } },
+    });
+
+    const { nextSteps } = await migration(tree);
+
+    expect(emulateTarget(tree)?.options?.command).toBe(EMULATE_COMMAND);
+    expect(emulateTarget(tree)?.dependsOn).toBeUndefined();
+    expect(nextSteps).toHaveLength(1);
+    expect(nextSteps[0]).toContain('@proj/website');
+    expect(nextSteps[0]).toContain('"target":"dev"');
   });
 
   it('should report and change nothing when the vite config has diverged', async () => {
@@ -335,6 +355,113 @@ describe('add-react-website-emulate-target migration', () => {
     expect(tree.read(PROXY, 'utf-8')).toBe(first.proxy);
     expect(emulateTarget(tree)).toEqual(first.target);
     expect(tree.read(CONTRIBUTOR, 'utf-8')).toBe(first.contributor);
+  });
+
+  describe('when the auth endpoint overrides did not reach the website', () => {
+    const COGNITO_AUTH = `${WEBSITE}/src/components/CognitoAuth/index.tsx`;
+    const USE_SIGV4 = `${WEBSITE}/src/hooks/useSigV4.tsx`;
+
+    /**
+     * The two files `website-auth-endpoint-overrides` edits, as v1.13.0
+     * generated them: the shapes that migration's anchors match.
+     */
+    const GENERATED = {
+      [COGNITO_AUTH]:
+        'const props = {\n  authority: `https://cognito-idp.${cognitoProps.region}.amazonaws.com/${cognitoProps.userPoolId}`,\n};\n',
+      [USE_SIGV4]:
+        'const credentials = fromCognitoIdentityPool({\n  clientConfig: { region: cognitoProps.region },\n});\n',
+    };
+
+    /** The same two files reshaped, so that migration leaves them alone. */
+    const RESHAPED = {
+      [COGNITO_AUTH]: 'const props = { authority: buildAuthority() };\n',
+      [USE_SIGV4]:
+        'const credentials = fromCognitoIdentityPool({\n  clientConfig: regionConfig,\n});\n',
+    };
+
+    /**
+     * The website with its two auth files, run through the migration that owns
+     * them — so what this migration meets is what that one really leaves,
+     * rather than a shape written here by hand.
+     */
+    const seedThroughOverrides = async (
+      files: Partial<Record<string, string>>,
+    ): Promise<string[]> => {
+      await seedWebsite(tree);
+      for (const [path, content] of Object.entries(files)) {
+        tree.write(path, content!);
+      }
+      const overrides = await importMigration(
+        'website-auth-endpoint-overrides',
+      );
+      const { nextSteps } = await overrides(tree);
+      return nextSteps ?? [];
+    };
+
+    it('should add the target when both files took the edit', async () => {
+      const reported = await seedThroughOverrides(GENERATED);
+      expect(reported).toEqual([]);
+
+      const { nextSteps } = await migration(tree);
+
+      expect(nextSteps).toEqual([]);
+      expect(emulateTarget(tree)?.options?.command).toBe(EMULATE_COMMAND);
+      expect(tree.exists(CONTRIBUTOR)).toBe(true);
+    });
+
+    it('should skip and report a website neither file reached', async () => {
+      const reported = await seedThroughOverrides(RESHAPED);
+      expect(reported).toHaveLength(2);
+
+      const { nextSteps } = await migration(tree);
+
+      // A target whose sign-in cannot work is worse than no target: nothing
+      // in these files reads the endpoints the contributor seeds.
+      expect(emulateTarget(tree)).toBeUndefined();
+      expect(tree.exists(PROXY)).toBe(false);
+      expect(tree.exists(CONTRIBUTOR)).toBe(false);
+      expect(nextSteps).toHaveLength(1);
+      expect(nextSteps[0]).toContain(COGNITO_AUTH);
+      expect(nextSteps[0]).toContain(USE_SIGV4);
+    });
+
+    it('should skip when only one of the two was reached', async () => {
+      await seedThroughOverrides({
+        [COGNITO_AUTH]: GENERATED[COGNITO_AUTH],
+        [USE_SIGV4]: RESHAPED[USE_SIGV4],
+      });
+
+      const { nextSteps } = await migration(tree);
+
+      expect(emulateTarget(tree)).toBeUndefined();
+      expect(nextSteps).toHaveLength(1);
+    });
+
+    // useSigV4 reaches a website only through an IAM-auth API connection, so
+    // a website without one has no such file — which is not a file that has
+    // diverged.
+    it('should add the target to a website that has no useSigV4 at all', async () => {
+      await seedThroughOverrides({
+        [COGNITO_AUTH]: GENERATED[COGNITO_AUTH],
+      });
+
+      const { nextSteps } = await migration(tree);
+
+      expect(nextSteps).toEqual([]);
+      expect(emulateTarget(tree)?.options?.command).toBe(EMULATE_COMMAND);
+    });
+
+    it('should leave a website with no auth alone whatever those files hold', async () => {
+      await seedWebsite(tree, { authGenerator: null });
+      for (const [path, content] of Object.entries(RESHAPED)) {
+        tree.write(path, content);
+      }
+
+      const { nextSteps } = await migration(tree);
+
+      expect(nextSteps).toEqual([]);
+      expect(emulateTarget(tree)?.options?.command).toBe(EMULATE_COMMAND);
+    });
   });
 
   describe('convergence on what the generators write today', () => {
