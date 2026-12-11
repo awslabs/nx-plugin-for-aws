@@ -494,5 +494,24 @@ describe('vended emulator proxy', () => {
         'access-control-allow-origin',
       );
     });
+
+    it('should not let a rebound Host header name this origin', async () => {
+      // `Host` is attacker-controllable, and this mount does not inherit
+      // vite's `allowedHosts`, so a name that matches the Origin header must
+      // still get no CORS headers — only a loopback literal is this origin.
+      const captured = await call({
+        url: '/',
+        method: 'OPTIONS',
+        headers: {
+          host: 'evil.example:4200',
+          origin: 'http://evil.example:4200',
+        },
+      });
+
+      expect(captured.statusCode).toBe(204);
+      expect(captured.headers).not.toHaveProperty(
+        'access-control-allow-origin',
+      );
+    });
   });
 });

@@ -97,10 +97,18 @@ export const emulatorProxy = (): Plugin => {
           }
 
           const path = req.url || '/';
-          const selfOrigin = `http://${req.headers.host}`;
+          const host = req.headers.host ?? '';
+          const selfOrigin = `http://${host}`;
           const self = `${selfOrigin}${PREFIX}`;
           const origin = req.headers.origin;
-          const allowedOrigin = origin === selfOrigin ? origin : undefined;
+          // `Host` is attacker-controllable and this mount does not inherit
+          // vite's `allowedHosts`, so a rebound name must not satisfy the
+          // same-origin check: only a loopback literal is this origin.
+          const allowedOrigin =
+            origin === selfOrigin &&
+            LOOPBACK_HOSTS.includes(host.replace(/:\d+$/, ''))
+              ? origin
+              : undefined;
 
           // Answered here rather than forwarded: the emulator refuses a
           // preflight on most paths, and only this origin is ever allowed.
