@@ -3,7 +3,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import { generateFiles } from '@nx/devkit';
 import { createTree } from '@nx/devkit/testing';
@@ -307,6 +314,9 @@ const context = () => ({
 const of = (sent: SentCommand[], kind: string) =>
   sent.filter((command) => command.kind === kind);
 
+/** The password out of the line the contributor prints. */
+const SIGN_IN = /as emuuser with password (.+)$/;
+
 const run = async (
   service: ReturnType<typeof fakeService>,
   emulatorContext = context(),
@@ -324,8 +334,19 @@ const runtimeConfigFile = () =>
     readFileSync(join(directory, 'public', 'runtime-config.json'), 'utf-8'),
   );
 
+/**
+ * The lock one copy of this contributor holds while it converges, beside the
+ * credentials file the emulator wrote for this run — so it is per emulator and
+ * goes away with it.
+ */
+const lockPath = () => join(directory, 'contributor-locks', 'site-cognito');
+
 afterEach(() => {
   rmSync(join(directory, 'public'), { recursive: true, force: true });
+  rmSync(join(directory, 'contributor-locks'), {
+    recursive: true,
+    force: true,
+  });
 });
 
 describe('vended website cognito contributor', () => {
@@ -639,5 +660,92 @@ describe('vended website cognito contributor', () => {
     await expect(run(service)).rejects.toThrow(
       'Could not create the emulated User Pool for @proj/site',
     );
+  });
+
+  describe('when two emulate targets run it at once', () => {
+    /**
+     * Two copies in flight together, as every project's `emulate` target
+     * starting at the same moment produces. They share the emulator, so they
+     * share the fake service and the lock directory beside its credentials.
+     */
+    const bothAtOnce = async (
+      service: ReturnType<typeof fakeService>,
+    ): Promise<[ReturnType<typeof context>, ReturnType<typeof context>]> => {
+      (globalThis as any).__send = service.send;
+      (globalThis as any).__clientConfigs = [];
+      process.env.AWS_SHARED_CREDENTIALS_FILE = credentialsPath;
+      const [first, second] = [await load(), await load()];
+      const [a, b] = [context(), context()];
+      await Promise.all([
+        first.default.contribute(a),
+        second.default.contribute(b),
+      ]);
+      return [a, b];
+    };
+
+    // A User Pool name is not unique, so without something ordering the two
+    // processes both miss it on the list and both create one. They then differ
+    // on everything downstream: the runtime config, the role's trust policy,
+    // and the password each prints, which is keyed on the pool id.
+    it('should create exactly one of each resource', async () => {
+      const service = fakeService();
+
+      const [a, b] = await bothAtOnce(service);
+
+      expect(of(service.sent, 'CreateUserPool')).toHaveLength(1);
+      expect(of(service.sent, 'CreateUserPoolClient')).toHaveLength(1);
+      expect(of(service.sent, 'CreateIdentityPool')).toHaveLength(1);
+      expect(of(service.sent, 'CreateRole')).toHaveLength(1);
+      expect(service.state.pools).toHaveLength(1);
+      expect(service.state.identityPools).toHaveLength(1);
+      expect(a.runtimeConfig.connection).toEqual(b.runtimeConfig.connection);
+    });
+
+    it('should print one password that works for both', async () => {
+      const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+      const service = fakeService();
+
+      await bothAtOnce(service);
+
+      const printed = log.mock.calls.map(([line]) => String(line));
+      const passwords = new Set(
+        printed
+          .flatMap((line) => line.split('\n'))
+          .map((line) => SIGN_IN.exec(line)?.[1])
+          .filter((password): password is string => !!password),
+      );
+      expect(passwords.size).toBe(1);
+      const [set] = new Set(
+        of(service.sent, 'AdminSetUserPassword').map(
+          ({ input }) => input.Password as string,
+        ),
+      );
+      expect([...passwords]).toEqual([set]);
+      log.mockRestore();
+    });
+
+    it('should release the lock when one of them fails', async () => {
+      await expect(
+        run(fakeService({ failCreates: ['CreateUserPool'] })),
+      ).rejects.toThrow();
+
+      // A lock still held here would hang the next target instead.
+      await run(fakeService());
+
+      expect(runtimeConfigFile().cognitoProps.userPoolId).toBe(
+        'us-east-1_0abc',
+      );
+    });
+
+    it('should break a lock whose holder died', async () => {
+      mkdirSync(lockPath(), { recursive: true });
+      const longAgo = new Date(Date.now() - 60 * 60 * 1000);
+      utimesSync(lockPath(), longAgo, longAgo);
+      const service = fakeService();
+
+      await run(service);
+
+      expect(of(service.sent, 'CreateUserPool')).toHaveLength(1);
+    });
   });
 });

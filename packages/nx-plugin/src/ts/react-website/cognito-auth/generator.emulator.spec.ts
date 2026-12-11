@@ -98,7 +98,7 @@ describe('cognito-auth generator emulator contributor', () => {
     expect(contributor).toContain(
       "const ROLE_NAME = 'test-project-local-authenticated'",
     );
-    expect(contributor).toContain("name: 'test-project-cognito'");
+    expect(contributor).toContain("const NAME = 'test-project-cognito'");
     // The port the website was assigned, not vite's default.
     expect(contributor).toContain("const PORT = '4201'");
   });
