@@ -193,11 +193,17 @@ export const REACT_WEBSITE_APP_GENERATOR_INFO: NxGeneratorInfo =
  * the emulator contributor writes the emulated `cognitoProps`, which switches
  * off that mode's sign-in bypass.
  *
+ * `--strictPort` because the port is baked into the seeded app client's
+ * callback URLs and the contributor's origin, so vite's default of moving to
+ * the next free port would turn "port in use" into a redirect_uri mismatch
+ * part way through sign-in.
+ *
  * The migration that backfills this target holds its own copy, so changing this
  * fails that migration's convergence test rather than silently leaving migrated
  * workspaces on the old command.
  */
-const WEBSITE_EMULATE_COMMAND = 'vite --mode local-dev --host 127.0.0.1';
+const WEBSITE_EMULATE_COMMAND =
+  'vite --mode local-dev --host 127.0.0.1 --strictPort';
 
 /**
  * What marks the dev server this target starts as the one allowed to mount the

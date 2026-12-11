@@ -52,7 +52,7 @@ const CONTRIBUTOR =
   'packages/common/scripts/src/emulator/contributors/website-cognito.ts';
 const RUNTIME_CONFIG = 'packages/common/scripts/src/emulator/runtime-config.ts';
 const EMULATE_COMMAND =
-  'tsx ../common/scripts/src/emulator/emulate.ts vite --mode local-dev --host 127.0.0.1';
+  'tsx ../common/scripts/src/emulator/emulate.ts vite --mode local-dev --host 127.0.0.1 --strictPort';
 
 interface WebsiteOptions {
   generator?: string;

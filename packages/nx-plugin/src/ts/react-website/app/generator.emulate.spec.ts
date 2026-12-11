@@ -18,7 +18,7 @@ import type { TsReactWebsiteGeneratorSchema } from './schema';
 
 /** The orchestrator command the target is expected to run, for a root-level website. */
 const EMULATE_COMMAND =
-  'tsx ../packages/common/scripts/src/emulator/emulate.ts vite --mode local-dev --host 127.0.0.1';
+  'tsx ../packages/common/scripts/src/emulator/emulate.ts vite --mode local-dev --host 127.0.0.1 --strictPort';
 
 /**
  * A website's vite config as v1.13.0 generated it, with its commented `worker`

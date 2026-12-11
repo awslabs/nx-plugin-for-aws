@@ -96,8 +96,13 @@ const DEPENDENCIES = declareDependencies()({
  * What the target runs. The generator holds its own copy, so a change to
  * either fails this migration's convergence spec rather than silently leaving
  * migrated workspaces on the old command.
+ *
+ * `--strictPort` because the port is baked into the seeded app client's
+ * callback URLs, so a moved port breaks sign-in rather than saying the port is
+ * taken.
  */
-const WEBSITE_EMULATE_COMMAND = 'vite --mode local-dev --host 127.0.0.1';
+const WEBSITE_EMULATE_COMMAND =
+  'vite --mode local-dev --host 127.0.0.1 --strictPort';
 /**
  * What marks the dev server this target starts as the one allowed to mount the
  * emulator proxy. The generator holds its own copy, for the same reason as the
