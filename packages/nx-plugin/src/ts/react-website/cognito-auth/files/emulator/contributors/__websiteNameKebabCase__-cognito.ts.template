@@ -104,7 +104,9 @@ const NOT_EMULATING =
 /**
  * The credentials file the emulator wrote for this run. Its directory is the
  * emulator's own state directory for this port, so it is where the lock below
- * goes: one emulator, one lock, and both gone when the emulator stops.
+ * goes: one emulator, one lock. The lock is released in `finally`; one left
+ * behind by a killed process is cleared by the timeout, since nothing removes
+ * the directory when the emulator stops.
  */
 const emulatorCredentialsPath = (): string => {
   const path = process.env.AWS_SHARED_CREDENTIALS_FILE;
@@ -285,14 +287,14 @@ const findOrCreate = async (
 };
 
 /**
- * The callback and sign-out URLs the website can present. Its `redirect_uri` is
- * `window.location.origin` plus the app's base path, so whichever loopback
- * spelling the developer opened is the one Cognito has to accept.
+ * The callback and sign-out URLs the website can present. Only the 127.0.0.1
+ * spelling: the `authority` and `identityEndpoint` this writes are built from
+ * `ORIGIN`, which names that host, so a website opened on `localhost` would
+ * pass Cognito's `redirect_uri` check and then fail the token exchange on
+ * CORS. Allowing one spelling puts the failure at the authorize step, where it
+ * says what is wrong.
  */
-const LOCAL_URLS = ['127.0.0.1', 'localhost'].flatMap((host) => [
-  `http://${host}:${PORT}`,
-  `http://${host}:${PORT}/`,
-]);
+const LOCAL_URLS = [`http://127.0.0.1:${PORT}`, `http://127.0.0.1:${PORT}/`];
 
 /**
  * Seeds everything this website signs in against and writes its runtime

@@ -390,13 +390,11 @@ describe('vended website cognito contributor', () => {
     expect(input.AllowedOAuthFlows).toEqual(['code']);
     expect(input.AllowedOAuthFlowsUserPoolClient).toBe(true);
     expect(input.AllowedOAuthScopes).toEqual(['openid', 'email', 'profile']);
-    // The vended redirect_uri is the origin the developer opened plus the base
-    // path, so both loopback spellings have to be accepted.
+    // `authority` and `identityEndpoint` hard-code the 127.0.0.1 spelling, so
+    // only a website opened on that spelling can finish the token exchange.
     expect(input.CallbackURLs).toEqual([
       `http://127.0.0.1:${WEBSITE_PORT}`,
       `http://127.0.0.1:${WEBSITE_PORT}/`,
-      `http://localhost:${WEBSITE_PORT}`,
-      `http://localhost:${WEBSITE_PORT}/`,
     ]);
     expect(input.LogoutURLs).toEqual(input.CallbackURLs);
   });
