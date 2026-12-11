@@ -112,6 +112,12 @@ export const DEPENDENCIES = declareDependencies<TsReactWebsiteMetadata>()({
     // Build/test tooling imported only from vite.config.mts stays at the root.
     { name: '@nx/react', dev: true, root: true },
     { name: '@vitest/ui', dev: true, root: true },
+    // The exception to the line above: the vended `emulator-proxy.ts` imports
+    // vite's `Plugin` type from a plain `.ts` file in the website rather than
+    // from a config, and the vended biome config only exempts `*.config.*`
+    // from `noUndeclaredDependencies`. So the website declares vite itself,
+    // otherwise its own `lint` fails on a file we wrote.
+    { name: 'vite', dev: true },
     {
       name: '@cloudscape-design/components',
       when: (m) => m.ux === 'cloudscape',

@@ -23,6 +23,7 @@ import {
   addWebsiteCognitoContributor,
   WEBSITE_COGNITO_CONTRIBUTOR_DEPENDENCIES,
 } from '../../../ts/react-website/cognito-auth/emulator-contributor.js';
+import { addTsDependencies } from '../../../utils/add-dependencies.js';
 import { matchGritQL } from '../../../utils/ast.js';
 import { declareDependencies } from '../../../utils/declared-dependencies.js';
 import { formatFilesInSubtree } from '../../../utils/format.js';
@@ -90,6 +91,19 @@ const DEPENDENCIES = declareDependencies()({
     ...SHARED_EMULATOR_SCRIPTS_DEPENDENCIES,
     ...WEBSITE_COGNITO_CONTRIBUTOR_DEPENDENCIES,
   ],
+});
+
+/**
+ * What the website project itself gains. The proxy this writes is a plain
+ * `.ts` file in the website rather than a config, and the vended biome config
+ * only exempts `*.config.*` from `noUndeclaredDependencies`, so the website
+ * has to declare the vite type the proxy imports or its own `lint` fails.
+ *
+ * Separate from the declaration above because that one is installed into the
+ * shared scripts package, not the website.
+ */
+const WEBSITE_DEPENDENCIES = declareDependencies()({
+  ts: [{ name: 'vite', dev: true }],
 });
 
 /**
@@ -273,6 +287,9 @@ export default async function migration(
     }
 
     await sharedEmulatorScriptsGenerator(tree, DEPENDENCIES);
+    addTsDependencies(tree, WEBSITE_DEPENDENCIES, {
+      projectRoot: project.root,
+    });
 
     const { dependsOn, dropped } = emulateDependsOn(tree, project.targets?.dev);
     const targets = {

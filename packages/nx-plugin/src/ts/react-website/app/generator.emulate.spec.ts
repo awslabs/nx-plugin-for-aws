@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   logger,
+  readJson,
   readProjectConfiguration,
   type Tree,
   updateProjectConfiguration,
@@ -101,6 +102,18 @@ describe('react-website generator emulate target', () => {
       true,
     );
     expect(tree.exists('test-app/emulator-proxy.ts')).toBe(true);
+  });
+
+  // The vended proxy is a plain `.ts` file in the website, not a config, so the
+  // generated workspace's biome does apply `noUndeclaredDependencies` to it —
+  // the website itself has to declare what the file imports.
+  it('should declare vite on the website that imports it from the proxy', async () => {
+    await tsReactWebsiteGenerator(tree, options);
+
+    const proxy = tree.read('test-app/emulator-proxy.ts', 'utf-8')!;
+    expect(proxy).toContain("from 'vite'");
+    const { devDependencies } = readJson(tree, 'test-app/package.json');
+    expect(devDependencies).toHaveProperty('vite');
   });
 
   it('should wire the proxy into vite.config.mts exactly once', async () => {

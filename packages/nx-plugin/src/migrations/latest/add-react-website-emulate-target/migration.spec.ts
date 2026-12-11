@@ -184,6 +184,18 @@ describe('add-react-website-emulate-target migration', () => {
     ).toHaveProperty('@aws-sdk/client-cognito-identity');
   });
 
+  // The proxy it writes is a plain `.ts` file in the website, not a config, so
+  // the website has to declare what that file imports or its own `lint` fails.
+  it('should declare vite on the website it writes the proxy into', async () => {
+    await seedWebsite(tree);
+
+    await migration(tree);
+
+    expect(tree.read(PROXY, 'utf-8')!).toContain("from 'vite'");
+    const { devDependencies } = readJson(tree, `${WEBSITE}/package.json`);
+    expect(devDependencies).toHaveProperty('vite');
+  });
+
   it('should keep the contributor s AWS clients out of the website app', async () => {
     await seedWebsite(tree);
 
