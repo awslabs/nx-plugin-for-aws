@@ -6,7 +6,7 @@ import Link from '@components/link.astro';
 import NxCommands from '@components/nx-commands.astro';
 import PackageManagerShortCommand from '@components/package-manager-short-command.astro';
 
-接続されたプロジェクトは、マシン上で実行するための2つのターゲット、`serve`と`dev`を公開します。現時点では、<Link path="guides/trpc">tRPC API</Link>と<Link path="guides/ts-smithy-api">Smithy TypeScript API</Link>には3つ目の`emulate`もあり、今後さらに多くのジェネレーターが追加される予定です。違いは**スコープ**です。つまり、アプリケーションのどの部分をローカルで実行し、どの部分をデプロイされたAWSインフラストラクチャを指すかという点です。
+接続されたプロジェクトは、マシン上で実行するための2つのターゲット、`serve`と`dev`を公開します。現時点では、<Link path="guides/trpc">tRPC API</Link>、<Link path="guides/ts-smithy-api">Smithy TypeScript API</Link>、<Link path="guides/react-website">Reactウェブサイト</Link>には3つ目の`emulate`もあり、今後さらに多くのジェネレーターが追加される予定です。違いは**スコープ**です。つまり、アプリケーションのどの部分をローカルで実行し、どの部分をデプロイされたAWSインフラストラクチャを指すかという点です。
 
 次のような接続を持つワークスペースを考えてみましょう。tRPC `api`を呼び出すウェブサイトがあり、さらに`mcp`サーバーを呼び出す`agent`も呼び出します。
 
@@ -88,7 +88,7 @@ local: Local {
 
 ## `emulate`
 
-現時点では、<Link path="guides/trpc">tRPC API</Link>と<Link path="guides/ts-smithy-api">Smithy TypeScript API</Link>のみが`emulate`ターゲットを持っており、今後さらに多くのジェネレーターが追加される予定です。これは**`serve`と同じコマンド**を実行しますが、すべてのAWSエンドポイントが自分のマシン上の[AWS Emulator](https://docs.aws.amazon.com/emulator/latest/userguide/what-is-service.html)を指すようになります。
+現時点では、<Link path="guides/trpc">tRPC API</Link>、<Link path="guides/ts-smithy-api">Smithy TypeScript API</Link>、<Link path="guides/react-website">Reactウェブサイト</Link>のみが`emulate`ターゲットを持っており、今後さらに多くのジェネレーターが追加される予定です。これは**`serve`と同じコマンド**を実行しますが、すべてのAWSエンドポイントが自分のマシン上の[AWS Emulator](https://docs.aws.amazon.com/emulator/latest/userguide/what-is-service.html)を指すようになります。
 
 <NxCommands commands={['emulate api']} />
 
@@ -105,10 +105,31 @@ local: Local {
 
 `LOCAL_DEV`が設定されていないため、プロジェクトはデプロイ時と同じ方法でクライアントをビルドし、AppConfigを通じてランタイム設定を読み取ります。ただし、アカウント内ではなくエミュレーター内で行われます。したがって、`emulate`はデプロイせずにデプロイされたコードパスを実行します。これは`serve`も`dev`も行わないことです。
 
+ウェブサイトの`emulate`ターゲットは、その`dev`ターゲットとほぼ同じスコープを持ちます。ウェブサイトと、それに接続されているすべてのAPIの`emulate`ターゲット（現時点ではtRPC APIとSmithy TypeScript API）を起動するため、1つのコマンドでそのチェーン全体をエミュレーターに対して実行できます。独自の`emulate`ターゲットを持たない接続されたAPIは除外されます。なぜなら、それを指定すると実行できないターゲットになってしまうからです。
+
+<NxCommands commands={['emulate website']} />
+
+```d2
+direction: right
+
+local: Local {
+  style.stroke-dash: 3
+  website: website
+  api: api
+  emulator: AWS Emulator
+
+  website -> api
+  website -> emulator
+  api -> emulator
+}
+```
+
+ウェブサイトはここで実際にサインインします。ターゲットがエミュレーターにシードするCognitoユーザープールに対してサインインします。`dev`はサインインをスキップします。ターゲットは使用するユーザー名とパスワードを出力し、ウェブサイトの`public/runtime-config.json`を置き換えます。詳細については、React Websiteガイドの<Link path="guides/react-website#emulate-target">Emulate Target</Link>を参照してください。
+
 何もデプロイする前にAWSで実行されるコードを反復処理したい場合は、`emulate`を使用します。ターゲットが何を行うか、何をインストールする必要があるか、エミュレーターが何を行わないかについては、<Link path="guides/aws-emulator">AWS Emulator</Link>ガイドを参照してください。
 
 :::tip[ワークスペースの`emulate`スクリプト]
-ワークスペースのルート`package.json`には、`dev`スクリプトと並んで`nx run-many --target emulate`を実行する`emulate`スクリプトが含まれています。これは`emulate`ターゲットを持つプロジェクトのみを起動します。現時点ではtRPCとSmithy TypeScript APIを意味するため、APIの隣にあるウェブサイトやエージェントは起動されません。最初に到達したターゲットがエミュレーターを起動し、残りはそれに接続します：
+ワークスペースのルート`package.json`には、`dev`スクリプトと並んで`nx run-many --target emulate`を実行する`emulate`スクリプトが含まれています。これは`emulate`ターゲットを持つプロジェクトのみを起動します。現時点ではtRPC API、Smithy TypeScript API、Reactウェブサイトを意味するため、それらの隣にあるエージェントは起動されません。最初に到達したターゲットがエミュレーターを起動し、残りはそれに接続します：
 
 <PackageManagerShortCommand commands={["emulate"]} />
 
@@ -117,6 +138,6 @@ local: Local {
 
 ## バインドアドレス
 
-API、エージェント、MCPサーバー、ゲートウェイのローカルHTTPサーバーは`127.0.0.1`でリッスンするため、自分のマシンからの接続のみを受け入れます。別のマシン、VM、またはコンテナから接続するには、その`serve`または`dev`ターゲットに`HOST=0.0.0.0`を設定します。これにより、マシンに到達できるものであれば何でも、認証なしで到達できるようになります。Python MCPサーバーは、その`uvicorn`コマンドに`--host 0.0.0.0`も必要です。また、PythonエージェントやLambdaベースのFastAPIなど、`fastapi dev`で起動されるサーバーは、`HOST`の代わりにそのコマンドに`--host 0.0.0.0`を指定します。デプロイされたランタイムは自動的に`HOST=0.0.0.0`を設定します。
+API、エージェント、MCPサーバー、ゲートウェイのローカルHTTPサーバーは`127.0.0.1`でリッスンするため、自分のマシンからの接続のみを受け入れます。Reactウェブサイトの開発サーバーも同様です。別のマシン、VM、またはコンテナから接続するには、その`serve`または`dev`ターゲットに`HOST=0.0.0.0`を設定します。これにより、マシンに到達できるものであれば何でも、認証なしで到達できるようになります。Python MCPサーバーは、その`uvicorn`コマンドに`--host 0.0.0.0`も必要です。また、PythonエージェントやLambdaベースのFastAPIなど、`fastapi dev`で起動されるサーバーは、`HOST`の代わりにそのコマンドに`--host 0.0.0.0`を指定し、ウェブサイトの開発サーバーも`--host 0.0.0.0`を指定します。デプロイされたランタイムは自動的に`HOST=0.0.0.0`を設定します。
 
 `HOST`が設定されていない場合、Python MCPサーバーは`Host`ヘッダーが`localhost`、`127.0.0.1`、または`[::1]`でないリクエストも拒否します。これにより、DNSリバインディングから保護されます。`HOST=0.0.0.0`を設定すると、このチェックがオフになります。

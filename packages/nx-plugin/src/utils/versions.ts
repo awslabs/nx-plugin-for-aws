@@ -41,6 +41,7 @@ export const TS_VERSIONS = {
   '@aws-sdk/client-s3': '3.1185.0',
   '@aws-sdk/client-sts': '3.1185.0',
   '@aws-sdk/client-cognito-identity-provider': '3.1185.0',
+  '@aws-sdk/client-cognito-identity': '3.1185.0',
   '@aws-sdk/credential-providers': '3.1185.0',
   '@aws-sdk/credential-provider-cognito-identity': '3.972.86',
   '@aws-sdk/client-secrets-manager': '3.1185.0',
