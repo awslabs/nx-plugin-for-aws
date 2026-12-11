@@ -15,6 +15,7 @@ import {
   appendToArrayViaGritQL,
   applyGritQL,
   captureAllGritQLVariable,
+  GRIT_INSERT_PLACEHOLDER,
   hasExportDeclaration,
   matchGritQL,
 } from './ast.js';
@@ -1037,6 +1038,36 @@ const agent = new Agent({ tools: [b] });`,
       tree.write('file.ts', `const a = new Agent({});`);
 
       expect(await append('newTool')).toBe(false);
+    });
+
+    // The rewrite puts the placeholder at every match and only the first is
+    // swapped back, so a second match would leave the sentinel — a valid
+    // identifier — in the user's source, with nothing throwing.
+    it('should leave the file alone when the array matches more than once', async () => {
+      tree.write(
+        'file.ts',
+        `const a = new Agent({ tools: [x] });
+const b = new Agent({ tools: [y] });`,
+      );
+      const before = tree.read('file.ts', 'utf-8')!;
+
+      expect(await append('newTool')).toBe(false);
+
+      expect(tree.read('file.ts', 'utf-8')).toBe(before);
+      expect(before).not.toContain(GRIT_INSERT_PLACEHOLDER);
+    });
+
+    it('should leave the file alone when an empty array matches more than once', async () => {
+      tree.write(
+        'file.ts',
+        `const a = new Agent({ tools: [] });
+const b = new Agent({ tools: [] });`,
+      );
+      const before = tree.read('file.ts', 'utf-8')!;
+
+      expect(await append('newTool')).toBe(false);
+
+      expect(tree.read('file.ts', 'utf-8')).toBe(before);
     });
 
     it('should append to a python list without leaving a hole', async () => {
