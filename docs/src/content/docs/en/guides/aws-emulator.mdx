@@ -198,7 +198,7 @@ A <Link path="guides/react-website">React website</Link> with <Link path="guides
 
 ```
 Reusing the AWS Emulator already running on port 9297
-@my-scope/website: sign in at http://127.0.0.1:4200 as emuuser with password Lu%b#66!CtXvRmDf3Eka
+@my-scope/website: sign in at http://127.0.0.1:4200 as emuuser with password <printed here>
 @my-scope/website: seeded User Pool us-east-1_d6007fc91, app client 60390ea41f6c4d3cae6fe2d34b, Identity Pool us-east-1:0eadab5c-...
 @my-scope/website: wrote packages/website/public/runtime-config.json, replacing anything load-runtime-config had fetched
 @my-scope/website: the seeded pool has no MFA, while the deployed UserIdentity requires it — signing in here does not prove a deployed sign-in works
@@ -209,7 +209,7 @@ Open the address on the first line and sign in with the username and password be
 
 ### What it seeds
 
-Per website, named after the project so two websites get a pool each rather than one they fight over: a user pool with the same password policy your infrastructure deploys, a user pool domain, a public app client with the authorization-code flow and PKCE and your website's local callback URLs, an identity pool, an authenticated IAM role allowing `execute-api:Invoke`, and a `emuuser` user.
+Per website, named after the project so two websites get a pool each rather than one they fight over. Every project's `emulate` target seeds them, in its own process and at the same moment, so the copies take turns and the first one to look does the creating: a user pool with the same password policy your infrastructure deploys, a user pool domain, a public app client with the authorization-code flow and PKCE and your website's local callback URLs, an identity pool, an authenticated IAM role allowing `execute-api:Invoke`, and a `emuuser` user.
 
 The password is derived from the key the emulator generated for this run, so it is new whenever the emulator restarts, every project's target prints the same one, and it is written to no file. It is printed rather than stored, so take it from the target's output.
 
@@ -230,12 +230,12 @@ Three things stand between a browser and an emulated user pool, and a vite plugi
 - The emulator refuses any request that looks cross-site, including the top-level navigation to its own sign-in page. Through the proxy, none of them do.
 - Its OpenID Connect discovery document and its sign-in form name endpoints on its own origin, which the browser cannot reach for the first reason. The proxy rewrites them to point back through itself, and leaves the document's `issuer` alone, because the emulator issues tokens naming the AWS host and the OIDC client checks the two match.
 
-The plugin is inactive unless the `emulate` target pointed the dev server at an emulator on your own machine, so `serve`, `dev`, `build` and `preview` behave exactly as they did without it. It answers requests from your own machine only, whatever the dev server binds.
+The plugin is mounted only by the `emulate` target, which is the one thing that marks the dev server as emulating, so `serve`, `dev`, `build` and `preview` behave exactly as they did without it — including when you have an emulator endpoint in your shell for something else. It answers requests from your own machine only, whatever the dev server binds.
 
 Sign-out is answered by the proxy too, rather than forwarded: the emulator's own `/logout` returns 500. It clears the session and sends the browser back to the address the website asked for, provided that address is on the website's own origin.
 
 :::caution[Open the address the target prints]
-The seeded app client and the runtime configuration both name `http://127.0.0.1:<port>`, which is what the target prints. Open `http://localhost:<port>` instead and the browser asks a different origin for the sign-in configuration, which the proxy refuses — sign-in then fails before the form appears.
+The seeded app client and the runtime configuration both name `http://127.0.0.1:<port>`, which is what the target prints. Open `http://localhost:<port>` instead and the sign-in configuration, the callback URL and the session cookie are all on the other origin, so sign-in breaks part-way through.
 :::
 
 ## The `dev` target does not use the emulator
