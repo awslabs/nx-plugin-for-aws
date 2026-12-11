@@ -708,6 +708,38 @@ Lors de l'exécution avec `dev`, vous pouvez spécifier toutes les variables d'e
 Notez que vos serveurs d'API locaux s'exécuteront avec les informations d'identification AWS que vous avez configurées localement.
 :::
 
+### Cible Emulate
+
+La cible `emulate` démarre le même serveur de développement que `dev`, avec chaque point de terminaison AWS pointé vers [AWS Emulator](https://docs.aws.amazon.com/emulator/latest/userguide/what-is-service.html) sur votre propre machine, et un pool d'utilisateurs Cognito ensemencé là-bas pour se connecter. Elle ne nécessite aucun déploiement, aucune information d'identification AWS et aucun `runtime-config.json` de votre part :
+
+<NxCommands commands={['emulate <my-website>']} />
+
+```
+@my-scope/website: sign in at http://127.0.0.1:4200 as emuuser with password <printed here>
+@my-scope/website: seeded User Pool us-east-1_abc123, app client ..., Identity Pool us-east-1:...
+```
+
+Ouvrez l'adresse qu'elle affiche et connectez-vous avec le nom d'utilisateur et le mot de passe sur cette première ligne. Le mot de passe est nouveau à chaque démarrage de l'émulateur et n'est écrit dans aucun fichier, alors prenez-le depuis la sortie de la cible.
+
+Deux choses à savoir avant de l'utiliser :
+
+- **Elle écrit le `public/runtime-config.json` de votre site Web**, remplaçant ce que [`load-runtime-config`](#configuration-dexécution-locale) a récupéré en dernier. Le navigateur ne peut pas lire AppConfig, qui est l'endroit où va la configuration d'exécution de tous les autres projets, donc la moitié du site Web doit l'atteindre en tant que fichier. Exécutez à nouveau `load-runtime-config` lorsque vous revenez à un backend déployé.
+- **Le pool ensemencé n'a pas de MFA**, alors que le pool d'utilisateurs que votre infrastructure déploie l'exige. Se connecter localement ne prouve donc pas qu'une connexion déployée fonctionne.
+
+Le guide <Link path="guides/aws-emulator">AWS Emulator</Link> couvre ce que la cible ensemence en détail, ce que l'émulateur ne fait pas, et comment l'arrêter. Pour que `emulate` vous connecte, votre site Web a besoin de <Link path="/guides/react-website-auth">l'authentification Cognito</Link> ; sans elle, la cible exécute toujours le serveur de développement contre l'émulateur et n'ensemence rien.
+
+:::note[Ouvrez l'adresse que la cible affiche]
+La connexion est servie depuis l'origine propre du site Web, donc l'adresse doit correspondre à celle dont le client d'application ensemencé a été informé : `http://127.0.0.1:<port>`, qui est ce que la cible affiche. Ouvrir `http://localhost:<port>` à la place laisse le navigateur demander la configuration de connexion à une origine différente, et elle est refusée.
+:::
+
+### Adresse de liaison
+
+Le serveur de développement de votre site Web écoute sur loopback, il n'accepte donc les connexions que depuis votre propre machine : `localhost` sous `serve` et `dev`, et `127.0.0.1` sous `emulate`, qui épingle l'adresse dont le pool d'utilisateurs émulé a été informé. Pour l'atteindre depuis une autre machine, une VM ou un conteneur, passez `--host 0.0.0.0`, ce qui le rend accessible par tout ce qui peut atteindre votre machine :
+
+<NxCommands commands={['dev <my-website> --host 0.0.0.0']} />
+
+Sous `emulate`, le proxy qui place les points de terminaison de connexion de l'émulateur sur l'origine de votre site Web répond toujours aux requêtes depuis votre propre machine uniquement, quel que soit ce que le serveur de développement lie — donc élargir la liaison ne met pas votre émulateur sur le réseau.
+
 ## Building
 
 Vous pouvez construire votre site Web en utilisant la cible `build`. Cela exécute les cibles `bundle`, `compile`, `test` et `lint`, vérifiant les types, regroupant, testant et lintant votre site Web.

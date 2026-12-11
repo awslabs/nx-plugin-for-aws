@@ -708,6 +708,38 @@ Ao executar com `dev`, você pode especificar quaisquer variáveis de ambiente n
 Observe que seus servidores de API locais serão executados com as credenciais AWS que você configurou localmente.
 :::
 
+### Target Emulate
+
+O target `emulate` inicia o mesmo servidor de desenvolvimento que `dev`, com todos os endpoints AWS apontados para [AWS Emulator](https://docs.aws.amazon.com/emulator/latest/userguide/what-is-service.html) na sua própria máquina, e um user pool Cognito semeado lá para fazer sign-in. Ele não precisa de implantação, credenciais AWS ou `runtime-config.json` próprio:
+
+<NxCommands commands={['emulate <my-website>']} />
+
+```
+@my-scope/website: sign in at http://127.0.0.1:4200 as emuuser with password <printed here>
+@my-scope/website: seeded User Pool us-east-1_abc123, app client ..., Identity Pool us-east-1:...
+```
+
+Abra o endereço que ele imprime e faça sign-in com o nome de usuário e senha naquela primeira linha. A senha é nova cada vez que o emulador inicia e não é escrita em nenhum arquivo, então pegue-a da saída do target.
+
+Duas coisas para saber antes de usá-lo:
+
+- **Ele escreve o `public/runtime-config.json` do seu site**, substituindo o que [`load-runtime-config`](#configuração-de-runtime-local) buscou por último. O navegador não pode ler AppConfig, que é onde vai a configuração de runtime de todos os outros projetos, então a metade do site tem que alcançá-la como um arquivo. Execute `load-runtime-config` novamente quando você voltar para um backend implantado.
+- **O pool semeado não tem MFA**, enquanto o user pool que sua infraestrutura implanta o exige. Fazer sign-in localmente, portanto, não prova que um sign-in implantado funciona.
+
+O guia <Link path="guides/aws-emulator">AWS Emulator</Link> cobre o que o target semeia completamente, o que o emulador não faz e como pará-lo. Para que `emulate` faça seu sign-in, seu site precisa de <Link path="/guides/react-website-auth">autenticação Cognito</Link>; sem ela, o target ainda executa o servidor de desenvolvimento contra o emulador e não semeia nada.
+
+:::note[Abra o endereço que o target imprime]
+O sign-in é servido da própria origem do site, então o endereço tem que corresponder àquele sobre o qual o app client semeado foi informado: `http://127.0.0.1:<port>`, que é o que o target imprime. Abrir `http://localhost:<port>` em vez disso deixa o navegador pedindo a configuração de sign-in de uma origem diferente, e ela é recusada.
+:::
+
+### Endereço de bind
+
+O servidor de desenvolvimento do seu site escuta em loopback, então ele aceita conexões apenas da sua própria máquina: `localhost` sob `serve` e `dev`, e `127.0.0.1` sob `emulate`, que fixa o endereço sobre o qual o user pool emulado foi informado. Para alcançá-lo de outra máquina, uma VM ou um contêiner, passe `--host 0.0.0.0`, o que o torna alcançável por qualquer coisa que possa alcançar sua máquina:
+
+<NxCommands commands={['dev <my-website> --host 0.0.0.0']} />
+
+Sob `emulate`, o proxy que coloca os endpoints de sign-in do emulador na origem do seu site ainda responde solicitações apenas da sua própria máquina, independentemente do que o servidor de desenvolvimento vincule — então ampliar o bind não coloca seu emulador na rede.
+
 ## Build
 
 Você pode fazer o build do seu site usando o target `build`. Isso executa os targets `bundle`, `compile`, `test` e `lint`, fazendo verificação de tipos, bundling, testes e linting do seu site.

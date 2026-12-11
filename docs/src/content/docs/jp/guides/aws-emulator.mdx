@@ -9,7 +9,7 @@ import PackageManagerShortCommand from '@components/package-manager-short-comman
 
 [AWS Emulator](https://docs.aws.amazon.com/emulator/latest/userguide/what-is-service.html)は、自分のマシン上で実行するプロセスで、HTTPS経由でAWS APIを提供します。プロジェクトのAWS SDK呼び出しをそれに向けると、プロジェクトはAWSアカウントからではなく、自分のマシンから設定とデータを読み取ります。
 
-`emulate`ターゲットはそれを自動的に行います。現時点では、<Link path="guides/trpc">tRPC API</Link>と<Link path="guides/ts-smithy-api">Smithy TypeScript API</Link>のみがこれを持っており、より多くのジェネレーターが続く予定です。これは<Link path="guides/local-development">`serve`と`dev`</Link>と並ぶ3番目のローカル開発ターゲットです：
+`emulate`ターゲットはそれを自動的に行います。現時点では、<Link path="guides/trpc">tRPC API</Link>、<Link path="guides/ts-smithy-api">Smithy TypeScript API</Link>、<Link path="guides/react-website">React website</Link>のみがこれを持っており、より多くのジェネレーターが続く予定です。これは<Link path="guides/local-development">`serve`と`dev`</Link>と並ぶ3番目のローカル開発ターゲットです：
 
 - `serve`は1つのプロジェクトをローカルで実行し、接続するすべてのものが**デプロイ済み**であることを期待します。サーバーサイドプロジェクトは、`RUNTIME_CONFIG_APP_ID`で指定されたデプロイ済みのAWS AppConfigアプリケーションから<Link path="guides/runtime-config">ランタイム設定</Link>を読み取るため、`serve`が動作する前にデプロイが必要です。
 - `dev`は、`LOCAL_DEV=true`を設定して、プロジェクトとそれに接続されているすべてのものをローカルで実行します。提供されるデータクライアントはその変数を読み取り、AWSではなくローカルコンテナと通信するため、デプロイされたプロジェクトが取るコードパスは実行されません。
@@ -90,7 +90,7 @@ AWSは[エミュレータを1日に何度も更新します](https://docs.aws.am
 
 ## ターゲットの実行
 
-現時点では、<Link path="guides/trpc">tRPC API</Link>と<Link path="guides/ts-smithy-api">Smithy TypeScript API</Link>のみが`emulate`ターゲットを持っています。`serve`と同じように実行します：
+現時点では、<Link path="guides/trpc">tRPC API</Link>、<Link path="guides/ts-smithy-api">Smithy TypeScript API</Link>、<Link path="guides/react-website">React website</Link>のみが`emulate`ターゲットを持っています。`serve`と同じように実行します：
 
 <NxCommands commands={['emulate api']} />
 
@@ -151,7 +151,7 @@ curl -sS 'http://127.0.0.1:2022/echo?input=%7B%22message%22%3A%22hello%22%7D'
 
 ターゲットが起動したエミュレータを最終的に停止するのは、それ自身のアイドルタイムアウトです。API呼び出しがない状態で15分、または`AWS_EMULATOR_IDLE_TIMEOUT`が指定する時間です。これは、その間にAWSを呼び出すものがない場合、ターゲットがまだ実行中でも発動する可能性があります。次の呼び出しは失敗し、ターゲットを再実行すると新しいエミュレータが起動します。そのような作業方法の場合は、タイムアウトを上げてください。
 
-ワークスペースのルート`package.json`には、`dev`スクリプトの横に`emulate`スクリプトがあるため、ターゲットを持つすべてのプロジェクトを一度に起動できます。現時点では、これはtRPC APIとSmithy TypeScript APIのみを意味するため、それらの隣にあるWebサイトやエージェントはそれによって起動されません：
+ワークスペースのルート`package.json`には、`dev`スクリプトの横に`emulate`スクリプトがあるため、ターゲットを持つすべてのプロジェクトを一度に起動できます。現時点では、これはtRPC API、Smithy TypeScript API、React websiteを意味するため、それらの隣にあるエージェントはそれによって起動されません：
 
 <PackageManagerShortCommand commands={["emulate"]} />
 
@@ -159,7 +159,7 @@ curl -sS 'http://127.0.0.1:2022/echo?input=%7B%22message%22%3A%22hello%22%7D'
 
 ## プロジェクトが呼び出すリソース
 
-ランタイム設定はリソースに名前を付けます。リソースはエミュレータ内にも存在する必要があり、エミュレータは空の状態で起動します。現在、`emulate`ターゲットはリソースを作成しないため、<Link path="guides/ts-dynamodb">DynamoDBテーブル</Link>に接続されたプロジェクトは、ランタイム設定内の名前でエミュレータ実行ごとに1回テーブルを作成する必要があります：
+ランタイム設定はリソースに名前を付けます。リソースはエミュレータ内にも存在する必要があり、エミュレータは空の状態で起動します。現在、`emulate`ターゲットが作成する唯一のリソースは、Webサイトがサインインに使用するCognitoのもの（[Webサイトのサインイン](#website-sign-in)）であるため、<Link path="guides/ts-dynamodb">DynamoDBテーブル</Link>に接続されたプロジェクトは、ランタイム設定内の名前でエミュレータ実行ごとに1回テーブルを作成する必要があります：
 
 ```bash
 aws dynamodb create-table --table-name my-table \
@@ -189,6 +189,54 @@ new DynamoDBClient({
 ```
 
 すべてのエミュレートするプロジェクトは、同時にすべてのコントリビューターを実行するため、コントリビューターは冪等である必要があり、別のプロジェクトのコピーが同じ瞬間に同じリソースを作成することに対処する必要があります。`contributors.ts`はそれが完全に何を意味するかを述べています。
+
+## Webサイトのサインイン
+
+<Link path="guides/react-website-auth">Cognito認証</Link>を持つ<Link path="guides/react-website">React website</Link>には独自のコントリビューターが付属しているため、その`emulate`ターゲットは`dev`がサインインをスキップする方法ではなく、実際にサインインします：
+
+<NxCommands commands={['emulate website']} />
+
+```
+Reusing the AWS Emulator already running on port 9297
+@my-scope/website: sign in at http://127.0.0.1:4200 as emuuser with password <printed here>
+@my-scope/website: seeded User Pool us-east-1_d6007fc91, app client 60390ea41f6c4d3cae6fe2d34b, Identity Pool us-east-1:0eadab5c-...
+@my-scope/website: wrote packages/website/public/runtime-config.json, replacing anything load-runtime-config had fetched
+@my-scope/website: the seeded pool has no MFA, while the deployed UserIdentity requires it — signing in here does not prove a deployed sign-in works
+  ➜  Local:   http://127.0.0.1:4200/
+```
+
+最初の行のアドレスを開き、その横にあるユーザー名とパスワードでサインインします。
+
+### シードされるもの
+
+Webサイトごとに、プロジェクトにちなんで名前が付けられるため、2つのWebサイトは争うのではなく、それぞれプールを取得します。すべてのプロジェクトの`emulate`ターゲットがそれらをシードし、独自のプロセスで同時に行うため、コピーは順番に行い、最初に確認したものが作成を行います：インフラストラクチャがデプロイするのと同じパスワードポリシーを持つユーザープール、ユーザープールドメイン、認可コードフローとPKCEおよびWebサイトのローカルコールバックURLを持つパブリックアプリクライアント、IDプール、`execute-api:Invoke`を許可する認証済みIAMロール、および`emuuser`ユーザー。
+
+パスワードは、エミュレータがこの実行のために生成したキーから派生しているため、エミュレータが再起動するたびに新しくなり、すべてのプロジェクトのターゲットが同じものを出力し、ファイルには書き込まれません。保存されるのではなく出力されるため、ターゲットの出力から取得してください。
+
+### `runtime-config.json`を置き換える
+
+他のすべてのプロジェクトはAppConfigからランタイム設定を読み取りますが、ブラウザはそれを呼び出すことができません。したがって、Webサイトの半分はファイルとしてそれに到達する必要があるため、コントリビューターは`<your-website>/public/runtime-config.json`を書き込みます。これは<Link path="guides/react-website#local-runtime-config">`load-runtime-config`</Link>が書き込むのと同じファイルで、すでにgitignoreされています。エミュレートされた`cognitoProps`のみを保持し、それ以外は何もないため、エミュレートされた認証情報で呼び出されるデプロイ済みのAPI URLは残りません。
+
+2つの結果：
+
+- `load-runtime-config`が最後に取得したものはなくなります。デプロイされたバックエンドに戻るときは、それを再度実行してください。
+- `serve`と`dev`はその後同じファイルを読み取り、`emulate`のみが実行するプロキシに対してサインインしようとします。それらを再度使用する前に、ファイルを削除するか、`load-runtime-config`を再実行してください。
+
+### ブラウザがエミュレートされたプールに到達する方法
+
+ブラウザとエミュレートされたユーザープールの間には3つのものがあり、Webサイト内のviteプラグイン`emulator-proxy.ts`は、ブラウザが必要とするエンドポイントをWebサイト自身のオリジンの`/__emu`の下に配置することで、3つすべてをクリアします：
+
+- エミュレータのTLS証明書は自己署名で、起動ごとに新しいため、ブラウザにそれを信頼するように求めることはできません。代わりに開発サーバーがそれを信頼し、ブラウザは開発サーバーに対してプレーンHTTPのみを話します。
+- エミュレータは、独自のサインインページへのトップレベルナビゲーションを含む、クロスサイトに見えるリクエストを拒否します。プロキシを介すると、それらはどれもそうではありません。
+- そのOpenID Connect検出ドキュメントとそのサインインフォームは、独自のオリジン上のエンドポイントに名前を付けますが、ブラウザは最初の理由でそれに到達できません。プロキシはそれらを自分自身を介して戻るように書き換え、ドキュメントの`issuer`はそのままにします。エミュレータはAWSホストに名前を付けるトークンを発行し、OIDCクライアントは2つが一致することを確認するためです。
+
+プラグインは`emulate`ターゲットによってのみマウントされ、これが開発サーバーをエミュレートとしてマークする唯一のものであるため、`serve`、`dev`、`build`、`preview`は、それなしで行ったのとまったく同じように動作します。これには、何か他のもののためにシェルにエミュレータエンドポイントがある場合も含まれます。開発サーバーがバインドするものに関係なく、自分のマシンからのリクエストにのみ応答します。
+
+サインアウトもプロキシによって応答され、転送されません。エミュレータ自身の`/logout`は500を返します。セッションをクリアし、Webサイトが要求したアドレスにブラウザを送り返します。ただし、そのアドレスがWebサイト自身のオリジン上にある場合に限ります。
+
+:::caution[ターゲットが出力するアドレスを開く]
+シードされたアプリクライアントとランタイム設定の両方が`http://127.0.0.1:<port>`に名前を付けており、これがターゲットが出力するものです。代わりに`http://localhost:<port>`を開くと、Webサイトが送信する`redirect_uri`はシードされたアプリクライアントが許可するものではないため、Cognitoは認可ステップでそれを拒否します。
+:::
 
 ## `dev`ターゲットはエミュレータを使用しない
 
@@ -230,7 +278,7 @@ IPアドレスを使用すると、SDKはバケット名をパスに保持し、
 
 - **IAMをチェックしません。** 権限はAWSが評価する方法では評価されないため、AWSが拒否する呼び出しがここでは成功する可能性があります。エミュレータに対して実行するものは、生成されたインフラストラクチャの最小権限付与が正しいかどうかについて何も言いません。実際のデプロイのみがそれを行います。
 - **言語モデルを実行しません。** Amazon Bedrockの`Converse`はすべてのプロンプトに対して同じテキストを返し、そう言って、モデルに名前を付けます：`No language model runs in this emulator. <model-id> generated no text for this request. The request carried 1 message(s) and 7 input token(s).` エミュレータを指すエージェントは起動して応答しますが、返信の代わりにその通知があります。1.0.1111で測定されました。
-- **Webサイトのサインインは機能しません。** エミュレータのAmazon Cognito APIはユーザープール、クライアント、ドメインを作成し、`InitiateAuth`は有効なトークンを返しますが、エミュレータ1.0.665では、独自のOpenID Connect検出ドキュメントが宣伝するHosted UIを提供しません。`ts#react-website#auth`がブラウザに送信するサインインリダイレクトは404を返すため、Webサイトはレンダリングされません。
+- **Webサイトのサインインはエミュレートされており、デプロイされたサインインについての証拠ではありません。** 機能します（[Webサイトのサインイン](#website-sign-in)を参照）が、MFAのないプール上で行われ、インフラストラクチャがデプロイするプールはそれを要求し、デプロイされたWebサイトにはない開発サーバープロキシを介して行われます。ここで機能するサインインは、AWSに対してはまだ失敗する可能性があります。1.0.1172で測定されました。
 - **インフラストラクチャをデプロイすることを期待しないでください。** AWSは、[AWS CloudFormation、Terraform、AWS CDKを含むinfrastructure as codeツールのサポートはサービスによって異なる](https://docs.aws.amazon.com/emulator/latest/userguide/fidelity.html#fidelity-terms)と述べており、[各リリース](https://github.com/aws/aws-emulator/releases)でサービスごとの忠実度スコアを公開しています。スタックが作成するサービスについてそこで確認してください。1.0.665で測定すると、`cdk bootstrap`は成功しますが、`ts#infra`が生成するスタックはデプロイに失敗し、`terraform apply`はすべてのS3バケットが失敗する前に52リソース中36を作成しました。`ts#infra`と`terraform#project`は実際のアカウントにデプロイしてください。
 - **停止するとすべてが失われます。** 状態はメモリ内にあり、リセットルートはないため、AppConfigアプリケーション、テーブル、およびそれらのアイテムは、アイドルタイムアウトがトリガーする停止を含む停止後に消えます。`emulate`ターゲットは変更があった場合にランタイム設定を再公開します。手動で作成したリソースは再度作成する必要があります。
 - **エミュレータごとに1つのアカウントと1つのリージョン。** 複数のリージョンを使用するには、異なるポートでリージョンごとに1つのエミュレータを実行し、`AWS_EMULATOR_PORT`で各ターゲットを1つに向けます。

@@ -9,7 +9,7 @@ import PackageManagerShortCommand from '@components/package-manager-short-comman
 
 [AWS Emulator](https://docs.aws.amazon.com/emulator/latest/userguide/what-is-service.html) è un processo che esegui sulla tua macchina e che serve le API AWS tramite HTTPS. Punta le chiamate AWS SDK di un progetto verso di esso e il progetto leggerà la sua configurazione e i suoi dati dalla tua macchina invece che da un account AWS.
 
-Il target `emulate` fa questo per te. Per ora, solo le <Link path="guides/trpc">API tRPC</Link> e le <Link path="guides/ts-smithy-api">API Smithy TypeScript</Link> ce l'hanno, e altri generatori seguiranno. È un terzo target di sviluppo locale insieme a <Link path="guides/local-development">`serve` e `dev`</Link>:
+Il target `emulate` fa questo per te. Per ora, solo le <Link path="guides/trpc">API tRPC</Link>, le <Link path="guides/ts-smithy-api">API Smithy TypeScript</Link> e i <Link path="guides/react-website">siti web React</Link> ce l'hanno, e altri generatori seguiranno. È un terzo target di sviluppo locale insieme a <Link path="guides/local-development">`serve` e `dev`</Link>:
 
 - `serve` esegue un progetto localmente e si aspetta che tutto ciò a cui si connette sia **distribuito**. Un progetto server-side legge la <Link path="guides/runtime-config">configurazione runtime</Link> da un'applicazione AWS AppConfig distribuita nominata da `RUNTIME_CONFIG_APP_ID`, quindi hai bisogno di una distribuzione prima che `serve` funzioni.
 - `dev` esegue il progetto e tutto ciò a cui è connesso localmente, con `LOCAL_DEV=true`. I client di dati forniti leggono quella variabile e parlano con un container locale invece che con AWS, quindi nulla esercita il percorso del codice che il tuo progetto distribuito prende.
@@ -90,7 +90,7 @@ AWS [aggiorna l'emulatore molte volte al giorno](https://docs.aws.amazon.com/emu
 
 ## Esegui il target
 
-Per ora, solo le <Link path="guides/trpc">API tRPC</Link> e le <Link path="guides/ts-smithy-api">API Smithy TypeScript</Link> hanno un target `emulate`. Eseguilo come faresti con `serve`:
+Per ora, solo le <Link path="guides/trpc">API tRPC</Link>, le <Link path="guides/ts-smithy-api">API Smithy TypeScript</Link> e i <Link path="guides/react-website">siti web React</Link> hanno un target `emulate`. Eseguilo come faresti con `serve`:
 
 <NxCommands commands={['emulate api']} />
 
@@ -151,7 +151,7 @@ Per vedere un target collegarsi, esegui `emulate` per un secondo progetto mentre
 
 Ciò che alla fine ferma un emulatore che il target ha avviato è il suo stesso timeout di inattività: 15 minuti senza alcuna chiamata API, o qualunque cosa dica `AWS_EMULATOR_IDLE_TIMEOUT`. Questo può scattare mentre un target è ancora in esecuzione, se nulla ha chiamato AWS in quel tempo — la prossima chiamata fallisce quindi, e rieseguire il target avvia un emulatore nuovo. Aumenta il timeout se lavori in quel modo.
 
-Il `package.json` radice del tuo workspace ha uno script `emulate` accanto al suo script `dev`, così puoi avviare ogni progetto che ha il target tutto in una volta. Oggi questo significa solo le tue API tRPC e Smithy TypeScript, quindi un sito web o un agente accanto ad esse non viene avviato da esso:
+Il `package.json` radice del tuo workspace ha uno script `emulate` accanto al suo script `dev`, così puoi avviare ogni progetto che ha il target tutto in una volta. Oggi questo significa le tue API tRPC, le API Smithy TypeScript e i siti web React, quindi un agente accanto ad esse non viene avviato da esso:
 
 <PackageManagerShortCommand commands={["emulate"]} />
 
@@ -159,7 +159,7 @@ Avviarne diversi contemporaneamente va bene: tutti mancano la rotta di health e 
 
 ## Risorse che il tuo progetto chiama
 
-La configurazione runtime nomina una risorsa; la risorsa deve esistere anche nell'emulatore, e l'emulatore parte vuoto. Oggi il target `emulate` non crea risorse per te, quindi un progetto connesso a una <Link path="guides/ts-dynamodb">tabella DynamoDB</Link> ha bisogno che la tabella sia creata una volta per esecuzione dell'emulatore, sotto il nome nella configurazione runtime:
+La configurazione runtime nomina una risorsa; la risorsa deve esistere anche nell'emulatore, e l'emulatore parte vuoto. Le uniche risorse che il target `emulate` crea per te oggi sono quelle Cognito contro cui un sito web effettua il sign-in ([Sign-in del sito web](#website-sign-in)), quindi un progetto connesso a una <Link path="guides/ts-dynamodb">tabella DynamoDB</Link> ha bisogno che la tabella sia creata una volta per esecuzione dell'emulatore, sotto il nome nella configurazione runtime:
 
 ```bash
 aws dynamodb create-table --table-name my-table \
@@ -189,6 +189,54 @@ new DynamoDBClient({
 ```
 
 Ogni progetto che emula esegue ogni contributore, allo stesso tempo, quindi un contributore deve essere idempotente e deve gestire la copia di un altro progetto che crea la stessa risorsa nello stesso momento. `contributors.ts` dice cosa significa questo in dettaglio.
+
+## Sign-in del sito web
+
+Un <Link path="guides/react-website">sito web React</Link> con <Link path="guides/react-website-auth">autenticazione Cognito</Link> viene fornito con un contributore proprio, quindi il suo target `emulate` ti fa effettuare il sign-in per davvero invece di saltare il sign-in come fa `dev`:
+
+<NxCommands commands={['emulate website']} />
+
+```
+Reusing the AWS Emulator already running on port 9297
+@my-scope/website: sign in at http://127.0.0.1:4200 as emuuser with password <printed here>
+@my-scope/website: seeded User Pool us-east-1_d6007fc91, app client 60390ea41f6c4d3cae6fe2d34b, Identity Pool us-east-1:0eadab5c-...
+@my-scope/website: wrote packages/website/public/runtime-config.json, replacing anything load-runtime-config had fetched
+@my-scope/website: the seeded pool has no MFA, while the deployed UserIdentity requires it — signing in here does not prove a deployed sign-in works
+  ➜  Local:   http://127.0.0.1:4200/
+```
+
+Apri l'indirizzo sulla prima riga ed effettua il sign-in con il nome utente e la password accanto ad esso.
+
+### Cosa viene seminato
+
+Per sito web, nominato dopo il progetto così due siti web ottengono un pool ciascuno invece di uno su cui combattono. Il target `emulate` di ogni progetto li semina, nel suo stesso processo e nello stesso momento, quindi le copie si alternano e la prima a guardare fa la creazione: un user pool con la stessa password policy che la tua infrastruttura distribuisce, un dominio user pool, un app client pubblico con il flusso authorization-code e PKCE e gli URL di callback locali del tuo sito web, un identity pool, un ruolo IAM autenticato che consente `execute-api:Invoke`, e un utente `emuuser`.
+
+La password è derivata dalla chiave che l'emulatore ha generato per questa esecuzione, quindi è nuova ogni volta che l'emulatore si riavvia, il target di ogni progetto stampa la stessa, e non viene scritta in alcun file. Viene stampata invece di essere memorizzata, quindi prendila dall'output del target.
+
+### Sostituisce il tuo `runtime-config.json`
+
+Ogni altro progetto legge la sua configurazione runtime da AppConfig, che un browser non può chiamare. La metà del sito web deve quindi raggiungerla come file, quindi il contributore scrive `<your-website>/public/runtime-config.json` — lo stesso file che <Link path="guides/react-website#local-runtime-config">`load-runtime-config`</Link> scrive, e già gitignored. Contiene le `cognitoProps` emulate e nient'altro, quindi nessun URL API distribuito viene lasciato in esso per essere chiamato con credenziali emulate.
+
+Due conseguenze:
+
+- Qualunque cosa `load-runtime-config` abbia recuperato per ultima è sparita. Eseguilo di nuovo quando torni a un backend distribuito.
+- `serve` e `dev` leggono quello stesso file in seguito, e proveranno a effettuare il sign-in contro un proxy che solo `emulate` esegue. Elimina il file, o riesegui `load-runtime-config`, prima di usarli di nuovo.
+
+### Come il browser raggiunge il pool emulato
+
+Tre cose si frappongono tra un browser e un user pool emulato, e un plugin vite nel tuo sito web, `emulator-proxy.ts`, cancella tutte e tre mettendo gli endpoint di cui il browser ha bisogno sull'origine del sito web stesso sotto `/__emu`:
+
+- Il certificato TLS dell'emulatore è autofirmato e nuovo ad ogni avvio, quindi non si può chiedere a un browser di fidarsi di esso. Il dev server si fida di esso invece, e il browser parla solo HTTP semplice al dev server.
+- L'emulatore rifiuta qualsiasi richiesta che sembra cross-site, inclusa la navigazione di livello superiore alla sua stessa pagina di sign-in. Attraverso il proxy, nessuna di esse lo fa.
+- Il suo documento di discovery OpenID Connect e il suo modulo di sign-in nominano endpoint sulla sua stessa origine, che il browser non può raggiungere per il primo motivo. Il proxy li riscrive per puntare indietro attraverso se stesso, e lascia l'`issuer` del documento da solo, perché l'emulatore emette token che nominano l'host AWS e il client OIDC controlla che i due corrispondano.
+
+Il plugin è montato solo dal target `emulate`, che è l'unica cosa che contrassegna il dev server come emulante, quindi `serve`, `dev`, `build` e `preview` si comportano esattamente come facevano senza di esso — incluso quando hai un endpoint emulatore nella tua shell per qualcos'altro. Risponde alle richieste solo dalla tua macchina, qualunque cosa il dev server leghi.
+
+Il sign-out è risposto dal proxy anche, invece di essere inoltrato: il `/logout` dell'emulatore stesso restituisce 500. Cancella la sessione e invia il browser indietro all'indirizzo che il sito web ha richiesto, a condizione che quell'indirizzo sia sull'origine del sito web stesso.
+
+:::caution[Apri l'indirizzo che il target stampa]
+L'app client seminato e la configurazione runtime nominano entrambi `http://127.0.0.1:<port>`, che è ciò che il target stampa. Apri `http://localhost:<port>` invece e il `redirect_uri` che il sito web invia non è uno che l'app client seminato consente, quindi Cognito lo rifiuta al passaggio di autorizzazione.
+:::
 
 ## Il target `dev` non usa l'emulatore
 
@@ -230,7 +278,7 @@ Per lo stesso motivo, alcune operazioni mettono un prefisso sul nome host — AW
 
 - **Non controlla IAM.** Le autorizzazioni non sono valutate nel modo in cui AWS le valuta, quindi una chiamata che AWS negherebbe può avere successo qui. Nulla di ciò che esegui contro l'emulatore dice nulla sul fatto che le concessioni con privilegi minimi della tua infrastruttura generata siano corrette. Solo una distribuzione reale lo fa.
 - **Non esegue alcun modello linguistico.** Amazon Bedrock `Converse` restituisce lo stesso testo per ogni prompt, e lo dice, nominando il modello: `No language model runs in this emulator. <model-id> generated no text for this request. The request carried 1 message(s) and 7 input token(s).` Un agente puntato all'emulatore si avvia e risponde, con quell'avviso al posto di una risposta. Misurato a 1.0.1111.
-- **Il sign-in del sito web non funziona.** L'API Amazon Cognito dell'emulatore crea un user pool, un client e un dominio, e `InitiateAuth` restituisce token validi, ma all'emulatore 1.0.665 non serve la Hosted UI che il suo stesso documento di discovery OpenID Connect pubblicizza. Il reindirizzamento di sign-in che `ts#react-website#auth` invia al browser restituisce 404, quindi il sito web non viene mai renderizzato.
+- **Il sign-in del sito web è emulato, e non è prova di un sign-in distribuito.** Funziona — vedi [Sign-in del sito web](#website-sign-in) — ma su un pool senza MFA, mentre il pool che la tua infrastruttura distribuisce lo richiede, e attraverso un proxy dev-server che un sito web distribuito non ha. Un sign-in che funziona qui può ancora fallire contro AWS. Misurato a 1.0.1172.
 - **Non aspettarti di distribuire la tua infrastruttura su di esso.** AWS afferma che [il supporto per gli strumenti di infrastruttura come codice, inclusi AWS CloudFormation, Terraform e l'AWS CDK, varia per servizio](https://docs.aws.amazon.com/emulator/latest/userguide/fidelity.html#fidelity-terms), e pubblica un punteggio di fedeltà per servizio con ogni [release](https://github.com/aws/aws-emulator/releases) — controlla lì per i servizi che i tuoi stack creano. Misurato a 1.0.665, `cdk bootstrap` ha successo ma lo stack che `ts#infra` genera fallisce a distribuire, e `terraform apply` ha creato 36 di 52 risorse prima che ogni bucket S3 fallisse. Distribuisci `ts#infra` e `terraform#project` a un account reale.
 - **Tutto è perso quando si ferma.** Lo stato è in memoria e non c'è una rotta di reset, quindi l'applicazione AppConfig, le tabelle e i loro elementi sono spariti dopo un arresto, incluso l'arresto che il suo timeout di inattività innesca. Il target `emulate` ripubblica la configurazione runtime ogni volta che è cambiata; le risorse che hai creato manualmente devono essere create di nuovo.
 - **Un account e una Region per emulatore.** Per usare più di una Region, esegui un emulatore per Region su porte diverse e punta ogni target a uno con `AWS_EMULATOR_PORT`.
