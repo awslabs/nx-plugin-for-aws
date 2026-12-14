@@ -6,7 +6,7 @@ import Link from '@components/link.astro';
 import NxCommands from '@components/nx-commands.astro';
 import PackageManagerShortCommand from '@components/package-manager-short-command.astro';
 
-연결된 프로젝트는 로컬 머신에서 실행하기 위한 두 가지 타겟을 제공합니다: `serve`와 `dev`. 현재 <Link path="guides/trpc">tRPC API</Link>와 <Link path="guides/ts-smithy-api">Smithy TypeScript API</Link>는 세 번째 타겟인 `emulate`도 가지고 있으며, 더 많은 생성기가 이를 따를 예정입니다. 차이점은 **범위**입니다 — 애플리케이션의 얼마나 많은 부분이 로컬에서 실행되는지, 배포된 AWS 인프라를 가리키는지의 차이입니다.
+연결된 프로젝트는 로컬 머신에서 실행하기 위한 두 가지 타겟을 제공합니다: `serve`와 `dev`. 현재 <Link path="guides/trpc">tRPC API</Link>, <Link path="guides/ts-smithy-api">Smithy TypeScript API</Link> 및 <Link path="guides/react-website">React 웹사이트</Link>는 세 번째 타겟인 `emulate`도 가지고 있으며, 더 많은 생성기가 이를 따를 예정입니다. 차이점은 **범위**입니다 — 애플리케이션의 얼마나 많은 부분이 로컬에서 실행되는지, 배포된 AWS 인프라를 가리키는지의 차이입니다.
 
 tRPC `api`를 호출하고, `mcp` 서버를 차례로 호출하는 `agent`도 호출하는 웹사이트가 있는 워크스페이스를 고려해 보겠습니다.
 
@@ -88,7 +88,7 @@ local: Local {
 
 ## `emulate`
 
-현재 <Link path="guides/trpc">tRPC API</Link>와 <Link path="guides/ts-smithy-api">Smithy TypeScript API</Link>만 `emulate` 타겟을 가지고 있으며, 더 많은 생성기가 이를 따를 예정입니다. 이 타겟은 **`serve`와 동일한 명령을 실행**하며, 모든 AWS 엔드포인트가 자신의 머신에 있는 [AWS Emulator](https://docs.aws.amazon.com/emulator/latest/userguide/what-is-service.html)를 가리킵니다.
+현재 <Link path="guides/trpc">tRPC API</Link>, <Link path="guides/ts-smithy-api">Smithy TypeScript API</Link> 및 <Link path="guides/react-website">React 웹사이트</Link>만 `emulate` 타겟을 가지고 있으며, 더 많은 생성기가 이를 따를 예정입니다. 이 타겟은 **`serve`와 동일한 명령을 실행**하며, 모든 AWS 엔드포인트가 자신의 머신에 있는 [AWS Emulator](https://docs.aws.amazon.com/emulator/latest/userguide/what-is-service.html)를 가리킵니다.
 
 <NxCommands commands={['emulate api']} />
 
@@ -105,10 +105,31 @@ local: Local {
 
 `LOCAL_DEV`가 설정되지 않았기 때문에, 프로젝트는 배포될 때와 동일한 방식으로 클라이언트를 빌드하고 AppConfig를 통해 런타임 구성을 읽습니다 — 계정이 아닌 에뮬레이터에서 읽습니다. 따라서 `emulate`는 배포 없이 배포된 코드 경로를 실행하며, 이는 `serve`나 `dev`가 하지 않는 것입니다.
 
+웹사이트의 `emulate` 타겟은 `dev` 타겟과 거의 동일한 범위를 가집니다: 웹사이트와 연결된 모든 API의 `emulate` 타겟을 시작합니다 — 현재는 tRPC 및 Smithy TypeScript API — 따라서 하나의 명령으로 에뮬레이터에 대해 해당 체인을 실행합니다. 자체 `emulate` 타겟이 없는 연결된 API는 제외됩니다. 이를 명명하면 실행할 수 없는 타겟이 생성되기 때문입니다.
+
+<NxCommands commands={['emulate website']} />
+
+```d2
+direction: right
+
+local: Local {
+  style.stroke-dash: 3
+  website: website
+  api: api
+  emulator: AWS Emulator
+
+  website -> api
+  website -> emulator
+  api -> emulator
+}
+```
+
+웹사이트는 여기서 실제로 로그인하며, 타겟이 에뮬레이터에 시드하는 Cognito 사용자 풀에 대해 로그인합니다 — `dev`는 대신 로그인을 건너뜁니다. 타겟은 사용할 사용자 이름과 비밀번호를 출력하고 웹사이트의 `public/runtime-config.json`을 교체합니다. React Website 가이드의 <Link path="guides/react-website#emulate-target">Emulate Target</Link>을 참조하세요.
+
 아무것도 배포하기 전에 AWS에서 실행되는 코드를 반복 작업하고 싶을 때 `emulate`를 사용하세요. 타겟이 수행하는 작업, 설치해야 하는 것, 에뮬레이터가 수행하지 않는 것에 대해서는 <Link path="guides/aws-emulator">AWS Emulator</Link> 가이드를 참조하세요.
 
 :::tip[워크스페이스 `emulate` 스크립트]
-워크스페이스의 루트 `package.json`에는 `dev` 스크립트와 함께 `nx run-many --target emulate`를 실행하는 `emulate` 스크립트가 포함되어 있습니다. 이는 `emulate` 타겟이 있는 프로젝트만 시작하며, 현재는 tRPC API와 Smithy TypeScript API를 의미하므로 API 옆에 있는 웹사이트나 에이전트는 시작되지 않습니다. 먼저 도달한 타겟이 에뮬레이터를 시작하고 나머지는 여기에 연결됩니다:
+워크스페이스의 루트 `package.json`에는 `dev` 스크립트와 함께 `nx run-many --target emulate`를 실행하는 `emulate` 스크립트가 포함되어 있습니다. 이는 `emulate` 타겟이 있는 프로젝트만 시작하며, 현재는 tRPC API, Smithy TypeScript API 및 React 웹사이트를 의미하므로 그 옆에 있는 에이전트는 시작되지 않습니다. 먼저 도달한 타겟이 에뮬레이터를 시작하고 나머지는 여기에 연결됩니다:
 
 <PackageManagerShortCommand commands={["emulate"]} />
 
@@ -117,7 +138,7 @@ local: Local {
 
 ## 바인드 주소
 
-API, 에이전트, MCP 서버 및 게이트웨이용 로컬 HTTP 서버는 `127.0.0.1`에서 수신 대기하므로, 자신의 머신에서만 연결을 수락합니다. 다른 머신, VM 또는 컨테이너에서 접근하려면 `serve` 또는 `dev` 타겟에 `HOST=0.0.0.0`을 설정하면 되며, 이렇게 하면 머신에 도달할 수 있는 모든 것이 인증 없이 접근할 수 있게 됩니다. Python MCP 서버는 `uvicorn` 명령에 `--host 0.0.0.0`도 필요하며, Python 에이전트나 Lambda 기반 FastAPI와 같이 `fastapi dev`로 시작된 서버는 `HOST` 대신 해당 명령에 `--host 0.0.0.0`을 사용합니다. 배포된 런타임은 자동으로 `HOST=0.0.0.0`을 설정합니다.
+API, 에이전트, MCP 서버 및 게이트웨이용 로컬 HTTP 서버는 `127.0.0.1`에서 수신 대기하므로, 자신의 머신에서만 연결을 수락하며, React 웹사이트의 개발 서버도 마찬가지입니다. 다른 머신, VM 또는 컨테이너에서 접근하려면 `serve` 또는 `dev` 타겟에 `HOST=0.0.0.0`을 설정하면 되며, 이렇게 하면 머신에 도달할 수 있는 모든 것이 인증 없이 접근할 수 있게 됩니다. Python MCP 서버는 `uvicorn` 명령에 `--host 0.0.0.0`도 필요하며, Python 에이전트나 Lambda 기반 FastAPI와 같이 `fastapi dev`로 시작된 서버는 `HOST` 대신 해당 명령에 `--host 0.0.0.0`을 사용하고, 웹사이트의 개발 서버도 `--host 0.0.0.0`을 사용합니다. 배포된 런타임은 자동으로 `HOST=0.0.0.0`을 설정합니다.
 
 `HOST`가 설정되지 않은 경우, Python MCP 서버는 `Host` 헤더가 `localhost`, `127.0.0.1` 또는 `[::1]`이 아닌 요청을 거부하며, 이는 DNS 리바인딩으로부터 보호합니다. `HOST=0.0.0.0`을 설정하면 이 검사가 비활성화됩니다.
 

@@ -6,7 +6,7 @@ import Link from '@components/link.astro';
 import NxCommands from '@components/nx-commands.astro';
 import PackageManagerShortCommand from '@components/package-manager-short-command.astro';
 
-Los proyectos conectados exponen dos targets para ejecutarlos en tu máquina: `serve` y `dev`. Por ahora, las <Link path="guides/trpc">APIs tRPC</Link> y las <Link path="guides/ts-smithy-api">APIs Smithy TypeScript</Link> también tienen un tercero, `emulate`, y más generadores seguirán. La diferencia es una de **alcance** — cuánto de tu aplicación se ejecuta localmente versus apuntando a la infraestructura de AWS desplegada.
+Los proyectos conectados exponen dos targets para ejecutarlos en tu máquina: `serve` y `dev`. Por ahora, las <Link path="guides/trpc">APIs tRPC</Link>, las <Link path="guides/ts-smithy-api">APIs Smithy TypeScript</Link> y los <Link path="guides/react-website">sitios web React</Link> también tienen un tercero, `emulate`, y más generadores seguirán. La diferencia es una de **alcance** — cuánto de tu aplicación se ejecuta localmente versus apuntando a la infraestructura de AWS desplegada.
 
 Considera un workspace con las siguientes conexiones: un sitio web que llama a una `api` tRPC, y también llama a un `agent` que a su vez llama a un servidor `mcp`.
 
@@ -88,7 +88,7 @@ Para más detalles sobre el servidor de desarrollo local de cada tipo de proyect
 
 ## `emulate`
 
-Por ahora, solo las <Link path="guides/trpc">APIs tRPC</Link> y las <Link path="guides/ts-smithy-api">APIs Smithy TypeScript</Link> tienen un target `emulate`; más generadores seguirán. Ejecuta el **mismo comando que `serve`**, con cada endpoint de AWS apuntando a [AWS Emulator](https://docs.aws.amazon.com/emulator/latest/userguide/what-is-service.html) en tu propia máquina.
+Por ahora, solo las <Link path="guides/trpc">APIs tRPC</Link>, las <Link path="guides/ts-smithy-api">APIs Smithy TypeScript</Link> y los <Link path="guides/react-website">sitios web React</Link> tienen un target `emulate`; más generadores seguirán. Ejecuta el **mismo comando que `serve`**, con cada endpoint de AWS apuntando a [AWS Emulator](https://docs.aws.amazon.com/emulator/latest/userguide/what-is-service.html) en tu propia máquina.
 
 <NxCommands commands={['emulate api']} />
 
@@ -105,10 +105,31 @@ local: Local {
 
 Debido a que `LOCAL_DEV` no está establecido, el proyecto construye sus clientes de la misma manera que lo hace cuando está desplegado y lee su configuración de runtime a través de AppConfig — en el emulador en lugar de en una cuenta. Así que `emulate` ejercita la ruta de código desplegado sin un despliegue, lo cual ni `serve` ni `dev` hacen.
 
+El target `emulate` de un sitio web tiene casi el mismo alcance que su target `dev`: inicia el sitio web y el target `emulate` de cada API conectada que tenga uno — APIs tRPC y Smithy TypeScript hoy en día — por lo que un comando ejecuta esa cadena contra el emulador. Una API conectada sin su propio target `emulate` se deja fuera, porque nombrarla te daría un target que no puede ejecutarse.
+
+<NxCommands commands={['emulate website']} />
+
+```d2
+direction: right
+
+local: Local {
+  style.stroke-dash: 3
+  website: website
+  api: api
+  emulator: AWS Emulator
+
+  website -> api
+  website -> emulator
+  api -> emulator
+}
+```
+
+Un sitio web inicia sesión de verdad aquí, contra un user pool de Cognito que el target siembra en el emulador — `dev` omite el inicio de sesión en su lugar. El target imprime el nombre de usuario y la contraseña a usar, y reemplaza el `public/runtime-config.json` del sitio web. Consulta <Link path="guides/react-website#emulate-target">Emulate Target</Link> en la guía de React Website.
+
 Usa `emulate` cuando quieras iterar en el código que se ejecuta en AWS antes de haber desplegado nada. Consulta la guía de <Link path="guides/aws-emulator">AWS Emulator</Link> para saber qué hace el target, qué necesita instalado y qué no hace el emulador.
 
 :::tip[Script `emulate` del Workspace]
-El `package.json` raíz de tu workspace incluye un script `emulate` que ejecuta `nx run-many --target emulate`, junto al script `dev`. Inicia solo los proyectos que tienen un target `emulate`, lo que hoy en día significa tus APIs tRPC y Smithy TypeScript, por lo que un sitio web o agente junto a la API no es iniciado por él. El primer target en llegar inicia el emulador y el resto se conectan a él:
+El `package.json` raíz de tu workspace incluye un script `emulate` que ejecuta `nx run-many --target emulate`, junto al script `dev`. Inicia solo los proyectos que tienen un target `emulate`, lo que hoy en día significa tus APIs tRPC, APIs Smithy TypeScript y sitios web React, por lo que un agente junto a ellos no es iniciado por él. El primer target en llegar inicia el emulador y el resto se conectan a él:
 
 <PackageManagerShortCommand commands={["emulate"]} />
 
@@ -117,7 +138,6 @@ Ningún target detiene el emulador, por lo que detener uno deja a los demás fun
 
 ## Dirección de enlace
 
-Los servidores HTTP locales para APIs, agentes, servidores MCP y gateways escuchan en `127.0.0.1`, por lo que aceptan conexiones solo desde tu propia máquina. Para acceder a uno desde otra máquina, una VM o un contenedor, establece `HOST=0.0.0.0` en su target `serve` o `dev`, lo que lo hace accesible, sin autenticación, por cualquier cosa que pueda alcanzar tu máquina. Un servidor MCP de Python también necesita `--host 0.0.0.0` en su comando `uvicorn`, y un servidor iniciado con `fastapi dev`, como un agente de Python o una FastAPI respaldada por Lambda, toma `--host 0.0.0.0` en ese comando en lugar de `HOST`. Los runtimes desplegados establecen `HOST=0.0.0.0` por ti.
+Los servidores HTTP locales para APIs, agentes, servidores MCP y gateways escuchan en `127.0.0.1`, por lo que aceptan conexiones solo desde tu propia máquina, y lo mismo hace el servidor de desarrollo de un sitio web React. Para acceder a uno desde otra máquina, una VM o un contenedor, establece `HOST=0.0.0.0` en su target `serve` o `dev`, lo que lo hace accesible, sin autenticación, por cualquier cosa que pueda alcanzar tu máquina. Un servidor MCP de Python también necesita `--host 0.0.0.0` en su comando `uvicorn`, un servidor iniciado con `fastapi dev`, como un agente de Python o una FastAPI respaldada por Lambda, toma `--host 0.0.0.0` en ese comando en lugar de `HOST`, y el servidor de desarrollo de un sitio web también toma `--host 0.0.0.0`. Los runtimes desplegados establecen `HOST=0.0.0.0` por ti.
 
 Con `HOST` sin establecer, un servidor MCP de Python también rechaza solicitudes cuyo encabezado `Host` no sea `localhost`, `127.0.0.1` o `[::1]`, lo que lo protege contra el DNS rebinding. Establecer `HOST=0.0.0.0` desactiva esa verificación.
-

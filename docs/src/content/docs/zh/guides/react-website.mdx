@@ -708,6 +708,38 @@ const MyComponent = () => {
 请注意，您的本地 API 服务器将使用您在本地配置的 AWS 凭证运行。
 :::
 
+### Emulate 目标
+
+`emulate` 目标启动与 `dev` 相同的开发服务器，所有 AWS 端点都指向您自己机器上的 [AWS Emulator](https://docs.aws.amazon.com/emulator/latest/userguide/what-is-service.html)，并在那里播种一个 Cognito 用户池以进行登录。它不需要部署、不需要 AWS 凭证，也不需要您自己的 `runtime-config.json`：
+
+<NxCommands commands={['emulate <my-website>']} />
+
+```
+@my-scope/website: sign in at http://127.0.0.1:4200 as emuuser with password <printed here>
+@my-scope/website: seeded User Pool us-east-1_abc123, app client ..., Identity Pool us-east-1:...
+```
+
+打开它打印的地址，并使用第一行上的用户名和密码登录。密码在每次模拟器启动时都是新的，并且不会写入任何文件，因此请从目标的输出中获取它。
+
+使用它之前需要了解两件事：
+
+- **它会写入您网站的 `public/runtime-config.json`**，替换 [`load-runtime-config`](#local-runtime-config) 最后获取的内容。浏览器无法读取 AppConfig，这是每个其他项目的运行时配置所在的位置，因此网站的一半必须作为文件访问它。当您返回到已部署的后端时，请再次运行 `load-runtime-config`。
+- **播种的池没有 MFA**，而您的基础设施部署的用户池需要它。因此，在本地登录并不能证明已部署的登录有效。
+
+<Link path="guides/aws-emulator">AWS Emulator</Link> 指南完整介绍了目标播种的内容、模拟器不做什么以及如何停止它。要让 `emulate` 让您登录，您的网站需要 <Link path="/guides/react-website-auth">Cognito 身份验证</Link>；没有它，目标仍然会针对模拟器运行开发服务器，但不会播种任何内容。
+
+:::note[打开目标打印的地址]
+登录从网站自己的源提供服务，因此地址必须与播种的应用客户端被告知的地址匹配：`http://127.0.0.1:<port>`，这就是目标打印的内容。改为打开 `http://localhost:<port>` 会让浏览器向不同的源请求登录配置，并且会被拒绝。
+:::
+
+### 绑定地址
+
+您的网站的开发服务器监听回环，因此它仅接受来自您自己机器的连接：在 `serve` 和 `dev` 下为 `localhost`，在 `emulate` 下为 `127.0.0.1`，这固定了模拟用户池被告知的地址。要从另一台机器、VM 或容器访问它，请传递 `--host 0.0.0.0`，这使得任何可以访问您机器的东西都可以访问它：
+
+<NxCommands commands={['dev <my-website> --host 0.0.0.0']} />
+
+在 `emulate` 下，将模拟器的登录端点放在您网站源上的代理仍然只回答来自您自己机器的请求，无论开发服务器绑定什么——因此扩大绑定不会将您的模拟器放在网络上。
+
 ## 构建
 
 您可以使用 `build` 目标构建您的网站。这会运行 `bundle`、`compile`、`test` 和 `lint` 目标，对您的网站进行类型检查、打包、测试和 lint。

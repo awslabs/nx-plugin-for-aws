@@ -6,7 +6,7 @@ import Link from '@components/link.astro';
 import NxCommands from '@components/nx-commands.astro';
 import PackageManagerShortCommand from '@components/package-manager-short-command.astro';
 
-已连接的项目公开了两个目标用于在您的机器上运行它们：`serve` 和 `dev`。目前，<Link path="guides/trpc">tRPC APIs</Link> 和 <Link path="guides/ts-smithy-api">Smithy TypeScript APIs</Link> 还有第三个目标 `emulate`，更多生成器将会跟进。区别在于**范围** —— 您的应用程序有多少部分在本地运行，有多少部分指向已部署的 AWS 基础设施。
+已连接的项目公开了两个目标用于在您的机器上运行它们：`serve` 和 `dev`。目前，<Link path="guides/trpc">tRPC APIs</Link>、<Link path="guides/ts-smithy-api">Smithy TypeScript APIs</Link> 和 <Link path="guides/react-website">React websites</Link> 还有第三个目标 `emulate`，更多生成器将会跟进。区别在于**范围** —— 您的应用程序有多少部分在本地运行,有多少部分指向已部署的 AWS 基础设施。
 
 考虑一个具有以下连接的工作空间：一个调用 tRPC `api` 的网站，同时还调用一个 `agent`，而该 `agent` 又调用一个 `mcp` 服务器。
 
@@ -88,7 +88,7 @@ local: Local {
 
 ## `emulate`
 
-目前，只有 <Link path="guides/trpc">tRPC APIs</Link> 和 <Link path="guides/ts-smithy-api">Smithy TypeScript APIs</Link> 具有 `emulate` 目标；更多生成器将会跟进。它运行**与 `serve` 相同的命令**，但所有 AWS 端点都指向您自己机器上的 [AWS Emulator](https://docs.aws.amazon.com/emulator/latest/userguide/what-is-service.html)。
+目前，只有 <Link path="guides/trpc">tRPC APIs</Link>、<Link path="guides/ts-smithy-api">Smithy TypeScript APIs</Link> 和 <Link path="guides/react-website">React websites</Link> 具有 `emulate` 目标；更多生成器将会跟进。它运行**与 `serve` 相同的命令**，但所有 AWS 端点都指向您自己机器上的 [AWS Emulator](https://docs.aws.amazon.com/emulator/latest/userguide/what-is-service.html)。
 
 <NxCommands commands={['emulate api']} />
 
@@ -105,10 +105,31 @@ local: Local {
 
 因为 `LOCAL_DEV` 未设置，项目会像部署时一样构建其客户端，并通过 AppConfig 读取其运行时配置 —— 在模拟器中而不是在账户中。因此，`emulate` 在不部署的情况下执行已部署的代码路径，这是 `serve` 和 `dev` 都不会做的。
 
+网站的 `emulate` 目标与其 `dev` 目标的范围几乎相同：它启动网站以及每个具有 `emulate` 目标的已连接 API 的 `emulate` 目标 —— 目前是 tRPC 和 Smithy TypeScript API —— 因此一个命令就可以针对模拟器运行该链。没有自己的 `emulate` 目标的已连接 API 会被排除在外，因为命名它会给您一个无法运行的目标。
+
+<NxCommands commands={['emulate website']} />
+
+```d2
+direction: right
+
+local: Local {
+  style.stroke-dash: 3
+  website: website
+  api: api
+  emulator: AWS Emulator
+
+  website -> api
+  website -> emulator
+  api -> emulator
+}
+```
+
+网站在这里会真正登录，针对目标在模拟器中植入的 Cognito 用户池 —— 而 `dev` 会跳过登录。该目标会打印要使用的用户名和密码，并替换网站的 `public/runtime-config.json`。请参阅 React Website 指南中的<Link path="guides/react-website#emulate-target">Emulate Target</Link>。
+
 当您想要在部署任何内容之前迭代在 AWS 中运行的代码时，请使用 `emulate`。有关该目标的作用、需要安装的内容以及模拟器不执行的操作，请参阅 <Link path="guides/aws-emulator">AWS Emulator</Link> 指南。
 
 :::tip[工作空间 `emulate` 脚本]
-您的工作空间根目录的 `package.json` 包含一个 `emulate` 脚本，该脚本运行 `nx run-many --target emulate`，位于 `dev` 脚本旁边。它仅启动具有 `emulate` 目标的项目，目前这意味着您的 tRPC 和 Smithy TypeScript API，因此 API 旁边的网站或 agent 不会被它启动。第一个到达的目标启动模拟器，其余目标附加到它：
+您的工作空间根目录的 `package.json` 包含一个 `emulate` 脚本，该脚本运行 `nx run-many --target emulate`，位于 `dev` 脚本旁边。它仅启动具有 `emulate` 目标的项目，目前这意味着您的 tRPC API、Smithy TypeScript API 和 React websites，因此它们旁边的 agent 不会被它启动。第一个到达的目标启动模拟器，其余目标附加到它：
 
 <PackageManagerShortCommand commands={["emulate"]} />
 
@@ -117,6 +138,6 @@ local: Local {
 
 ## 绑定地址
 
-API、agent、MCP 服务器和网关的本地 HTTP 服务器监听 `127.0.0.1`，因此它们仅接受来自您自己机器的连接。要从另一台机器、虚拟机或容器访问其中一个，请在其 `serve` 或 `dev` 目标上设置 `HOST=0.0.0.0`，这使得任何可以访问您机器的设备都可以在未经身份验证的情况下访问它。Python MCP 服务器还需要在其 `uvicorn` 命令上添加 `--host 0.0.0.0`，而使用 `fastapi dev` 启动的服务器（例如 Python agent 或 Lambda 支持的 FastAPI）则在该命令上使用 `--host 0.0.0.0` 而不是 `HOST`。已部署的运行时会为您设置 `HOST=0.0.0.0`。
+API、agent、MCP 服务器和网关的本地 HTTP 服务器监听 `127.0.0.1`，因此它们仅接受来自您自己机器的连接，React website 的开发服务器也是如此。要从另一台机器、虚拟机或容器访问其中一个，请在其 `serve` 或 `dev` 目标上设置 `HOST=0.0.0.0`，这使得任何可以访问您机器的设备都可以在未经身份验证的情况下访问它。Python MCP 服务器还需要在其 `uvicorn` 命令上添加 `--host 0.0.0.0`，而使用 `fastapi dev` 启动的服务器（例如 Python agent 或 Lambda 支持的 FastAPI）则在该命令上使用 `--host 0.0.0.0` 而不是 `HOST`，网站的开发服务器也需要 `--host 0.0.0.0`。已部署的运行时会为您设置 `HOST=0.0.0.0`。
 
 当 `HOST` 未设置时，Python MCP 服务器还会拒绝 `Host` 标头不是 `localhost`、`127.0.0.1` 或 `[::1]` 的请求，这可以防止 DNS 重新绑定攻击。设置 `HOST=0.0.0.0` 会关闭该检查。

@@ -9,7 +9,7 @@ import PackageManagerShortCommand from '@components/package-manager-short-comman
 
 [AWS Emulator](https://docs.aws.amazon.com/emulator/latest/userguide/what-is-service.html) 是您在自己的机器上运行的一个进程，它通过 HTTPS 提供 AWS API。将项目的 AWS SDK 调用指向它，项目就会从您的机器而不是从 AWS 账户读取其配置和数据。
 
-`emulate` 目标为您完成这项工作。目前，只有 <Link path="guides/trpc">tRPC API</Link> 和 <Link path="guides/ts-smithy-api">Smithy TypeScript API</Link> 拥有它，更多生成器将随后推出。它是与 <Link path="guides/local-development">`serve` 和 `dev`</Link> 并列的第三个本地开发目标：
+`emulate` 目标为您完成这项工作。目前，只有 <Link path="guides/trpc">tRPC API</Link>、<Link path="guides/ts-smithy-api">Smithy TypeScript API</Link> 和 <Link path="guides/react-website">React 网站</Link>拥有它，更多生成器将随后推出。它是与 <Link path="guides/local-development">`serve` 和 `dev`</Link> 并列的第三个本地开发目标：
 
 - `serve` 在本地运行一个项目，并期望它连接的所有内容都已**部署**。服务器端项目从由 `RUNTIME_CONFIG_APP_ID` 命名的已部署 AWS AppConfig 应用程序读取<Link path="guides/runtime-config">运行时配置</Link>，因此您需要先部署才能使 `serve` 工作。
 - `dev` 在本地运行项目及其连接的所有内容，设置 `LOCAL_DEV=true`。提供的数据客户端读取该变量并与本地容器通信，而不是与 AWS 通信，因此没有任何东西执行您部署的项目所采用的代码路径。
@@ -90,7 +90,7 @@ AWS [每天多次更新模拟器](https://docs.aws.amazon.com/emulator/latest/us
 
 ## 运行目标
 
-目前，只有 <Link path="guides/trpc">tRPC API</Link> 和 <Link path="guides/ts-smithy-api">Smithy TypeScript API</Link> 拥有 `emulate` 目标。像运行 `serve` 一样运行它：
+目前，只有 <Link path="guides/trpc">tRPC API</Link>、<Link path="guides/ts-smithy-api">Smithy TypeScript API</Link> 和 <Link path="guides/react-website">React 网站</Link>拥有 `emulate` 目标。像运行 `serve` 一样运行它：
 
 <NxCommands commands={['emulate api']} />
 
@@ -151,7 +151,7 @@ curl -sS 'http://127.0.0.1:2022/echo?input=%7B%22message%22%3A%22hello%22%7D'
 
 最终停止目标启动的模拟器的是它自己的空闲超时：15 分钟没有 API 调用，或者 `AWS_EMULATOR_IDLE_TIMEOUT` 所说的任何值。如果在那段时间内没有任何东西调用 AWS，这可能会在目标仍在运行时触发——下一次调用就会失败，重新运行目标会启动一个新的模拟器。如果您以这种方式工作，请提高超时时间。
 
-您的工作区的根 `package.json` 在其 `dev` 脚本旁边有一个 `emulate` 脚本，因此您可以一次启动所有具有该目标的项目。目前这意味着仅您的 tRPC 和 Smithy TypeScript API，因此它们旁边的网站或代理不会被它启动：
+您的工作区的根 `package.json` 在其 `dev` 脚本旁边有一个 `emulate` 脚本，因此您可以一次启动所有具有该目标的项目。目前这意味着您的 tRPC API、Smithy TypeScript API 和 React 网站，因此它们旁边的代理不会被它启动：
 
 <PackageManagerShortCommand commands={["emulate"]} />
 
@@ -159,7 +159,7 @@ curl -sS 'http://127.0.0.1:2022/echo?input=%7B%22message%22%3A%22hello%22%7D'
 
 ## 您的项目调用的资源
 
-运行时配置命名一个资源；该资源也必须存在于模拟器中，而模拟器启动时是空的。今天，`emulate` 目标不会为您创建任何资源，因此连接到 <Link path="guides/ts-dynamodb">DynamoDB 表</Link>的项目需要在每次模拟器运行时创建一次表，使用运行时配置中的名称：
+运行时配置命名一个资源；该资源也必须存在于模拟器中，而模拟器启动时是空的。今天，`emulate` 目标为您创建的唯一资源是网站登录所针对的 Cognito 资源（[网站登录](#website-sign-in)），因此连接到 <Link path="guides/ts-dynamodb">DynamoDB 表</Link>的项目需要在每次模拟器运行时创建一次表，使用运行时配置中的名称：
 
 ```bash
 aws dynamodb create-table --table-name my-table \
@@ -189,6 +189,54 @@ new DynamoDBClient({
 ```
 
 每个模拟项目同时运行每个贡献者，因此贡献者必须是幂等的，并且必须应对另一个项目的副本在同一时刻创建相同资源的情况。`contributors.ts` 完整说明了这意味着什么。
+
+## 网站登录
+
+带有 <Link path="guides/react-website-auth">Cognito 身份验证</Link>的 <Link path="guides/react-website">React 网站</Link>自带贡献者，因此其 `emulate` 目标会让您真正登录，而不是像 `dev` 那样跳过登录：
+
+<NxCommands commands={['emulate website']} />
+
+```
+Reusing the AWS Emulator already running on port 9297
+@my-scope/website: sign in at http://127.0.0.1:4200 as emuuser with password <printed here>
+@my-scope/website: seeded User Pool us-east-1_d6007fc91, app client 60390ea41f6c4d3cae6fe2d34b, Identity Pool us-east-1:0eadab5c-...
+@my-scope/website: wrote packages/website/public/runtime-config.json, replacing anything load-runtime-config had fetched
+@my-scope/website: the seeded pool has no MFA, while the deployed UserIdentity requires it — signing in here does not prove a deployed sign-in works
+  ➜  Local:   http://127.0.0.1:4200/
+```
+
+打开第一行上的地址，并使用旁边的用户名和密码登录。
+
+### 它播种什么
+
+每个网站一个，以项目命名，因此两个网站各自获得一个池，而不是争夺一个。每个项目的 `emulate` 目标都会播种它们，在自己的进程中并在同一时刻，因此副本轮流进行，第一个查看的副本进行创建：一个具有与您的基础设施部署相同密码策略的用户池、一个用户池域、一个具有授权码流和 PKCE 以及您网站的本地回调 URL 的公共应用客户端、一个身份池、一个允许 `execute-api:Invoke` 的已认证 IAM 角色，以及一个 `emuuser` 用户。
+
+密码派生自模拟器为此次运行生成的密钥，因此每当模拟器重新启动时它都是新的，每个项目的目标都打印相同的密码，并且它不会写入任何文件。它是打印而不是存储的，因此从目标的输出中获取它。
+
+### 它替换您的 `runtime-config.json`
+
+其他每个项目都从 AppConfig 读取其运行时配置，浏览器无法调用它。因此网站的一半必须将其作为文件访问，因此贡献者写入 `<your-website>/public/runtime-config.json`——与 <Link path="guides/react-website#local-runtime-config">`load-runtime-config`</Link> 写入的文件相同，并且已经被 gitignore。它保存模拟的 `cognitoProps`，没有其他内容，因此其中不会留下使用模拟凭证调用的已部署 API URL。
+
+两个后果：
+
+- `load-runtime-config` 最后获取的任何内容都消失了。当您返回到已部署的后端时，请再次运行它。
+- `serve` 和 `dev` 之后会读取同一个文件，并将尝试针对仅 `emulate` 运行的代理登录。在再次使用它们之前，请删除该文件或重新运行 `load-runtime-config`。
+
+### 浏览器如何访问模拟池
+
+浏览器和模拟用户池之间有三个障碍，您网站中的 vite 插件 `emulator-proxy.ts` 通过将浏览器需要的端点放在网站自己的源的 `/__emu` 下来清除所有三个障碍：
+
+- 模拟器的 TLS 证书是自签名的，并且每次启动时都是新的，因此无法要求浏览器信任它。开发服务器信任它，浏览器只与开发服务器进行纯 HTTP 通信。
+- 模拟器拒绝任何看起来跨站点的请求，包括对其自己登录页面的顶级导航。通过代理，它们都不会这样做。
+- 其 OpenID Connect 发现文档和登录表单在其自己的源上命名端点，浏览器由于第一个原因无法访问。代理重写它们以指向通过自身，并保持文档的 `issuer` 不变，因为模拟器发出命名 AWS 主机的令牌，OIDC 客户端检查两者是否匹配。
+
+该插件仅由 `emulate` 目标挂载，这是标记开发服务器正在模拟的唯一标志，因此 `serve`、`dev`、`build` 和 `preview` 的行为与没有它时完全相同——包括当您的 shell 中有用于其他内容的模拟器端点时。无论开发服务器绑定什么，它仅响应来自您自己机器的请求。
+
+登出也由代理回答，而不是转发：模拟器自己的 `/logout` 返回 500。它清除会话并将浏览器发送回网站请求的地址，前提是该地址在网站自己的源上。
+
+:::caution[打开目标打印的地址]
+播种的应用客户端和运行时配置都命名 `http://127.0.0.1:<port>`，这是目标打印的内容。如果打开 `http://localhost:<port>`，网站发送的 `redirect_uri` 不是播种的应用客户端允许的，因此 Cognito 在授权步骤拒绝它。
+:::
 
 ## `dev` 目标不使用模拟器
 
@@ -230,7 +278,7 @@ Host: my-bucket.localhost. is not in the cert's altnames: DNS:localhost, IP Addr
 
 - **它不检查 IAM。** 权限的评估方式与 AWS 评估它们的方式不同，因此 AWS 会拒绝的调用在这里可能会成功。您针对模拟器运行的任何内容都不能说明您生成的基础设施的最小权限授予是否正确。只有真正的部署才能做到。
 - **它不运行语言模型。** Amazon Bedrock `Converse` 对每个提示返回相同的文本，并说明这一点，命名模型：`No language model runs in this emulator. <model-id> generated no text for this request. The request carried 1 message(s) and 7 input token(s).` 指向模拟器的代理启动并回答，该通知代替回复。在 1.0.1111 上测量。
-- **网站登录不起作用。** 模拟器的 Amazon Cognito API 创建用户池、客户端和域，`InitiateAuth` 返回有效令牌，但在模拟器 1.0.665 时，它不提供其自己的 OpenID Connect 发现文档宣传的托管 UI。`ts#react-website#auth` 发送浏览器的登录重定向返回 404，因此网站永远不会呈现。
+- **网站登录是模拟的，并不能证明已部署的登录。** 它可以工作——请参阅[网站登录](#website-sign-in)——但在没有 MFA 的池上，而您的基础设施部署的池需要它，并且通过已部署网站没有的开发服务器代理。在这里工作的登录仍然可能在 AWS 上失败。在 1.0.1202 上测量。
 - **不要期望将您的基础设施部署到它。** AWS 声明[对基础设施即代码工具的支持，包括 AWS CloudFormation、Terraform 和 AWS CDK，因服务而异](https://docs.aws.amazon.com/emulator/latest/userguide/fidelity.html#fidelity-terms)，并在每个[版本](https://github.com/aws/aws-emulator/releases)中发布每个服务的保真度分数——检查您的堆栈创建的服务。在 1.0.665 时测量，`cdk bootstrap` 成功，但 `ts#infra` 生成的堆栈无法部署，`terraform apply` 在每个 S3 存储桶失败之前创建了 52 个资源中的 36 个。将 `ts#infra` 和 `terraform#project` 部署到真实账户。
 - **停止时一切都会丢失。** 状态在内存中，没有重置路由，因此 AppConfig 应用程序、表及其项目在停止后消失，包括其空闲超时触发的停止。`emulate` 目标在配置更改时重新发布运行时配置；您手动创建的资源必须再次创建。
 - **每个模拟器一个账户和一个区域。** 要使用多个区域，在不同端口上每个区域运行一个模拟器，并使用 `AWS_EMULATOR_PORT` 将每个目标指向一个。

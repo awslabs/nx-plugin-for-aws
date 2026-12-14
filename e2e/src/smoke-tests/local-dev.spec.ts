@@ -3,9 +3,17 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { createHash, randomBytes } from 'node:crypto';
+import { pipeline } from 'node:stream/promises';
 import { stripVTControlCharacters } from 'node:util';
 import { type ChildProcess, execSync, spawn } from 'child_process';
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import {
+  createReadStream,
+  existsSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'fs';
 import { ensureDirSync } from 'fs-extra';
 import type { MockServer } from 'llm-mock-server';
 import { createConnection } from 'net';
@@ -2180,4 +2188,475 @@ def list_examples_by_category(category: str) -> list[ExampleItem]:
 
     await stopLast();
   });
+});
+
+/**
+ * The React website `emulate` target, driven end to end against AWS Emulator:
+ * generate a website with Cognito authentication and a connected tRPC API, run
+ * the target, and complete the sign-in the browser does — through the website's
+ * own origin only, with the headers a browser sends.
+ *
+ * Nothing here touches AWS, which is the point of the target, so no deploy lane
+ * can cover it instead. What it covers that a unit test cannot: that the
+ * emulator still serves the OIDC and Cognito Identity operations the flow needs,
+ * that the vended dev-server proxy brings them onto the website's own origin,
+ * and that the pool the contributor seeds accepts the password it printed.
+ *
+ * It runs on **Linux only**: the emulator installs as a native package there and
+ * runs in a container everywhere else, which this does not set up.
+ *
+ * The emulator version is **pinned**. AWS releases it many times a day and
+ * behaviour its own fidelity tests do not cover changes between releases, so a
+ * floating version would fail this suite for reasons outside this repository.
+ * Raise `EMULATOR_VERSION` deliberately, and only with this suite passing on it.
+ */
+const EMULATOR_VERSION = '1.0.1202';
+
+/**
+ * That release's RPM per architecture, downloaded and hashed on 2026-12-11.
+ * Raise these with `EMULATOR_VERSION`, never on their own.
+ */
+const EMULATOR_SHA256: Record<string, string> = {
+  x86_64: 'c9c035cf927506151f3f82744c139bfb34a361b3133d514006dc078b4d64509d',
+  aarch64: '27fdc3165deac6d000291b9eec96a1bdf141ae933818e7284a8348b21d31306a',
+};
+// Not the emulator's default 9297, so a developer's own emulator is neither
+// used by this suite nor disturbed by it.
+const EMULATOR_PORT = 9397;
+const EMULATE_WEBSITE_PORT = 4200;
+const EMULATE_API_PORT = 2022;
+
+/** The sign-in line the website's emulator contributor prints. */
+const SEEDED_SIGN_IN = /sign in at (\S+) as (\S+) with password (.+)$/m;
+
+/** Every such line, one per process that ran the contributor. */
+const SEEDED_SIGN_IN_ALL = /sign in at (\S+) as (\S+) with password (.+)$/gm;
+
+/** The runtime config the contributor writes for the browser to read. */
+interface EmulatedCognitoProps {
+  region: string;
+  userPoolId: string;
+  userPoolWebClientId: string;
+  identityPoolId: string;
+  authority: string;
+  identityEndpoint: string;
+}
+
+/**
+ * Unpacks the pinned emulator RPM. `rpm2cpio` needs no root, where installing
+ * the package would — and a CI runner should not be left with it installed.
+ *
+ * Only `LTS/latest` can be downloaded: every versioned path under it answers
+ * 403 (checked for both architectures on 2026-12-11), so the pin is held to by
+ * checking what `latest` turns out to be rather than by asking for it. Both
+ * checks matter — the checksum catches a release that moved, and the binary's
+ * own version catches a checksum raised without the version beside it.
+ *
+ * The unpacked tree is cached beside the test workspace rather than inside it,
+ * because `beforeAll` deletes the workspace on every run.
+ */
+async function installEmulator(): Promise<string> {
+  const arch = process.arch === 'arm64' ? 'aarch64' : 'x86_64';
+  const dir = `${tmpProjPath()}/.aws-emulator-${EMULATOR_VERSION}`;
+  const binary = `${dir}/opt/aws-emulator/bin/aws-emulator`;
+  if (existsSync(binary)) return binary;
+
+  for (const [tool, install] of [
+    ['curl', 'curl'],
+    ['rpm2cpio', 'rpm'],
+    ['cpio', 'cpio'],
+  ]) {
+    try {
+      execSync(`command -v ${tool}`, { stdio: 'ignore' });
+    } catch {
+      throw new Error(
+        `The website-emulate suite unpacks the AWS Emulator RPM, which needs ${tool}. Install the ${install} package on the runner, or run this suite on a host that has it.`,
+      );
+    }
+  }
+
+  rmSync(dir, { force: true, recursive: true });
+  ensureDirSync(dir);
+  const url = `https://downloads.aws.com/aws-emulator/packages/aws-emulator/LTS/latest/aws-emulator-${arch}.rpm`;
+  const rpm = `${dir}/aws-emulator.rpm`;
+  execSync(`curl -fsSLo '${rpm}' '${url}'`, { stdio: 'inherit' });
+
+  const digest = createHash('sha256');
+  await pipeline(createReadStream(rpm), digest);
+  const sha256 = digest.digest('hex');
+  if (sha256 !== EMULATOR_SHA256[arch]) {
+    throw new Error(
+      `${url} is sha256 ${sha256}, not the ${EMULATOR_SHA256[arch]} pinned for ${EMULATOR_VERSION}. AWS has published a newer LTS release. Run this suite against it, then raise EMULATOR_VERSION and the ${arch} entry in EMULATOR_SHA256 together.`,
+    );
+  }
+
+  execSync('rpm2cpio aws-emulator.rpm | cpio -idm', {
+    cwd: dir,
+    stdio: 'inherit',
+  });
+  if (!existsSync(binary)) {
+    throw new Error(`The emulator RPM unpacked without ${binary}`);
+  }
+  const reported = execSync(`'${binary}' --version`, {
+    encoding: 'utf-8',
+  }).trim();
+  if (!reported.includes(EMULATOR_VERSION)) {
+    throw new Error(
+      `${url} installed "${reported}", not the pinned ${EMULATOR_VERSION}, although its checksum matched. Raise EMULATOR_VERSION and EMULATOR_SHA256 together.`,
+    );
+  }
+  return binary;
+}
+
+/** A PKCE verifier and its S256 challenge, as oidc-client-ts generates them. */
+function pkce(): { verifier: string; challenge: string } {
+  const verifier = randomBytes(32).toString('base64url');
+  return {
+    verifier,
+    challenge: createHash('sha256').update(verifier).digest('base64url'),
+  };
+}
+
+/**
+ * Fetch without following redirects, carrying the cookie jar and the headers a
+ * browser sends from the website's own page. The emulator refuses a request
+ * that looks cross-site, so these headers are what the proxy has to strip for
+ * the flow to work at all — sending them here is the test.
+ */
+function browserFetch(
+  url: string,
+  jar: string[],
+  init: RequestInit & { crossSite?: boolean } = {},
+): Promise<Response> {
+  const origin = `http://127.0.0.1:${EMULATE_WEBSITE_PORT}`;
+  const { crossSite, headers, ...rest } = init;
+  return fetch(url, {
+    ...rest,
+    redirect: 'manual',
+    headers: {
+      Origin: origin,
+      Referer: `${origin}/`,
+      'Sec-Fetch-Site': crossSite ? 'cross-site' : 'same-origin',
+      ...(jar.length > 0 ? { Cookie: jar.join('; ') } : {}),
+      ...(headers as Record<string, string>),
+    },
+  });
+}
+
+/** Remembers the session cookie the emulator's sign-in sets. */
+function collectCookies(response: Response, jar: string[]): void {
+  for (const cookie of response.headers.getSetCookie?.() ?? []) {
+    const pair = cookie.split(';')[0];
+    if (pair.includes('=')) jar.push(pair);
+  }
+}
+
+describe('smoke test - website-emulate', { timeout: 30 * 60 * 1000 }, () => {
+  const pkgMgr = 'pnpm';
+  const targetDir = `${tmpProjPath()}/website-emulate-${pkgMgr}`;
+  const runningProcesses: ChildProcess[] = [];
+  let emulator: ChildProcess | undefined;
+  let projectRoot: string;
+
+  // The emulator is a native Linux package; everywhere else it runs in a
+  // container, which this suite does not set up.
+  const itOnLinux = process.platform === 'linux' ? it : it.skip;
+
+  beforeAll(async () => {
+    if (process.platform !== 'linux') return;
+
+    // Before the workspace, so a runner without the unpacking tools or against
+    // a release that has moved fails here with something to act on.
+    const binary = await installEmulator();
+
+    if (existsSync(targetDir))
+      rmSync(targetDir, { force: true, recursive: true });
+    ensureDirSync(targetDir);
+
+    emulator = spawn(
+      binary,
+      [
+        '--telemetry',
+        'off',
+        '--bind',
+        '127.0.0.1',
+        '--port',
+        String(EMULATOR_PORT),
+        '--idle-timeout',
+        '1800',
+      ],
+      { detached: true, stdio: ['ignore', 'pipe', 'pipe'] },
+    );
+    emulator.stdout?.on('data', (d: Buffer) =>
+      process.stdout.write(`[emulator] ${d}`),
+    );
+    emulator.stderr?.on('data', (d: Buffer) =>
+      process.stderr.write(`[emulator] ${d}`),
+    );
+    await waitForPort(EMULATOR_PORT, STARTUP_TIMEOUT_MS);
+
+    projectRoot = await createTestWorkspace(
+      pkgMgr,
+      targetDir,
+      'website-emulate-test',
+      'cdk',
+    );
+    const opts = {
+      cwd: projectRoot,
+      env: { NX_DAEMON: 'false', NODE_OPTIONS: '--max-old-space-size=8192' },
+    };
+
+    await runCLI(
+      `generate @aws/nx-plugin:ts#api --name=my-api --auth=iam --no-interactive`,
+      opts,
+    );
+    await runCLI(
+      `generate @aws/nx-plugin:ts#website --name=website --no-interactive`,
+      opts,
+    );
+    // The contributor that seeds the pool comes with auth, so without this the
+    // target runs the dev server against the emulator and seeds nothing.
+    await runCLI(
+      `generate @aws/nx-plugin:ts#website#auth --project=website --cognitoDomain=website-emulate --no-interactive`,
+      opts,
+    );
+    await runCLI(
+      `generate @aws/nx-plugin:connection --sourceProject=website --targetProject=my-api --no-interactive`,
+      opts,
+    );
+  });
+
+  afterAll(async () => {
+    await Promise.all(runningProcesses.map(killProcess));
+    runningProcesses.length = 0;
+    // Nothing else is attached to this emulator, and it holds no state worth
+    // keeping, so unlike the `emulate` target this suite does stop it.
+    if (emulator) await killProcess(emulator);
+  });
+
+  itOnLinux(
+    'React website - sign in against the emulated pool and take identity-pool credentials',
+    async () => {
+      // One target starts both: the website's `emulate` depends on the API's.
+      const child = startServer(
+        projectRoot,
+        '@website-emulate-test/website:emulate',
+        {
+          AWS_EMULATOR_PORT: String(EMULATOR_PORT),
+        },
+      );
+      runningProcesses.push(child);
+
+      let output = '';
+      child.stdout?.on('data', (d: Buffer) => {
+        output += stripVTControlCharacters(d.toString());
+      });
+
+      await waitForPort(EMULATE_API_PORT, STARTUP_TIMEOUT_MS);
+      await waitForPort(EMULATE_WEBSITE_PORT, STARTUP_TIMEOUT_MS);
+
+      const origin = `http://127.0.0.1:${EMULATE_WEBSITE_PORT}`;
+
+      // 0. The contributor wrote the website's runtime config, because the
+      //    browser cannot read AppConfig where every other namespace goes.
+      const config = (await waitForJson(
+        `${origin}/runtime-config.json`,
+        (body) => !!body?.cognitoProps?.authority,
+      )) as { cognitoProps: EmulatedCognitoProps };
+      const cognito = config.cognitoProps;
+      expect(cognito.authority).toBe(`${origin}/__emu/${cognito.userPoolId}`);
+      expect(cognito.identityEndpoint).toBe(`${origin}/__emu`);
+
+      // The password is printed and written nowhere, so this is also how a
+      // developer gets it.
+      const printed = SEEDED_SIGN_IN.exec(output);
+      expect(
+        printed,
+        `no seeded sign-in line in:\n${output.slice(-3000)}`,
+      ).toBeTruthy();
+      const [, printedOrigin, username, password] = printed!;
+      expect(printedOrigin).toBe(origin);
+
+      // The contributor runs in both processes — the website's target and the
+      // API's — and each prints what it settled on. One pool and one password
+      // across the two is what the lock they take exists for; two of either
+      // means they raced, and the call for credentials below would fail.
+      const seededPools = new Set(
+        [...output.matchAll(/seeded User Pool (\S+),/g)].map(([, id]) => id),
+      );
+      const seededPasswords = new Set(
+        [...output.matchAll(SEEDED_SIGN_IN_ALL)].map(
+          ([, , , secret]) => secret,
+        ),
+      );
+      expect([...seededPools]).toEqual([cognito.userPoolId]);
+      expect([...seededPasswords]).toEqual([password]);
+
+      const jar: string[] = [];
+
+      // 1. Discovery, which the proxy rewrites onto this origin — leaving the
+      //    issuer naming the AWS host, which is what the OIDC client compares
+      //    the id_token's `iss` against.
+      const discovery = (await (
+        await browserFetch(
+          `${cognito.authority}/.well-known/openid-configuration`,
+          jar,
+        )
+      ).json()) as Record<string, string>;
+      expect(discovery.authorization_endpoint).toBe(
+        `${origin}/__emu/oauth2/authorize`,
+      );
+      expect(discovery.token_endpoint).toBe(`${origin}/__emu/oauth2/token`);
+      expect(discovery.issuer).toBe(
+        `https://cognito-idp.${cognito.region}.amazonaws.com/${cognito.userPoolId}`,
+      );
+
+      // 2. The signing keys, through the proxy too.
+      const jwks = (await (
+        await browserFetch(discovery.jwks_uri, jar)
+      ).json()) as {
+        keys: { alg: string }[];
+      };
+      expect(jwks.keys.length).toBeGreaterThan(0);
+
+      // 3. The sign-in redirect, as a top-level navigation. A browser sends
+      //    `Sec-Fetch-Site: cross-site` on it and the emulator refuses that,
+      //    so this step failing means the proxy stopped stripping it.
+      const { verifier, challenge } = pkce();
+      const authorize = new URL(discovery.authorization_endpoint);
+      authorize.search = new URLSearchParams({
+        client_id: cognito.userPoolWebClientId,
+        response_type: 'code',
+        scope: 'email openid profile',
+        redirect_uri: origin,
+        state: 'e2e',
+        code_challenge: challenge,
+        code_challenge_method: 'S256',
+      }).toString();
+      const redirect = await browserFetch(authorize.href, jar, {
+        crossSite: true,
+      });
+      expect(redirect.status).toBe(302);
+      const loginUrl = redirect.headers.get('location')!;
+      expect(loginUrl.startsWith(`${origin}/__emu/`)).toBe(true);
+      collectCookies(redirect, jar);
+
+      // 4. The sign-in page, and the form post the emulator's own HTML would
+      //    have aimed at its own origin had the proxy not rewritten it.
+      const loginPage = await browserFetch(loginUrl, jar);
+      const form = await loginPage.text();
+      collectCookies(loginPage, jar);
+      expect(form).toContain('id="username"');
+      const action = /action="([^"]+)"/.exec(form)?.[1];
+      expect(action?.startsWith(`${origin}/__emu/`)).toBe(true);
+
+      const submitted = await browserFetch(
+        action!.replaceAll('&amp;', '&'),
+        jar,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams({ username, password }).toString(),
+        },
+      );
+      expect(submitted.status).toBe(302);
+      collectCookies(submitted, jar);
+      const code = new URL(
+        submitted.headers.get('location')!,
+        origin,
+      ).searchParams.get('code');
+      expect(code, 'sign-in returned no authorization code').toBeTruthy();
+
+      // 5. The code exchange, with PKCE, as the OIDC client does it.
+      const tokenResponse = await browserFetch(discovery.token_endpoint, jar, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          grant_type: 'authorization_code',
+          client_id: cognito.userPoolWebClientId,
+          code: code!,
+          redirect_uri: origin,
+          code_verifier: verifier,
+        }).toString(),
+      });
+      expect(tokenResponse.status).toBe(200);
+      const tokens = (await tokenResponse.json()) as { id_token: string };
+      expect(tokens.id_token).toBeTruthy();
+      const claims = JSON.parse(
+        Buffer.from(tokens.id_token.split('.')[1], 'base64url').toString(
+          'utf-8',
+        ),
+      ) as { iss: string };
+      expect(claims.iss).toBe(discovery.issuer);
+
+      // 6. The two calls useSigV4 makes for credentials, through the proxy.
+      //    An identity pool with no roles attached refuses the second, so
+      //    reaching credentials proves the contributor wired the role up to
+      //    the pool it chose.
+      const identity = (operation: string, payload: unknown) =>
+        browserFetch(`${cognito.identityEndpoint}/`, jar, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/x-amz-json-1.1',
+            'X-Amz-Target': `AWSCognitoIdentityService.${operation}`,
+          },
+          body: JSON.stringify(payload),
+        });
+      const logins = {
+        [`cognito-idp.${cognito.region}.amazonaws.com/${cognito.userPoolId}`]:
+          tokens.id_token,
+      };
+      const getId = await identity('GetId', {
+        IdentityPoolId: cognito.identityPoolId,
+        Logins: logins,
+      });
+      expect(getId.status).toBe(200);
+      const { IdentityId } = (await getId.json()) as { IdentityId: string };
+      expect(IdentityId).toBeTruthy();
+
+      const forCredentials = await identity('GetCredentialsForIdentity', {
+        IdentityId,
+        Logins: logins,
+      });
+      expect(forCredentials.status).toBe(200);
+      const credentials = (await forCredentials.json()) as {
+        Credentials: {
+          AccessKeyId: string;
+          SecretKey: string;
+          SessionToken: string;
+        };
+      };
+      expect(credentials.Credentials.AccessKeyId).toBeTruthy();
+      expect(credentials.Credentials.SessionToken).toBeTruthy();
+
+      // The local tRPC server verifies no signature, so signing the call
+      // would prove nothing the credentials above do not. That it answers is
+      // what matters: the API's own emulate target started with the website's.
+      const input = encodeURIComponent(JSON.stringify({ message: 'hello' }));
+      const api = await fetch(
+        `http://127.0.0.1:${EMULATE_API_PORT}/echo?input=${input}`,
+      );
+      const body = (await api.json()) as {
+        result: { data: { message: string } };
+      };
+      expect(body.result.data.message).toBe('hello');
+
+      // 7. Sign-out, which the proxy answers itself because the emulator's own
+      //    /logout returns 500, and which must not send the browser off this
+      //    origin.
+      const signedOut = await browserFetch(
+        `${discovery.end_session_endpoint}?client_id=${cognito.userPoolWebClientId}&logout_uri=${encodeURIComponent(origin)}`,
+        jar,
+      );
+      expect(signedOut.status).toBe(302);
+      // A path, so the browser stays on the loopback spelling it opened.
+      expect(signedOut.headers.get('location')).toBe('/');
+
+      const offOrigin = await browserFetch(
+        `${discovery.end_session_endpoint}?logout_uri=${encodeURIComponent('https://example.com/')}`,
+        jar,
+      );
+      expect(offOrigin.headers.get('location')).toBe('/');
+    },
+  );
 });

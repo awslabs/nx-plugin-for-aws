@@ -169,6 +169,33 @@ describe('cognito-auth generator', () => {
     expect(redirectUri('./', '/')).toBe('https://example.com');
   });
 
+  it('should sign in against the authority in runtime config, or the User Pool issuer URL', async () => {
+    tree.write(
+      'packages/test-project/src/main.tsx',
+      `const App = () => <RouterProvider router={router} />;
+      export const Main = () => <App/>;`,
+    );
+    await tsReactWebsiteAuthGenerator(tree, options);
+
+    const component = tree
+      .read('packages/test-project/src/components/CognitoAuth/index.tsx')
+      .toString();
+    const expression =
+      component.match(/authority:([\s\S]+?),\n\s*client_id/)?.[1] ?? '';
+    expect(expression).toContain('cognitoProps.authority');
+    const authority = (cognitoProps: Record<string, string>) =>
+      new Function('cognitoProps', `return (${expression});`)(cognitoProps);
+
+    const userPool = { region: 'us-west-2', userPoolId: 'pool-id' };
+    const issuer = 'https://cognito-idp.us-west-2.amazonaws.com/pool-id';
+    expect(authority(userPool)).toBe(issuer);
+    // An unset override is written as an empty string as readily as omitted
+    expect(authority({ ...userPool, authority: '' })).toBe(issuer);
+    expect(authority({ ...userPool, authority: 'http://localhost:4566' })).toBe(
+      'http://localhost:4566',
+    );
+  });
+
   it('should keep the page the user opened through sign-in', async () => {
     tree.write(
       'packages/test-project/src/main.tsx',

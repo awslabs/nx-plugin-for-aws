@@ -708,6 +708,38 @@ Quando esegui con `dev`, puoi specificare qualsiasi variabile d'ambiente richies
 Nota che i tuoi server API locali verranno eseguiti con le credenziali AWS che hai configurato localmente.
 :::
 
+### Target Emulate
+
+Il target `emulate` avvia lo stesso server di sviluppo di `dev`, con ogni endpoint AWS puntato a [AWS Emulator](https://docs.aws.amazon.com/emulator/latest/userguide/what-is-service.html) sulla tua macchina, e un pool di utenti Cognito inizializzato lì per effettuare l'accesso. Non necessita di distribuzione, credenziali AWS o `runtime-config.json` tuo:
+
+<NxCommands commands={['emulate <my-website>']} />
+
+```
+@my-scope/website: sign in at http://127.0.0.1:4200 as emuuser with password <printed here>
+@my-scope/website: seeded User Pool us-east-1_abc123, app client ..., Identity Pool us-east-1:...
+```
+
+Apri l'indirizzo che stampa e accedi con il nome utente e la password sulla prima riga. La password è nuova ogni volta che l'emulatore si avvia e non viene scritta in alcun file, quindi prendila dall'output del target.
+
+Due cose da sapere prima di usarlo:
+
+- **Scrive il `public/runtime-config.json` del tuo sito web**, sostituendo qualsiasi cosa [`load-runtime-config`](#configurazione-runtime-locale) abbia recuperato per ultimo. Il browser non può leggere AppConfig, che è dove va la configurazione runtime di ogni altro progetto, quindi la metà del sito web deve raggiungerla come file. Esegui nuovamente `load-runtime-config` quando torni a un backend distribuito.
+- **Il pool inizializzato non ha MFA**, mentre il pool di utenti che la tua infrastruttura distribuisce lo richiede. Accedere localmente quindi non dimostra che un accesso distribuito funzioni.
+
+La guida <Link path="guides/aws-emulator">AWS Emulator</Link> copre cosa il target inizializza completamente, cosa l'emulatore non fa e come fermarlo. Affinché `emulate` ti faccia accedere, il tuo sito web necessita dell'<Link path="/guides/react-website-auth">autenticazione Cognito</Link>; senza di essa il target esegue comunque il server di sviluppo contro l'emulatore e non inizializza nulla.
+
+:::note[Apri l'indirizzo che il target stampa]
+L'accesso viene servito dall'origine propria del sito web, quindi l'indirizzo deve corrispondere a quello di cui è stato informato il client app inizializzato: `http://127.0.0.1:<port>`, che è ciò che il target stampa. Aprire invece `http://localhost:<port>` lascia il browser a chiedere a un'origine diversa la configurazione di accesso, e viene rifiutato.
+:::
+
+### Indirizzo di bind
+
+Il server di sviluppo del tuo sito web ascolta su loopback, quindi accetta connessioni solo dalla tua macchina: `localhost` sotto `serve` e `dev`, e `127.0.0.1` sotto `emulate`, che fissa l'indirizzo di cui è stato informato il pool di utenti emulato. Per raggiungerlo da un'altra macchina, una VM o un container, passa `--host 0.0.0.0`, che lo rende raggiungibile da qualsiasi cosa possa raggiungere la tua macchina:
+
+<NxCommands commands={['dev <my-website> --host 0.0.0.0']} />
+
+Sotto `emulate`, il proxy che mette gli endpoint di accesso dell'emulatore sull'origine del tuo sito web risponde comunque alle richieste solo dalla tua macchina, qualunque cosa il server di sviluppo bindi — quindi allargare il bind non mette il tuo emulatore sulla rete.
+
 ## Building
 
 Puoi compilare il tuo sito web utilizzando il target `build`. Questo esegue i target `bundle`, `compile`, `test` e `lint`, effettuando il controllo dei tipi, il bundling, il testing e il linting del tuo sito web.
