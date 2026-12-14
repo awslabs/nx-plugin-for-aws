@@ -259,15 +259,55 @@ export function formatFilesWithBiome(
   tree: Tree,
   filePaths: readonly string[],
 ): void {
-  const files = filePaths
+  const files = readBiomeFormattable(tree, filePaths);
+  if (files.length === 0) return;
+
+  formatWithBiome(tree, files);
+}
+
+/**
+ * Like {@link formatFilesWithBiome}, but leaves alone any file the workspace's
+ * Biome config does not format (`files.includes` or `formatter.includes`), as
+ * the vended `format` target would. For a migration reformatting files the user
+ * owns: a path their config excludes is one they keep in its own shape.
+ */
+export function formatBiomeIncludedFiles(
+  tree: Tree,
+  filePaths: readonly string[],
+): void {
+  const files = readBiomeFormattable(tree, filePaths);
+  if (files.length === 0) return;
+
+  formatWithBiome(tree, files, { onlyIncluded: true });
+}
+
+/** The given files that exist and that Biome formats, with their content. */
+const readBiomeFormattable = (
+  tree: Tree,
+  filePaths: readonly string[],
+): { path: string; content: Buffer | null }[] =>
+  filePaths
     .filter((filePath) =>
       BIOME_FORMATTABLE_EXTENSIONS.has(path.extname(filePath)),
     )
     .filter((filePath) => tree.exists(filePath))
     .map((filePath) => ({ path: filePath, content: tree.read(filePath) }));
-  if (files.length === 0) return;
 
-  formatWithBiome(tree, files);
+/**
+ * The part of Biome's workspace that answers whether a path is ignored.
+ *
+ * shortcut: `@biomejs/js-api` keeps its workspace in a TypeScript-private field
+ * and exposes no ignore check, so it is read from there. If a js-api upgrade
+ * moves it, {@link formatWithBiome} formats nothing rather than everything, and
+ * the `formatBiomeIncludedFiles` spec fails. Upgrade when js-api exposes one.
+ */
+interface BiomeIgnoreCheck {
+  isPathIgnored(params: {
+    projectKey: number;
+    path: string;
+    features: 'format'[];
+    ignoreKind: 'ancestors';
+  }): boolean;
 }
 
 /**
@@ -305,13 +345,33 @@ function readBiomeConfig(tree: Tree): unknown {
 function formatWithBiome(
   tree: Tree,
   files: { path: string; content: Buffer | null }[],
+  options?: { onlyIncluded?: boolean },
 ): void {
   try {
     const biome = new Biome();
     const { projectKey } = biome.openProject();
     biome.applyConfiguration(projectKey, readBiomeConfig(tree));
+    const ignoreCheck = (biome as unknown as { workspace?: BiomeIgnoreCheck })
+      .workspace;
+    if (
+      options?.onlyIncluded &&
+      typeof ignoreCheck?.isPathIgnored !== 'function'
+    ) {
+      return;
+    }
 
     for (const file of files) {
+      if (
+        options?.onlyIncluded &&
+        ignoreCheck?.isPathIgnored({
+          projectKey,
+          path: normalizeTreePath(file.path),
+          features: ['format'],
+          ignoreKind: 'ancestors',
+        })
+      ) {
+        continue;
+      }
       try {
         const { content } = biome.formatContent(
           projectKey,
