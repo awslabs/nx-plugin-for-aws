@@ -34,13 +34,7 @@ export type ModelExport =
  * Empty string is used for models that are not parameters (schemas/properties).
  */
 export type ModelIn =
-  | ''
-  | 'query'
-  | 'path'
-  | 'header'
-  | 'cookie'
-  | 'body'
-  | 'response';
+  '' | 'query' | 'path' | 'header' | 'cookie' | 'body' | 'response';
 
 /**
  * How array/object query & header parameters are serialised on the wire.
