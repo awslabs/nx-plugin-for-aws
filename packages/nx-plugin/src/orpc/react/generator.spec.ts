@@ -4,6 +4,8 @@
  */
 import { type Tree, updateJson } from '@nx/devkit';
 import { beforeEach, describe, expect, it } from 'vitest';
+import { connectionGenerator } from '../../connection/generator.js';
+import { tsReactWebsiteGenerator } from '../../ts/react-website/app/generator.js';
 import { declareDependencies } from '../../utils/declared-dependencies.js';
 import { expectHasMetricTags } from '../../utils/metrics-assertions.js';
 import {
@@ -11,6 +13,7 @@ import {
   sharedConstructsGenerator,
 } from '../../utils/shared-constructs.js';
 import { createTreeUsingTsSolutionSetup } from '../../utils/test.js';
+import { tsOrpcApiGenerator } from '../backend/generator.js';
 import { ORPC_REACT_GENERATOR_INFO, orpcReactGenerator } from './generator.js';
 
 const sharedConstructsDeclaration = declareDependencies()({
@@ -92,6 +95,7 @@ export function Main() {
     expect(provider).toContain('RPCLink');
     expect(provider).toContain('createORPCClient');
     expect(provider).toContain('createTanstackQueryUtils');
+    expect(provider).toContain("path: ['TestApi']");
     expect(provider).toContain(
       'TODO: Add headers required by your custom authorizer',
     );
@@ -218,5 +222,79 @@ root && createRoot(root).render(<App />);
     });
 
     expectHasMetricTags(tree, ORPC_REACT_GENERATOR_INFO.metric);
+  });
+
+  it('should isolate TanStack Query keys when connecting two oRPC APIs to the same website', async () => {
+    const freshTree = createTreeUsingTsSolutionSetup();
+
+    await tsOrpcApiGenerator(freshTree, {
+      name: 'OrdersApi',
+      directory: 'packages',
+      infra: 'rest-lambda',
+      auth: 'iam',
+      iac: 'cdk',
+      preferInstallDependencies: false,
+    });
+    await tsOrpcApiGenerator(freshTree, {
+      name: 'BillingApi',
+      directory: 'packages',
+      infra: 'http-lambda',
+      auth: 'custom',
+      iac: 'cdk',
+      preferInstallDependencies: false,
+    });
+    await tsReactWebsiteGenerator(freshTree, {
+      name: 'web',
+      directory: 'packages',
+      iac: 'cdk',
+      preferInstallDependencies: false,
+    });
+
+    await connectionGenerator(freshTree, {
+      sourceProject: '@proj/web',
+      targetProject: '@proj/orders-api',
+      preferInstallDependencies: false,
+    });
+    await connectionGenerator(freshTree, {
+      sourceProject: '@proj/web',
+      targetProject: '@proj/billing-api',
+      preferInstallDependencies: false,
+    });
+
+    const ordersProvider =
+      freshTree.read(
+        'packages/web/src/components/OrdersApiClientProvider.tsx',
+        'utf-8',
+      ) ?? '';
+    const billingProvider =
+      freshTree.read(
+        'packages/web/src/components/BillingApiClientProvider.tsx',
+        'utf-8',
+      ) ?? '';
+
+    expect(ordersProvider).toContain(
+      `createTanstackQueryUtils(client, {\n      path: ['OrdersApi'],\n    })`,
+    );
+    expect(billingProvider).toContain(
+      `createTanstackQueryUtils(client, {\n      path: ['BillingApi'],\n    })`,
+    );
+    expect(freshTree.exists('packages/web/src/hooks/useOrdersApi.tsx')).toBe(
+      true,
+    );
+    expect(freshTree.exists('packages/web/src/hooks/useBillingApi.tsx')).toBe(
+      true,
+    );
+
+    const mainTsx = freshTree.read('packages/web/src/main.tsx', 'utf-8') ?? '';
+    expect(mainTsx).toContain('<OrdersApiClientProvider>');
+    expect(mainTsx).toContain('<BillingApiClientProvider>');
+    expect(mainTsx).toContain('const ordersApi = useOrdersApi()');
+    expect(mainTsx).toContain('const billingApi = useBillingApi()');
+
+    const webPkg = JSON.parse(
+      freshTree.read('packages/web/package.json', 'utf-8') ?? '{}',
+    );
+    expect(webPkg.dependencies['@proj/orders-api']).toBe('workspace:*');
+    expect(webPkg.dependencies['@proj/billing-api']).toBe('workspace:*');
   });
 });

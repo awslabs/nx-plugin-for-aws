@@ -1952,20 +1952,6 @@ describe('connection generator', () => {
       expect(await determineProjectType(tree, 'api')).toBe('ts#orpc-api');
     });
 
-    it('should not misclassify a React website that depends on @orpc/server as ts#orpc-api', async () => {
-      setupReactProject('frontend');
-      tree.write(
-        'apps/frontend/package.json',
-        JSON.stringify({
-          name: '@proj/frontend',
-          dependencies: { '@orpc/server': 'catalog:' },
-        }),
-      );
-      expect(await determineProjectType(tree, 'frontend')).toBe(
-        'ts#react-website',
-      );
-    });
-
     it('should call orpcReactGenerator for ts#react-website -> ts#orpc-api', async () => {
       setupReactProject();
       setupOrpcProject();

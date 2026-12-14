@@ -9,7 +9,12 @@ import {
   type Tree,
   updateProjectConfiguration,
 } from '@nx/devkit';
-import tsProjectGenerator from '../../ts/lib/generator.js';
+import {
+  addTsApiLambdaBundleTargets,
+  configureTsApiServeTargets,
+  ensureTsApiBackendProject,
+  generateTsApiCustomAuthorizer,
+} from '../../ts/api/backend-helpers.js';
 import { addTsDependencies } from '../../utils/add-dependencies.js';
 import {
   API_CONSTRUCTS_DEPENDENCIES,
@@ -17,10 +22,7 @@ import {
   addApiGatewayInfra,
 } from '../../utils/api-constructs/api-constructs.js';
 import { addOrpcOperationsMetadataTarget } from '../../utils/api-constructs/orpc-operations-metadata.js';
-import {
-  addTypeScriptBundleTarget,
-  BUNDLE_DEPENDENCIES,
-} from '../../utils/bundle/bundle.js';
+import { BUNDLE_DEPENDENCIES } from '../../utils/bundle/bundle.js';
 import {
   declareDependencies,
   ownedElsewhere,
@@ -30,14 +32,10 @@ import { resolveIac } from '../../utils/iac.js';
 import { installDependencies } from '../../utils/install.js';
 import { addGeneratorMetricsIfApplicable } from '../../utils/metrics.js';
 import { esmVars, isEsmWorkspace } from '../../utils/module-format.js';
-import { kebabCase, toClassName } from '../../utils/names.js';
-import { getNpmScopePrefix } from '../../utils/npm-scope.js';
 import {
-  addArtifactDependencyToTargets,
   addGeneratorMetadata,
   getGeneratorInfo,
   type NxGeneratorInfo,
-  readProjectConfigurationUnqualified,
 } from '../../utils/nx.js';
 import { assertSupportedNxVersion } from '../../utils/nx-version.js';
 import { sortObjectKeys } from '../../utils/object.js';
@@ -94,15 +92,6 @@ export const ORPC_BACKEND_GENERATOR_INFO: NxGeneratorInfo = getGeneratorInfo(
   import.meta.filename,
 );
 
-const VALID_ORPC_INTEGRATION_PERMUTATIONS = new Set([
-  'rest-lambda::isolated',
-  'rest-lambda::shared',
-  'http-lambda::isolated',
-  'http-lambda::shared',
-  'none::isolated',
-  'none::shared',
-]);
-
 export async function tsOrpcApiGenerator(
   tree: Tree,
   options: TsOrpcApiGeneratorSchema,
@@ -119,44 +108,14 @@ export async function tsOrpcApiGenerator(
   const iac =
     options.infra !== 'none' ? await resolveIac(tree, options.iac) : undefined;
 
-  if (options.infra !== 'none') {
-    validateOrpcInfraAndIntegrationPatternCombination(options);
-  }
-
-  const apiNamespace = getNpmScopePrefix(tree);
-  const apiNameKebabCase = kebabCase(options.name);
-  const apiNameClassName = toClassName(options.name);
-
-  const backendName = apiNameKebabCase;
-  const backendProjectName = `${apiNamespace}${backendName}`;
-
-  let projectExists: boolean;
-  try {
-    readProjectConfigurationUnqualified(tree, backendProjectName);
-    projectExists = true;
-  } catch {
-    projectExists = false;
-  }
-
-  if (!projectExists) {
-    await tsProjectGenerator(tree, {
-      name: backendName,
-      directory: options.directory,
-      subDirectory: options.subDirectory,
-      preferInstallDependencies: false,
-    });
-  }
-
-  const projectConfig = readProjectConfigurationUnqualified(
-    tree,
+  const {
+    apiNameKebabCase,
+    apiNameClassName,
+    backendName,
     backendProjectName,
-  );
-  const backendRoot = projectConfig.root;
-
-  if (!projectExists) {
-    // Clear the placeholder barrel from ts#project so the API's own is written.
-    tree.delete(joinPathFragments(backendRoot, 'src', 'index.ts'));
-  }
+    projectConfig,
+    backendRoot,
+  } = await ensureTsApiBackendProject(tree, options);
 
   const port = assignPort(tree, projectConfig, 2022);
 
@@ -227,52 +186,14 @@ export async function tsOrpcApiGenerator(
     ...metadata,
   } as unknown;
 
-  projectConfig.targets.serve = {
-    executor: 'nx:run-commands',
-    continuous: true,
-    options: {
-      commands: ['tsx --watch src/local-server.ts'],
-      cwd: '{projectRoot}',
-    },
-  };
-
-  projectConfig.targets['dev'] = {
-    ...projectConfig.targets['dev'],
-    ...projectConfig.targets.serve,
-    options: {
-      ...projectConfig.targets.serve.options,
-      env: {
-        ...projectConfig.targets.serve.options.env,
-        LOCAL_DEV: 'true',
-      },
-    },
-  };
+  configureTsApiServeTargets(projectConfig);
 
   if (options.infra !== 'none') {
-    await addTypeScriptBundleTarget(
+    await addTsApiLambdaBundleTargets(
       tree,
-      projectConfig,
-      {
-        targetFilePath: 'src/handler.ts',
-        external: [/@aws-sdk\/.*/], // lambda runtime provides aws sdk
-      },
+      { projectConfig, infra: options.infra, auth: options.auth },
       DEPENDENCIES,
     );
-
-    if (options.auth === 'custom') {
-      await addTypeScriptBundleTarget(
-        tree,
-        projectConfig,
-        {
-          targetFilePath: 'src/authorizer.ts',
-          bundleOutputDir: 'authorizer',
-          external: [/@aws-sdk\/.*/],
-        },
-        DEPENDENCIES,
-      );
-    }
-
-    addArtifactDependencyToTargets(projectConfig, 'bundle');
 
     // Terraform defines one Lambda function per operation from a generated
     // metadata file; CDK derives the same information from the router's types.
@@ -302,29 +223,11 @@ export async function tsOrpcApiGenerator(
 
   tree.delete(joinPathFragments(backendRoot, 'src', 'lib'));
 
-  if (options.infra !== 'none' && options.auth === 'custom') {
-    // Both HTTP API variants take the HTTP API authorizer event and response.
-    const authorizerType = options.infra === 'rest-lambda' ? 'rest' : 'http';
-    generateFiles(
-      tree,
-      joinPathFragments(
-        import.meta.dirname,
-        '..',
-        '..',
-        'utils',
-        'api-constructs',
-        'files',
-        'cdk',
-        'authorizer',
-        authorizerType,
-      ),
-      joinPathFragments(backendRoot, 'src'),
-      {},
-      {
-        overwriteStrategy: OverwriteStrategy.KeepExisting,
-      },
-    );
-  }
+  generateTsApiCustomAuthorizer(tree, {
+    backendRoot,
+    infra: options.infra,
+    auth: options.auth,
+  });
 
   addTsDependencies(tree, DEPENDENCIES, {
     metadata,
@@ -345,19 +248,6 @@ export async function tsOrpcApiGenerator(
       languages: ['typescript'],
     });
 }
-
-const validateOrpcInfraAndIntegrationPatternCombination = (
-  options: TsOrpcApiGeneratorSchema,
-) => {
-  const integrationPattern = getIntegrationPattern(options);
-  const permutation = `${options.infra}::${integrationPattern}`;
-
-  if (!VALID_ORPC_INTEGRATION_PERMUTATIONS.has(permutation)) {
-    throw new Error(
-      `Invalid oRPC infra/integrationPattern combination: ${options.infra} + ${integrationPattern}.`,
-    );
-  }
-};
 
 const getIntegrationPattern = (
   options: TsOrpcApiGeneratorSchema,

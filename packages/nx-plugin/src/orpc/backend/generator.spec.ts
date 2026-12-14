@@ -3,7 +3,6 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 import { readProjectConfiguration, type Tree, updateJson } from '@nx/devkit';
-import { vi } from 'vitest';
 import { expectHasMetricTags } from '../../utils/metrics-assertions.js';
 import { createTreeUsingTsSolutionSetup } from '../../utils/test.js';
 import {
@@ -390,6 +389,5 @@ describe('orpc backend generator', () => {
       tree.read('apps/api-two/src/local-server.ts', 'utf-8') ?? '';
     expect(oneServer).toContain('2022');
     expect(twoServer).toContain('2023');
-    expect(vi.isMockFunction).toBeDefined();
   });
 });
