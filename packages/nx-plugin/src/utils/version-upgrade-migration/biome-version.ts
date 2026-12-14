@@ -30,6 +30,9 @@ const allowsOnlyAtLeast = (specifier: unknown, min: string): boolean => {
  * The check takes the lowest version the declared range (or the catalog entry
  * it references) allows, then the version the sync will move Biome to. A tag,
  * alias or missing declaration counts only when the sync moves it.
+ *
+ * Shared by released migrations (`v1.3.1`) as well as `latest/` ones: a change
+ * here changes what a shipped migration does, so keep both specs passing.
  */
 export const runsBiomeAtLeastAfterMigrate = async (
   tree: Tree,

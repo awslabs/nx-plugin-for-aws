@@ -267,18 +267,24 @@ export function formatFilesWithBiome(
 
 /**
  * Like {@link formatFilesWithBiome}, but leaves alone any file the workspace's
- * Biome config does not format (`files.includes` or `formatter.includes`), as
- * the vended `format` target would. For a migration reformatting files the user
- * owns: a path their config excludes is one they keep in its own shape.
+ * Biome config does not format, as the vended `format` target would: paths
+ * `files.includes` or `formatter.includes` exclude, and paths where the
+ * formatter is turned off (`formatter.enabled: false`, per language, or in an
+ * `overrides` entry). For a migration reformatting files the user owns: a path
+ * their config does not format is one they keep in its own shape.
+ *
+ * Returns the paths it wrote, or `undefined` when Biome could not say which
+ * files its config formats. Then files may be left unformatted, so the caller
+ * should tell the user to run `biome format` themselves.
  */
 export function formatBiomeIncludedFiles(
   tree: Tree,
   filePaths: readonly string[],
-): void {
+): string[] | undefined {
   const files = readBiomeFormattable(tree, filePaths);
-  if (files.length === 0) return;
+  if (files.length === 0) return [];
 
-  formatWithBiome(tree, files, { onlyIncluded: true });
+  return formatWithBiome(tree, files, { onlyIncluded: true });
 }
 
 /** The given files that exist and that Biome formats, with their content. */
@@ -294,20 +300,24 @@ const readBiomeFormattable = (
     .map((filePath) => ({ path: filePath, content: tree.read(filePath) }));
 
 /**
- * The part of Biome's workspace that answers whether a path is ignored.
+ * The part of Biome's workspace that answers whether its config formats a path.
+ *
+ * `format` is `'supported'` only when the path is included and the formatter is
+ * on for it; otherwise `'ignored'`, `'featureNotEnabled'` and the like.
  *
  * shortcut: `@biomejs/js-api` keeps its workspace in a TypeScript-private field
- * and exposes no ignore check, so it is read from there. If a js-api upgrade
- * moves it, {@link formatWithBiome} formats nothing rather than everything, and
- * the `formatBiomeIncludedFiles` spec fails. Upgrade when js-api exposes one.
+ * and exposes no such check, so it is read from there. If a js-api upgrade
+ * moves it, {@link formatWithBiome} formats nothing rather than everything and
+ * returns `undefined`, and the `biome-2-6-11-union-format` migration spec
+ * fails. Upgrade when js-api exposes one.
  */
-interface BiomeIgnoreCheck {
-  isPathIgnored(params: {
+interface BiomeFormatCheck {
+  fileFeatures(params: {
     projectKey: number;
     path: string;
     features: 'format'[];
     ignoreKind: 'ancestors';
-  }): boolean;
+  }): { featuresSupported: { format?: string } };
 }
 
 /**
@@ -341,34 +351,41 @@ function readBiomeConfig(tree: Tree): unknown {
  * ~0.5ms per file. Output was verified byte-identical across the plugin's whole
  * source tree, except that the CLI corrupts control characters passed through
  * stdin (a NUL in a template literal) where formatting in-process preserves them.
+ *
+ * Returns the paths written, or `undefined` when Biome failed before the batch
+ * finished, or when `onlyIncluded` is set and Biome cannot say which files its
+ * config formats.
  */
 function formatWithBiome(
   tree: Tree,
   files: { path: string; content: Buffer | null }[],
   options?: { onlyIncluded?: boolean },
-): void {
+): string[] | undefined {
+  const written: string[] = [];
   try {
     const biome = new Biome();
     const { projectKey } = biome.openProject();
     biome.applyConfiguration(projectKey, readBiomeConfig(tree));
-    const ignoreCheck = (biome as unknown as { workspace?: BiomeIgnoreCheck })
+    const formatCheck = (biome as unknown as { workspace?: BiomeFormatCheck })
       .workspace;
     if (
       options?.onlyIncluded &&
-      typeof ignoreCheck?.isPathIgnored !== 'function'
+      typeof formatCheck?.fileFeatures !== 'function'
     ) {
-      return;
+      return undefined;
     }
 
     for (const file of files) {
+      // Outside the per-file `try`: a check that throws (say, a renamed param)
+      // throws for every file, and must report `undefined`, not skip them all.
       if (
         options?.onlyIncluded &&
-        ignoreCheck?.isPathIgnored({
+        formatCheck?.fileFeatures({
           projectKey,
           path: normalizeTreePath(file.path),
           features: ['format'],
           ignoreKind: 'ancestors',
-        })
+        }).featuresSupported.format !== 'supported'
       ) {
         continue;
       }
@@ -379,13 +396,16 @@ function formatWithBiome(
           { filePath: file.path },
         );
         tree.write(file.path, content);
+        written.push(file.path);
       } catch {
         // Leave individual files that fail to format untouched
       }
     }
   } catch {
     // Silently skip formatting failures
+    return undefined;
   }
+  return written;
 }
 
 /**

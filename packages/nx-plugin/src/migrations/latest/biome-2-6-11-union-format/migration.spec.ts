@@ -2,6 +2,7 @@
  * Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
  * SPDX-License-Identifier: Apache-2.0
  */
+import { Biome } from '@biomejs/js-api/nodejs';
 import { type Tree, updateJson } from '@nx/devkit';
 import { AWS_NX_PLUGIN_CONFIG_FILE_NAME } from '../../../utils/config/utils.js';
 import {
@@ -64,6 +65,10 @@ describe('biome-2-6-11-union-format migration', () => {
     tree = createTreeUsingTsSolutionSetup();
     givenRootBiome(tree, VENDED_BIOME);
     await formatFilesInSubtree(tree);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
   });
 
   it('should put a union that fits after `=` on one line', async () => {
@@ -140,6 +145,63 @@ describe('biome-2-6-11-union-format migration', () => {
 
     expect(read(tree, 'packages/a/src/legacy/types.ts')).toBe(OLD_UNION);
     expect(read(tree, SOURCE)).toBe(NEW_UNION);
+  });
+
+  it('should change nothing when the formatter is turned off', async () => {
+    tree.write(
+      'biome.json',
+      JSON.stringify({
+        ...getDefaultBiomeConfig(tree),
+        formatter: { ...getDefaultBiomeConfig(tree).formatter, enabled: false },
+      }),
+    );
+    tree.write(SOURCE, OLD_UNION);
+
+    const result = await migration(tree);
+
+    expect(read(tree, SOURCE)).toBe(OLD_UNION);
+    expect(result.nextSteps).toEqual([]);
+  });
+
+  it('should leave a folder alone whose override turns the formatter off', async () => {
+    const config = getDefaultBiomeConfig(tree) as { overrides?: unknown[] };
+    tree.write(
+      'biome.json',
+      JSON.stringify({
+        ...config,
+        overrides: [
+          ...(config.overrides ?? []),
+          { includes: ['**/legacy/**'], formatter: { enabled: false } },
+        ],
+      }),
+    );
+    tree.write('packages/a/src/legacy/types.ts', OLD_UNION);
+    tree.write(SOURCE, OLD_UNION);
+
+    const result = await migration(tree);
+
+    expect(read(tree, 'packages/a/src/legacy/types.ts')).toBe(OLD_UNION);
+    expect(read(tree, SOURCE)).toBe(NEW_UNION);
+    expect(result.nextSteps).toEqual([]);
+  });
+
+  it('should tell the user to format when Biome cannot check its config', async () => {
+    // Stands in for a js-api upgrade that moves the private workspace.
+    const applyConfiguration = Biome.prototype.applyConfiguration;
+    vi.spyOn(Biome.prototype, 'applyConfiguration').mockImplementation(
+      function (this: Biome, ...args) {
+        applyConfiguration.apply(this, args);
+        (this as unknown as { workspace: unknown }).workspace = {};
+      },
+    );
+    tree.write(SOURCE, OLD_UNION);
+
+    const result = await migration(tree);
+
+    expect(read(tree, SOURCE)).toBe(OLD_UNION);
+    expect(result.nextSteps).toHaveLength(1);
+    expect(result.nextSteps?.[0]).toContain('could not check');
+    expect(result.nextSteps?.[0]).toContain('biome format --write');
   });
 
   it('should leave a workspace without a biome config alone', async () => {
