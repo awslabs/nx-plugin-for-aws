@@ -133,6 +133,17 @@ const seedApi = (tree: Tree, emulate = true): void => {
   });
 };
 
+/** Every file in the tree with its content, to compare two runs by. */
+const readAll = (tree: Tree, dir = ''): Record<string, string | null> =>
+  tree.isFile(dir)
+    ? { [dir]: tree.read(dir, 'utf-8') }
+    : Object.assign(
+        {},
+        ...tree
+          .children(dir)
+          .map((child) => readAll(tree, dir ? `${dir}/${child}` : child)),
+      );
+
 const emulateTarget = (tree: Tree) =>
   readProjectConfiguration(tree, '@proj/website').targets?.emulate;
 
@@ -429,6 +440,50 @@ describe('add-react-website-emulate-target migration', () => {
       const { nextSteps } = await overrides(tree);
       return nextSteps ?? [];
     };
+
+    // `nx migrate` runs the two migrations by name when one commit added
+    // both, so this one runs first (#1406 on main, run 49313540511).
+    it('should add the target on the first run when it runs before the overrides', async () => {
+      await seedWebsite(tree);
+      for (const [path, content] of Object.entries(GENERATED)) {
+        tree.write(path, content);
+      }
+      const overrides = await importMigration(
+        'website-auth-endpoint-overrides',
+      );
+
+      const { nextSteps } = await migration(tree);
+      expect(await overrides(tree)).toEqual({ nextSteps: [] });
+
+      expect(nextSteps).toEqual([]);
+      expect(emulateTarget(tree)?.options?.command).toBe(EMULATE_COMMAND);
+      expect(tree.exists(CONTRIBUTOR)).toBe(true);
+      expect(tree.read(COGNITO_AUTH, 'utf-8')).toContain(
+        'cognitoProps.authority',
+      );
+      expect(tree.read(USE_SIGV4, 'utf-8')).toContain(
+        'cognitoProps.identityEndpoint',
+      );
+    });
+
+    it('should change nothing when both migrations run a second time', async () => {
+      await seedWebsite(tree);
+      for (const [path, content] of Object.entries(GENERATED)) {
+        tree.write(path, content);
+      }
+      const overrides = await importMigration(
+        'website-auth-endpoint-overrides',
+      );
+      await migration(tree);
+      await overrides(tree);
+      const first = readAll(tree);
+
+      const { nextSteps } = await migration(tree);
+      await overrides(tree);
+
+      expect(nextSteps).toEqual([]);
+      expect(readAll(tree)).toEqual(first);
+    });
 
     it('should add the target when both files took the edit', async () => {
       const reported = await seedThroughOverrides(GENERATED);

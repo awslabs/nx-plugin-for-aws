@@ -23,6 +23,7 @@ import {
   addWebsiteCognitoContributor,
   WEBSITE_COGNITO_CONTRIBUTOR_DEPENDENCIES,
 } from '../../../ts/react-website/cognito-auth/emulator-contributor.js';
+import { applyAuthEndpointOverrides } from '../../../ts/react-website/cognito-auth/endpoint-overrides.js';
 import { addTsDependencies } from '../../../utils/add-dependencies.js';
 import { matchGritQL } from '../../../utils/ast.js';
 import { declareDependencies } from '../../../utils/declared-dependencies.js';
@@ -126,10 +127,10 @@ const WEBSITE_EMULATE_ENV = { AWS_EMULATOR_DEV_PROXY: '1' };
 
 /**
  * The two files `website-auth-endpoint-overrides` edits, with the GritQL that
- * matches the shape it leaves. That migration runs before this one in the same
- * release, and a file it could not edit still signs in against the regional
- * Cognito endpoints — so nothing in it would read the emulated ones this
- * target's contributor seeds.
+ * matches the shape it leaves. This migration applies the same edits first
+ * (see `migration` below), and a file they could not edit still signs in
+ * against the regional Cognito endpoints — so nothing in it would read the
+ * emulated ones this target's contributor seeds.
  */
 const AUTH_OVERRIDE_FILES = [
   {
@@ -225,6 +226,15 @@ export default async function migration(
   tree: Tree,
 ): Promise<MigrationReturnObject> {
   const nextSteps: string[] = [];
+
+  // The same edits `website-auth-endpoint-overrides` makes, applied here
+  // too because nothing fixes which of the two runs first: they shipped in
+  // one commit, so `nx migrate` orders them by name and runs this one first.
+  // Without this, a first run skipped every website with auth and a re-run
+  // added the target, so migrating twice changed the workspace. The edits
+  // are idempotent, and that migration reports the files they could not
+  // reach, so its next steps are not repeated here.
+  await applyAuthEndpointOverrides(tree);
 
   for (const [projectName, project] of getProjects(tree)) {
     const metadata = project.metadata as
