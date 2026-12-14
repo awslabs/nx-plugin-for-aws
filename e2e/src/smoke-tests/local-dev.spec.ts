@@ -2255,7 +2255,8 @@ interface EmulatedCognitoProps {
  * The unpacked tree is cached beside the test workspace rather than inside it,
  * because `beforeAll` deletes the workspace on every run. CI restores that
  * directory with `actions/cache`, keyed on the version and this sha256, so a
- * cache hit is the pinned build even after `LTS/latest` has moved on.
+ * cache hit is the pinned build even after `LTS/latest` has moved on. The RPM
+ * is deleted once unpacked so the cache holds only the tree.
  */
 async function installEmulator(): Promise<string> {
   const arch = process.arch === 'arm64' ? 'aarch64' : 'x86_64';
@@ -2296,6 +2297,8 @@ async function installEmulator(): Promise<string> {
     cwd: dir,
     stdio: 'inherit',
   });
+  // Nothing reads the RPM again, and leaving it would double the CI cache entry.
+  rmSync(rpm, { force: true });
   if (!existsSync(binary)) {
     throw new Error(`The emulator RPM unpacked without ${binary}`);
   }
