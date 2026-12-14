@@ -2210,15 +2210,15 @@ def list_examples_by_category(category: str) -> list[ExampleItem]:
  * floating version would fail this suite for reasons outside this repository.
  * Raise `EMULATOR_VERSION` deliberately, and only with this suite passing on it.
  */
-const EMULATOR_VERSION = '1.0.1202';
+const EMULATOR_VERSION = '1.0.1234';
 
 /**
- * That release's RPM per architecture, downloaded and hashed on 2026-12-11.
+ * That release's RPM per architecture, downloaded and hashed on 2026-12-14.
  * Raise these with `EMULATOR_VERSION`, never on their own.
  */
 const EMULATOR_SHA256: Record<string, string> = {
-  x86_64: 'c9c035cf927506151f3f82744c139bfb34a361b3133d514006dc078b4d64509d',
-  aarch64: '27fdc3165deac6d000291b9eec96a1bdf141ae933818e7284a8348b21d31306a',
+  x86_64: '47ed3c1320016cb2dc1925b2e4c10bac871a93bc5187ba3cf835745178536b06',
+  aarch64: 'ffe6c98af3b80786009e7ff177e92fdcaa50037247b8d0cc0d2b391ea202d84a',
 };
 // Not the emulator's default 9297, so a developer's own emulator is neither
 // used by this suite nor disturbed by it.
@@ -2253,7 +2253,9 @@ interface EmulatedCognitoProps {
  * own version catches a checksum raised without the version beside it.
  *
  * The unpacked tree is cached beside the test workspace rather than inside it,
- * because `beforeAll` deletes the workspace on every run.
+ * because `beforeAll` deletes the workspace on every run. CI restores that
+ * directory with `actions/cache`, keyed on the version and this sha256, so a
+ * cache hit is the pinned build even after `LTS/latest` has moved on.
  */
 async function installEmulator(): Promise<string> {
   const arch = process.arch === 'arm64' ? 'aarch64' : 'x86_64';
