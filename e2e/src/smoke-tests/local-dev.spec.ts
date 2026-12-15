@@ -2625,9 +2625,14 @@ describe('smoke test - website-emulate', { timeout: 30 * 60 * 1000 }, () => {
 
       const jar: string[] = [];
 
-      // 1. Discovery, which the proxy rewrites onto this origin — leaving the
-      //    issuer naming the AWS host, which is what the OIDC client compares
-      //    the id_token's `iss` against.
+      // 1. Discovery, which the proxy rewrites onto this origin. Up to 1.0.1241
+      //    the emulator's issuer named the AWS host, which the proxy leaves
+      //    alone; from 1.0.1245 it names the address the emulator is served
+      //    at, which the proxy rewrites like every other mention of it.
+      //    oidc-client-ts does not compare the issuer with the id_token's
+      //    `iss`, so sign-in works either way; step 5 pins how the two relate.
+      const awsIssuer = `https://cognito-idp.${cognito.region}.amazonaws.com/${cognito.userPoolId}`;
+      const emulatorIssuer = `https://127.0.0.1:${EMULATOR_PORT}/${cognito.userPoolId}`;
       const discovery = (await (
         await browserFetch(
           `${cognito.authority}/.well-known/openid-configuration`,
@@ -2638,9 +2643,7 @@ describe('smoke test - website-emulate', { timeout: 30 * 60 * 1000 }, () => {
         `${origin}/__emu/oauth2/authorize`,
       );
       expect(discovery.token_endpoint).toBe(`${origin}/__emu/oauth2/token`);
-      expect(discovery.issuer).toBe(
-        `https://cognito-idp.${cognito.region}.amazonaws.com/${cognito.userPoolId}`,
-      );
+      expect([awsIssuer, cognito.authority]).toContain(discovery.issuer);
 
       // 2. The signing keys, through the proxy too.
       const jwks = (await (
@@ -2718,7 +2721,16 @@ describe('smoke test - website-emulate', { timeout: 30 * 60 * 1000 }, () => {
           'utf-8',
         ),
       ) as { iss: string };
-      expect(claims.iss).toBe(discovery.issuer);
+      // The id_token is signed, so the proxy cannot rewrite its `iss`: it is
+      // the issuer as the emulator announced it, which the discovery document
+      // carries with only the emulator's origin moved onto this one.
+      expect([awsIssuer, emulatorIssuer]).toContain(claims.iss);
+      expect(discovery.issuer).toBe(
+        claims.iss.replace(
+          `https://127.0.0.1:${EMULATOR_PORT}`,
+          `${origin}/__emu`,
+        ),
+      );
 
       // 6. The two calls useSigV4 makes for credentials, through the proxy.
       //    An identity pool with no roles attached refuses the second, so
