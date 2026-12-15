@@ -2,7 +2,7 @@
  * Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
  * SPDX-License-Identifier: Apache-2.0
  */
-import type { Tree } from '@nx/devkit';
+import type { ProjectConfiguration, Tree } from '@nx/devkit';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { tsOrpcApiGenerator } from '../../orpc/backend/generator.js';
 import { tsTrpcApiGenerator } from '../../trpc/backend/generator.js';
@@ -41,7 +41,11 @@ describe('shared ts#api backend helpers', () => {
   });
 
   it('configures serve and dev targets for both standard and container entry points', () => {
-    const project = { name: 'api', root: 'packages/api', targets: {} };
+    const project: ProjectConfiguration = {
+      name: 'api',
+      root: 'packages/api',
+      targets: {},
+    };
     configureTsApiServeTargets(project);
     expect(project.targets?.serve).toMatchObject({
       continuous: true,

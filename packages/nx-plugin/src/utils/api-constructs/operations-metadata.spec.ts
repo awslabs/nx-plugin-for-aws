@@ -4,6 +4,7 @@
  */
 import {
   addProjectConfiguration,
+  type ProjectConfiguration,
   readProjectConfiguration,
   type Tree,
 } from '@nx/devkit';
@@ -27,7 +28,7 @@ describe('shared router operations metadata helper', () => {
   });
 
   const setupBackendProject = (dir: string, name: string) => {
-    const project = {
+    const project: ProjectConfiguration = {
       name,
       root: `packages/${dir}`,
       sourceRoot: `packages/${dir}/src`,

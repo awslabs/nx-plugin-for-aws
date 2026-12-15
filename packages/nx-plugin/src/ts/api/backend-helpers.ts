@@ -32,7 +32,6 @@ export interface EnsureTsApiBackendProjectOptions {
 }
 
 export interface EnsuredTsApiBackendProject {
-  readonly apiNamespace: string;
   readonly apiNameKebabCase: string;
   readonly apiNameClassName: string;
   readonly backendName: string;
@@ -87,7 +86,6 @@ export const ensureTsApiBackendProject = async (
   }
 
   return {
-    apiNamespace,
     apiNameKebabCase,
     apiNameClassName,
     backendName,

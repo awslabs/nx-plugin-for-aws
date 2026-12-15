@@ -130,24 +130,44 @@ export function Main() {
     ]);
   });
 
-  it('skips router context and warns for reserved API name "Auth" on both tRPC and oRPC', async () => {
-    const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {});
-    try {
-      addApi('orpc-auth-api', 'Auth', 'orpc', 2022, 'custom');
+  it.each([
+    { framework: 'trpc' as const, queryPkg: '@trpc/tanstack-react-query' },
+    { framework: 'orpc' as const, queryPkg: '@orpc/tanstack-query' },
+  ])(
+    'skips router context and warns for reserved API name "Auth" on $framework',
+    async ({ framework, queryPkg }) => {
+      const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+      try {
+        addApi(`${framework}-auth-api`, 'Auth', framework, 2022, 'custom');
 
-      await orpcReactGenerator(tree, {
-        frontendProjectName: 'frontend',
-        backendProjectName: 'orpc-auth-api',
-      });
+        if (framework === 'trpc') {
+          await trpcReactGenerator(tree, {
+            frontendProjectName: 'frontend',
+            backendProjectName: `${framework}-auth-api`,
+          });
+        } else {
+          await orpcReactGenerator(tree, {
+            frontendProjectName: 'frontend',
+            backendProjectName: `${framework}-auth-api`,
+          });
+        }
 
-      expect(warnSpy).toHaveBeenCalledWith(
-        expect.stringContaining('The API name "Auth" clashes with "useAuth"'),
-      );
-      const main = tree.read('apps/frontend/src/main.tsx', 'utf-8') ?? '';
-      expect(main).toContain('<AuthClientProvider>');
-      expect(main).not.toContain('const auth = useAuth()');
-    } finally {
-      warnSpy.mockRestore();
-    }
-  });
+        expect(warnSpy).toHaveBeenCalledWith(
+          expect.stringContaining('The API name "Auth" clashes with "useAuth"'),
+        );
+        const main = tree.read('apps/frontend/src/main.tsx', 'utf-8') ?? '';
+        expect(main).toContain('<AuthClientProvider>');
+        expect(main).not.toContain('const auth = useAuth()');
+
+        const provider =
+          tree.read(
+            'apps/frontend/src/components/AuthClientProvider.tsx',
+            'utf-8',
+          ) ?? '';
+        expect(provider).toContain(queryPkg);
+      } finally {
+        warnSpy.mockRestore();
+      }
+    },
+  );
 });
