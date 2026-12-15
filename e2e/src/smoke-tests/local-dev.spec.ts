@@ -2205,21 +2205,12 @@ def list_examples_by_category(category: str) -> list[ExampleItem]:
  * It runs on **Linux only**: the emulator installs as a native package there and
  * runs in a container everywhere else, which this does not set up.
  *
- * The emulator version is **pinned**. AWS releases it many times a day and
- * behaviour its own fidelity tests do not cover changes between releases, so a
- * floating version would fail this suite for reasons outside this repository.
- * Raise `EMULATOR_VERSION` deliberately, and only with this suite passing on it.
+ * The emulator version **floats** on `LTS/latest`. AWS republishes it several
+ * times a day and serves no older build, so a pin went stale within hours. This
+ * suite's own sign-in flow is what catches a release that breaks the target.
  */
-const EMULATOR_VERSION = '1.0.1234';
+const EMULATOR_MAJOR_VERSION = '1.';
 
-/**
- * That release's RPM per architecture, downloaded and hashed on 2026-12-14.
- * Raise these with `EMULATOR_VERSION`, never on their own.
- */
-const EMULATOR_SHA256: Record<string, string> = {
-  x86_64: '47ed3c1320016cb2dc1925b2e4c10bac871a93bc5187ba3cf835745178536b06',
-  aarch64: 'ffe6c98af3b80786009e7ff177e92fdcaa50037247b8d0cc0d2b391ea202d84a',
-};
 // Not the emulator's default 9297, so a developer's own emulator is neither
 // used by this suite nor disturbed by it.
 const EMULATOR_PORT = 9397;
@@ -2243,26 +2234,21 @@ interface EmulatedCognitoProps {
 }
 
 /**
- * Unpacks the pinned emulator RPM. `rpm2cpio` needs no root, where installing
- * the package would — and a CI runner should not be left with it installed.
+ * Downloads and unpacks the current `LTS/latest` emulator RPM. `rpm2cpio` needs
+ * no root, where installing the package would — and a CI runner should not be
+ * left with it installed.
  *
  * Only `LTS/latest` can be downloaded: every versioned path under it answers
- * 403 (checked for both architectures on 2026-12-11), so the pin is held to by
- * checking what `latest` turns out to be rather than by asking for it. Both
- * checks matter — the checksum catches a release that moved, and the binary's
- * own version catches a checksum raised without the version beside it.
- *
- * The unpacked tree is cached beside the test workspace rather than inside it,
- * because `beforeAll` deletes the workspace on every run. CI restores that
- * directory with `actions/cache`, keyed on the version and this sha256, so a
- * cache hit is the pinned build even after `LTS/latest` has moved on. The RPM
- * is deleted once unpacked so the cache holds only the tree.
+ * 403 (checked for both architectures on 2026-12-11). It is fetched fresh on
+ * every run so the suite always tests the build a developer would get, and its
+ * version and sha256 are logged on one line so a failing run names the build.
+ * The major-version check only catches a download that is not the emulator.
  */
 async function installEmulator(): Promise<string> {
   const arch = process.arch === 'arm64' ? 'aarch64' : 'x86_64';
-  const dir = `${tmpProjPath()}/.aws-emulator-${EMULATOR_VERSION}`;
+  // Beside the test workspace rather than inside it, which `beforeAll` deletes.
+  const dir = `${tmpProjPath()}/.aws-emulator`;
   const binary = `${dir}/opt/aws-emulator/bin/aws-emulator`;
-  if (existsSync(binary)) return binary;
 
   for (const [tool, install] of [
     ['curl', 'curl'],
@@ -2287,27 +2273,24 @@ async function installEmulator(): Promise<string> {
   const digest = createHash('sha256');
   await pipeline(createReadStream(rpm), digest);
   const sha256 = digest.digest('hex');
-  if (sha256 !== EMULATOR_SHA256[arch]) {
-    throw new Error(
-      `${url} is sha256 ${sha256}, not the ${EMULATOR_SHA256[arch]} pinned for ${EMULATOR_VERSION}. AWS has published a newer LTS release. Run this suite against it, then raise EMULATOR_VERSION and the ${arch} entry in EMULATOR_SHA256 together.`,
-    );
-  }
 
   execSync('rpm2cpio aws-emulator.rpm | cpio -idm', {
     cwd: dir,
     stdio: 'inherit',
   });
-  // Nothing reads the RPM again, and leaving it would double the CI cache entry.
   rmSync(rpm, { force: true });
   if (!existsSync(binary)) {
     throw new Error(`The emulator RPM unpacked without ${binary}`);
   }
+  // `--version` prints `Version: 1.0.1234`, then the release date and commit.
   const reported = execSync(`'${binary}' --version`, {
     encoding: 'utf-8',
-  }).trim();
-  if (!reported.includes(EMULATOR_VERSION)) {
+  });
+  const version = /^Version: (\S+)$/m.exec(reported)?.[1] ?? 'unknown';
+  console.log(`AWS Emulator ${version} ${arch} sha256 ${sha256} from ${url}`);
+  if (!version.startsWith(EMULATOR_MAJOR_VERSION)) {
     throw new Error(
-      `${url} installed "${reported}", not the pinned ${EMULATOR_VERSION}, although its checksum matched. Raise EMULATOR_VERSION and EMULATOR_SHA256 together.`,
+      `${url} installed "${reported.trim()}", not an AWS Emulator ${EMULATOR_MAJOR_VERSION}x release.`,
     );
   }
   return binary;
@@ -2370,8 +2353,8 @@ describe('smoke test - website-emulate', { timeout: 30 * 60 * 1000 }, () => {
   beforeAll(async () => {
     if (process.platform !== 'linux') return;
 
-    // Before the workspace, so a runner without the unpacking tools or against
-    // a release that has moved fails here with something to act on.
+    // Before the workspace, so a runner without the unpacking tools or a
+    // download that is not the emulator fails here with something to act on.
     const binary = await installEmulator();
 
     if (existsSync(targetDir))
