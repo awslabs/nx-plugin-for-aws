@@ -708,6 +708,38 @@ Khi chạy với `dev`, bạn có thể chỉ định bất kỳ biến môi tr�
 Lưu ý rằng các local API servers của bạn sẽ chạy với AWS credentials bạn đã cấu hình locally.
 :::
 
+### Emulate Target
+
+Target `emulate` khởi động cùng một dev server như `dev`, với mọi AWS endpoint trỏ đến [AWS Emulator](https://docs.aws.amazon.com/emulator/latest/userguide/what-is-service.html) trên máy của bạn, và một Cognito user pool được seed ở đó để đăng nhập. Nó không cần triển khai, không cần AWS credentials và không cần `runtime-config.json` của riêng bạn:
+
+<NxCommands commands={['emulate <my-website>']} />
+
+```
+@my-scope/website: sign in at http://127.0.0.1:4200 as emuuser with password <printed here>
+@my-scope/website: seeded User Pool us-east-1_abc123, app client ..., Identity Pool us-east-1:...
+```
+
+Mở địa chỉ mà nó in ra và đăng nhập với username và password trên dòng đầu tiên đó. Password được tạo mới mỗi khi emulator khởi động và không được ghi vào file nào, vì vậy hãy lấy nó từ output của target.
+
+Hai điều cần biết trước khi bạn sử dụng nó:
+
+- **Nó ghi `public/runtime-config.json` của website của bạn**, thay thế bất cứ thứ gì mà [`load-runtime-config`](#local-runtime-config) đã tải lần cuối. Trình duyệt không thể đọc AppConfig, nơi mà runtime configuration của mọi dự án khác được lưu, vì vậy phần của website phải truy cập nó dưới dạng file. Chạy lại `load-runtime-config` khi bạn quay lại backend đã triển khai.
+- **Pool được seed không có MFA**, trong khi user pool mà cơ sở hạ tầng của bạn triển khai yêu cầu nó. Do đó, đăng nhập locally không chứng minh rằng đăng nhập đã triển khai hoạt động.
+
+Hướng dẫn <Link path="guides/aws-emulator">AWS Emulator</Link> bao gồm những gì target seed đầy đủ, những gì emulator không làm, và cách dừng nó. Để `emulate` đăng nhập bạn, website của bạn cần <Link path="/guides/react-website-auth">Cognito authentication</Link>; không có nó, target vẫn chạy dev server đối với emulator và không seed gì cả.
+
+:::note[Mở địa chỉ mà target in ra]
+Sign-in được phục vụ từ origin của chính website, vì vậy địa chỉ phải khớp với địa chỉ mà seeded app client được thông báo: `http://127.0.0.1:<port>`, đó là những gì target in ra. Mở `http://localhost:<port>` thay vào đó sẽ để trình duyệt yêu cầu một origin khác cho cấu hình sign-in, và nó bị từ chối.
+:::
+
+### Bind address
+
+Dev server của website của bạn lắng nghe trên loopback, vì vậy nó chỉ chấp nhận kết nối từ máy của chính bạn: `localhost` dưới `serve` và `dev`, và `127.0.0.1` dưới `emulate`, điều này cố định địa chỉ mà emulated user pool được thông báo. Để truy cập nó từ một máy khác, một VM hoặc một container, hãy truyền `--host 0.0.0.0`, điều này làm cho nó có thể truy cập được bởi bất cứ thứ gì có thể truy cập máy của bạn:
+
+<NxCommands commands={['dev <my-website> --host 0.0.0.0']} />
+
+Dưới `emulate`, proxy đặt các sign-in endpoints của emulator trên origin của website của bạn vẫn chỉ trả lời các yêu cầu từ máy của chính bạn, bất kể dev server bind gì — vì vậy mở rộng bind không đưa emulator của bạn lên mạng.
+
 ## Building
 
 Bạn có thể build website của mình bằng target `build`. Điều này chạy các targets `bundle`, `compile`, `test` và `lint`, type-checking, bundling, testing và linting website của bạn.

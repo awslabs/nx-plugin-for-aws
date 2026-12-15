@@ -769,6 +769,10 @@ export default defineConfig({
                   label: 'Local Development',
                   link: '/guides/local-development',
                 },
+                {
+                  label: 'AWS Emulator',
+                  link: '/guides/aws-emulator',
+                },
               ],
             },
             {

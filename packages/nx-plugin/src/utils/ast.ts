@@ -582,6 +582,12 @@ export const GRIT_INSERT_PLACEHOLDER = '__GRIT_INSERT_PLACEHOLDER__';
  * placeholder lands after a trailing line comment (`// ...`) — which would
  * comment out the text — the text is moved to its own line.
  *
+ * The rewrite puts a placeholder at **every** match, and only one is swapped
+ * back, so a pattern that matched twice would leave the sentinel in the file.
+ * The sentinel is a valid identifier, so nothing would throw and the user's
+ * own build would be the first thing to fail. The file is restored and false
+ * returned instead, which a caller that scopes its pattern never sees.
+ *
  * The caller formats afterwards. Returns true if the pattern matched and the
  * file changed.
  */
@@ -591,17 +597,22 @@ export const insertViaGritQL = async (
   pattern: string,
   text: string,
 ): Promise<boolean> => {
-  if (!(await applyGritQL(tree, filePath, pattern))) return false;
+  const original = tree.read(filePath, 'utf-8');
+  if (original === null || !(await applyGritQL(tree, filePath, pattern))) {
+    return false;
+  }
   const content = tree.read(filePath)!.toString();
   const at = content.indexOf(GRIT_INSERT_PLACEHOLDER);
   const lineSoFar = content.slice(content.lastIndexOf('\n', at) + 1, at);
   const replacement = lineSoFar.includes('//') ? `\n${text}` : text;
 
   // Function replacer so `$` in `text` isn't treated as a replacement pattern.
-  tree.write(
-    filePath,
-    content.replace(GRIT_INSERT_PLACEHOLDER, () => replacement),
-  );
+  const inserted = content.replace(GRIT_INSERT_PLACEHOLDER, () => replacement);
+  if (inserted.includes(GRIT_INSERT_PLACEHOLDER)) {
+    tree.write(filePath, original);
+    return false;
+  }
+  tree.write(filePath, inserted);
   return true;
 };
 

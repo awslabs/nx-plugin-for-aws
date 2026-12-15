@@ -51,6 +51,10 @@ import {
   sharedConstructsGenerator,
 } from '../../../utils/shared-constructs.js';
 import type { IacMetadata } from '../../../utils/shared-constructs-constants.js';
+import {
+  addEmulateTarget,
+  SHARED_EMULATOR_SCRIPTS_DEPENDENCIES,
+} from '../../../utils/shared-emulator-scripts.js';
 import smithyProjectGenerator from '../../project/generator.js';
 import type { TsSmithyApiGeneratorSchema } from './schema';
 
@@ -82,6 +86,7 @@ export const DEPENDENCIES = declareDependencies<TsSmithyApiMetadata>()({
     ...ownedElsewhere(API_CONSTRUCTS_DEPENDENCIES),
     ...ownedElsewhere(BUNDLE_DEPENDENCIES),
     ...ownedElsewhere(SHARED_CONSTRUCTS_DEPENDENCIES),
+    ...ownedElsewhere(SHARED_EMULATOR_SCRIPTS_DEPENDENCIES),
   ],
   py: ownedElsewhere(API_CONSTRUCTS_PY_DEPENDENCIES),
 });
@@ -374,6 +379,11 @@ export const tsSmithyApiGenerator = async (
   for (const dependency of existingDevDependsOn) {
     addDependencyToTargetIfNotPresent(backendProjectConfig, 'dev', dependency);
   }
+
+  // Added after `dev` is derived, so the command this reads from `serve` is the
+  // one the project ends up with. `serve`'s own dependsOn comes with it, so the
+  // emulated server reloads on a model change the way the served one does.
+  await addEmulateTarget(tree, { project: backendProjectConfig }, DEPENDENCIES);
 
   // Ignore generated code
   updateGitIgnore(tree, backendProjectConfig.root, (patterns) => [

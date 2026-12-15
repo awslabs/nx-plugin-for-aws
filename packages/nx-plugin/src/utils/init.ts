@@ -324,6 +324,10 @@ export const applyWorkspaceInit = async <const D extends DependencyDeclaration>(
 
   const CONVENIENCE_SCRIPTS = {
     dev: 'nx run-many --target dev',
+    // Runs every project's `emulate` target, which is `serve` against AWS
+    // Emulator on this machine. The first one starts the emulator and the rest
+    // attach to it.
+    emulate: 'nx run-many --target emulate',
     build: 'nx run-many --target build',
     lint: 'nx run-many --target lint --configuration=fix',
     test: 'nx run-many --target test --all',

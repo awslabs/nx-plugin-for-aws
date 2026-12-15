@@ -254,8 +254,7 @@ interface FetchedGuide {
  * `content` is the rendered guide text.
  */
 export type GuideFetchResult =
-  | { kind: 'ok'; content: string }
-  | { kind: 'unsupported'; content: string };
+  { kind: 'ok'; content: string } | { kind: 'unsupported'; content: string };
 
 /**
  * Retrieve the markdown guide pages for a generator.

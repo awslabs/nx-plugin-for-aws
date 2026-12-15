@@ -3,11 +3,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { ProjectConfiguration } from '@nx/devkit';
 import * as devkit from '@nx/devkit';
 import { describe, expect, it, vi } from 'vitest';
 import {
   getRelativePathToRoot,
   getRelativePathToRootByDirectory,
+  toProjectRelativePath,
 } from './paths.js';
 import { createTreeUsingTsSolutionSetup } from './test.js';
 
@@ -60,6 +62,33 @@ describe('paths utils', () => {
       expect(getRelativePathToRootByDirectory('/apps/nested/project')).toBe(
         '../../../',
       );
+    });
+  });
+  describe('toProjectRelativePath', () => {
+    const project = (root: string) => ({ root }) as ProjectConfiguration;
+
+    it('should return a path inside the project', () => {
+      expect(
+        toProjectRelativePath(project('apps/api'), 'apps/api/src/index.ts'),
+      ).toBe('src/index.ts');
+    });
+
+    it('should step out of the project for a path elsewhere in the workspace', () => {
+      expect(
+        toProjectRelativePath(
+          project('apps/api'),
+          'packages/common/scripts/src/emulator',
+        ),
+      ).toBe('../../packages/common/scripts/src/emulator');
+    });
+
+    it('should normalise separators, so a Windows host writes a posix path', () => {
+      // On Windows `path.relative` answers in backslashes, which would reach a
+      // user's project.json. This stands in for that: the separator is whatever
+      // the host's own `path.relative` produced.
+      expect(
+        toProjectRelativePath(project('apps/api'), 'apps/api/src\\index.ts'),
+      ).toBe('src/index.ts');
     });
   });
 });

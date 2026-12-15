@@ -1,0 +1,584 @@
+import {
+  CognitoIdentityClient,
+  CreateIdentityPoolCommand,
+  ListIdentityPoolsCommand,
+  SetIdentityPoolRolesCommand,
+} from '@aws-sdk/client-cognito-identity';
+import {
+  AdminCreateUserCommand,
+  AdminSetUserPasswordCommand,
+  CognitoIdentityProviderClient,
+  CreateUserPoolClientCommand,
+  CreateUserPoolCommand,
+  CreateUserPoolDomainCommand,
+  DescribeUserPoolCommand,
+  ListUserPoolClientsCommand,
+  ListUserPoolsCommand,
+} from '@aws-sdk/client-cognito-identity-provider';
+import {
+  CreateRoleCommand,
+  GetRoleCommand,
+  IAMClient,
+  PutRolePolicyCommand,
+  UpdateAssumeRolePolicyCommand,
+} from '@aws-sdk/client-iam';
+import { createHmac } from 'crypto';
+import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'fs';
+import { dirname, join } from 'path';
+<%_ if (esm) { _%>
+import { fileURLToPath } from 'url';
+<%_ } _%>
+import type { EmulatorContext, EmulatorContributor } from '../contributors<% if (esm) { %>.js<% } %>';
+
+/**
+ * Seeds the emulator with the User Pool, app client, Identity Pool, role and
+ * user that <%= websiteProjectName %> signs in against, and writes the website's
+ * `public/runtime-config.json` so the browser can read them.
+ *
+ * The browser cannot read AppConfig, which is where `context.runtimeConfig`
+ * goes, so the website's half of the configuration has to reach it as a file.
+ * That file is gitignored and is the same one `load-runtime-config` writes, so
+ * running this replaces whatever was last fetched from a deployed stack.
+ *
+ * Everything is created on every run, because the emulator keeps its state in
+ * memory and starts empty. Names are this website's own, so a second website in
+ * the workspace gets its own pool rather than sharing this one.
+ */
+
+/** This website, and where its config and dev server live. */
+const WEBSITE = '<%= websiteProjectName %>';
+/** This contributor's own name, which is also the lock its copies take. */
+const NAME = '<%= websiteNameKebabCase %>-cognito';
+/** The website's `public` directory, relative to this file. */
+const PUBLIC_DIR = '<%= publicDirFromContributors %>';
+/** The same file, named from the workspace root, for the message below. */
+const RUNTIME_CONFIG_PATH = '<%= runtimeConfigWorkspacePath %>';
+const PORT = '<%= websitePort %>';
+const ORIGIN = `http://127.0.0.1:${PORT}`;
+/** Where `emulator-proxy.ts` mounts the emulator on the website's own origin. */
+const PROXY_PREFIX = '/__emu';
+
+const POOL_NAME = '<%= websiteNameKebabCase %>-local';
+const CLIENT_NAME = '<%= websiteNameKebabCase %>-local-client';
+const IDENTITY_POOL_NAME = '<%= websiteNameSnakeCase %>_local_identities';
+const ROLE_NAME = '<%= websiteNameKebabCase %>-local-authenticated';
+const POLICY_NAME = 'invoke-local-apis';
+const USERNAME = 'emuuser';
+const EMAIL = 'emuuser@example.com';
+
+<%_ if (esm) { _%>
+const scriptDir = dirname(fileURLToPath(import.meta.url));
+<%_ } else { _%>
+const scriptDir = __dirname;
+<%_ } _%>
+
+/**
+ * The deployed User Pool's password policy, so a password that works here is
+ * one that would work against a real pool.
+ */
+const PASSWORD_POLICY = {
+  MinimumLength: 8,
+  RequireUppercase: true,
+  RequireLowercase: true,
+  RequireNumbers: true,
+  RequireSymbols: true,
+};
+
+/** Characters a password is built from, one set per class the policy requires. */
+const PASSWORD_CLASSES = [
+  'abcdefghijkmnpqrstuvwxyz',
+  'ABCDEFGHJKLMNPQRSTUVWXYZ',
+  '23456789',
+  '!@#$%^&*-_=+',
+];
+
+const PASSWORD_LENGTH = 20;
+
+/**
+ * What to say when the emulator's own files for this run are not in reach,
+ * which is what running this outside an `emulate` target looks like.
+ */
+const NOT_EMULATING =
+  "Could not read the key the AWS Emulator generated for this run, so the seeded sign-in password could not be derived. Run this through a project's `emulate` target rather than directly.";
+
+/**
+ * The credentials file the emulator wrote for this run. Its directory is the
+ * emulator's own state directory for this port, so it is where the lock below
+ * goes: one emulator, one lock. The lock is released in `finally`; one left
+ * behind by a killed process is cleared by the timeout, since nothing removes
+ * the directory when the emulator stops.
+ */
+const emulatorCredentialsPath = (): string => {
+  const path = process.env.AWS_SHARED_CREDENTIALS_FILE;
+  if (!path) {
+    throw new Error(NOT_EMULATING);
+  }
+  return path;
+};
+
+/**
+ * The key the emulator generated for this run, which it writes beside its
+ * certificate and rewrites every time it starts.
+ *
+ * It is read rather than invented because the password below has to be the
+ * same in every process (see `runPassword`), and because a value only something
+ * on this machine can read keeps the password out of reach of anything that can
+ * merely see what the website publishes.
+ */
+const emulatorRunKey = (): string => {
+  const credentials = readFileSync(emulatorCredentialsPath(), 'utf-8');
+  const secret = /aws_secret_access_key\s*=\s*(\S+)/.exec(credentials)?.[1];
+  if (!secret) {
+    throw new Error(NOT_EMULATING);
+  }
+  return secret;
+};
+
+/** How long a holder may keep the lock before another process breaks it. */
+const LOCK_TIMEOUT_MS = 60_000;
+
+/** How often a process waiting for the lock tries again. */
+const LOCK_POLL_MS = 25;
+
+const sleep = (ms: number): Promise<void> =>
+  new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * Runs `converge` with every other copy of this contributor waiting its turn.
+ *
+ * Every project's `emulate` target runs every contributor, at the same moment
+ * and in separate processes, and neither a User Pool name nor an Identity Pool
+ * name is unique — so without this, two of them read an empty list, two of them
+ * create, and neither call fails. They then disagree on everything downstream:
+ * the runtime config each writes, the single role's trust policy, and the
+ * password each prints, which is keyed on the pool id. Taking turns means the
+ * second process sees the first one's resources on its first look.
+ *
+ * The lock is a directory, because creating one is atomic: it fails rather than
+ * succeeds when another process already holds it. It is released in a `finally`
+ * so a contributor that throws does not block the next target, and a lock older
+ * than `LOCK_TIMEOUT_MS` is broken, for the process that was killed holding one.
+ */
+const withLock = async <T>(converge: () => Promise<T>): Promise<T> => {
+  const lock = join(
+    dirname(emulatorCredentialsPath()),
+    'contributor-locks',
+    NAME,
+  );
+  mkdirSync(dirname(lock), { recursive: true });
+  for (;;) {
+    try {
+      mkdirSync(lock);
+      break;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
+        throw error;
+      }
+    }
+    let heldSince: number;
+    try {
+      heldSince = statSync(lock).mtimeMs;
+    } catch {
+      // Released between the two calls, so go straight back to taking it.
+      continue;
+    }
+    if (Date.now() - heldSince > LOCK_TIMEOUT_MS) {
+      rmSync(lock, { recursive: true, force: true });
+      continue;
+    }
+    await sleep(LOCK_POLL_MS);
+  }
+  try {
+    return await converge();
+  } finally {
+    rmSync(lock, { recursive: true, force: true });
+  }
+};
+
+/**
+ * The seeded user's password for this emulator run.
+ *
+ * Every project's `emulate` target runs this contributor in its own process, so
+ * a password each one invented would differ between them: all of them would set
+ * one, only the last would survive, and the line each printed would be wrong
+ * for everyone but that one. It is derived instead, from the key the emulator
+ * generated for this run and the pool it belongs to — so every process arrives
+ * at the same password, it changes whenever the emulator restarts, and it is
+ * written to no file.
+ *
+ * One character from each class the pool's policy requires, the rest drawn from
+ * all of them, and the lot shuffled so the required classes do not always sit
+ * in the first four places.
+ */
+const runPassword = (userPoolId: string): string => {
+  const seed = createHmac('sha256', emulatorRunKey())
+    .update(`${USERNAME}@${userPoolId}`)
+    .digest();
+  const at = (index: number, modulus: number) =>
+    seed[index % seed.length] % modulus;
+  const every = PASSWORD_CLASSES.join('');
+  const characters = PASSWORD_CLASSES.map((characterClass, index) =>
+    characterClass.charAt(at(index, characterClass.length)),
+  );
+  while (characters.length < PASSWORD_LENGTH) {
+    characters.push(every.charAt(at(characters.length, every.length)));
+  }
+  for (let index = characters.length - 1; index > 0; index--) {
+    const swap = at(index + PASSWORD_LENGTH, index + 1);
+    [characters[index], characters[swap]] = [
+      characters[swap],
+      characters[index],
+    ];
+  }
+  return characters.join('');
+};
+
+/**
+ * Every page of a list call. One emulator holds every project's resources, so
+ * what this contributor is looking for is not necessarily on the first page.
+ */
+const paginate = async <T>(
+  page: (
+    token: string | undefined,
+  ) => Promise<{ items?: T[]; nextToken?: string }>,
+): Promise<T[]> => {
+  const all: T[] = [];
+  let token: string | undefined;
+  do {
+    const { items, nextToken } = await page(token);
+    all.push(...(items ?? []));
+    token = nextToken;
+  } while (token);
+  return all;
+};
+
+/**
+ * The resource this website owns, created if it is not there yet.
+ *
+ * `withLock` means no other copy of this contributor is between its own look
+ * and its own create while this runs, so the create below is reached only when
+ * the resource really is absent. The read-back afterwards picks the first id
+ * whatever the list's order, which is the belt for duplicates a half-raced
+ * earlier run may already have left: whichever process is asking settles on the
+ * same one, and the extra is unused and goes away when the emulator stops.
+ */
+const findOrCreate = async (
+  what: string,
+  findAll: () => Promise<(string | undefined)[]>,
+  create: () => Promise<unknown>,
+): Promise<string> => {
+  const pick = async (): Promise<string | undefined> =>
+    (await findAll()).filter((id): id is string => !!id).sort()[0];
+
+  const existing = await pick();
+  if (existing) {
+    return existing;
+  }
+  try {
+    await create();
+  } catch {
+    // Read back below: another process may have won.
+  }
+  const chosen = await pick();
+  if (!chosen) {
+    throw new Error(`Could not create the emulated ${what} for ${WEBSITE}.`);
+  }
+  return chosen;
+};
+
+/**
+ * The callback and sign-out URLs the website can present. Only the 127.0.0.1
+ * spelling: the `authority` and `identityEndpoint` this writes are built from
+ * `ORIGIN`, which names that host, so a website opened on `localhost` would
+ * pass Cognito's `redirect_uri` check and then fail the token exchange on
+ * CORS. Allowing one spelling puts the failure at the authorize step, where it
+ * says what is wrong.
+ */
+const LOCAL_URLS = [`http://127.0.0.1:${PORT}`, `http://127.0.0.1:${PORT}/`];
+
+/**
+ * Seeds everything this website signs in against and writes its runtime
+ * config. Called with the lock held, so it is the only copy doing so.
+ */
+const converge = async (context: EmulatorContext): Promise<void> => {
+  // Node reads NODE_EXTRA_CA_CERTS when it starts, so this process is given
+  // the emulator's certificate directly. Endpoint, Region and credentials
+  // already point at the emulator, so no client names one.
+  const config = {
+    requestHandler: { httpsAgent: { ca: context.caCertificate } },
+  };
+  const idp = new CognitoIdentityProviderClient(config);
+  const identity = new CognitoIdentityClient(config);
+  const iam = new IAMClient(config);
+
+  const userPoolId = await findOrCreate(
+    'User Pool',
+    async () =>
+      (
+        await paginate(async (token) => {
+          const page = await idp.send(
+            new ListUserPoolsCommand({ MaxResults: 60, NextToken: token }),
+          );
+          return { items: page.UserPools, nextToken: page.NextToken };
+        })
+      )
+        .filter((pool) => pool.Name === POOL_NAME)
+        .map((pool) => pool.Id),
+    () =>
+      idp.send(
+        new CreateUserPoolCommand({
+          PoolName: POOL_NAME,
+          Policies: { PasswordPolicy: PASSWORD_POLICY },
+          AutoVerifiedAttributes: ['email'],
+          UsernameConfiguration: { CaseSensitive: false },
+        }),
+      ),
+  );
+
+  // A pool with no domain gets a discovery document naming
+  // /<poolId>/authorize and /<poolId>/token, and both answer 404. With one it
+  // names /oauth2/authorize and /oauth2/token, which is what the flow needs.
+  const described = await idp.send(
+    new DescribeUserPoolCommand({ UserPoolId: userPoolId }),
+  );
+  if (!described.UserPool?.Domain) {
+    try {
+      await idp.send(
+        new CreateUserPoolDomainCommand({
+          UserPoolId: userPoolId,
+          // Built from the pool id rather than the project name: a domain
+          // may not contain `aws`, `amazon` or `cognito`, and a project is
+          // free to.
+          Domain: `emu-${userPoolId.split('_').pop()}`.toLowerCase(),
+        }),
+      );
+    } catch {
+      // Another process created it, which is all this needed.
+    }
+  }
+
+  const clientId = await findOrCreate(
+    'app client',
+    async () =>
+      (
+        await paginate(async (token) => {
+          const page = await idp.send(
+            new ListUserPoolClientsCommand({
+              UserPoolId: userPoolId,
+              MaxResults: 60,
+              NextToken: token,
+            }),
+          );
+          return {
+            items: page.UserPoolClients,
+            nextToken: page.NextToken,
+          };
+        })
+      )
+        .filter((client) => client.ClientName === CLIENT_NAME)
+        .map((client) => client.ClientId),
+    () =>
+      idp.send(
+        new CreateUserPoolClientCommand({
+          UserPoolId: userPoolId,
+          ClientName: CLIENT_NAME,
+          // Public, so the authorization code is exchanged with PKCE and
+          // no secret is vended anywhere — the same shape as the deployed
+          // app client.
+          GenerateSecret: false,
+          AllowedOAuthFlows: ['code'],
+          AllowedOAuthScopes: ['openid', 'email', 'profile'],
+          AllowedOAuthFlowsUserPoolClient: true,
+          SupportedIdentityProviders: ['COGNITO'],
+          CallbackURLs: LOCAL_URLS,
+          LogoutURLs: LOCAL_URLS,
+          ExplicitAuthFlows: [
+            'ALLOW_USER_SRP_AUTH',
+            'ALLOW_REFRESH_TOKEN_AUTH',
+          ],
+        }),
+      ),
+  );
+
+  const provider = `cognito-idp.${context.region}.amazonaws.com/${userPoolId}`;
+  const identityPoolId = await findOrCreate(
+    'Identity Pool',
+    async () =>
+      (
+        await paginate(async (token) => {
+          const page = await identity.send(
+            new ListIdentityPoolsCommand({
+              MaxResults: 60,
+              NextToken: token,
+            }),
+          );
+          return { items: page.IdentityPools, nextToken: page.NextToken };
+        })
+      )
+        .filter((pool) => pool.IdentityPoolName === IDENTITY_POOL_NAME)
+        .map((pool) => pool.IdentityPoolId),
+    () =>
+      identity.send(
+        new CreateIdentityPoolCommand({
+          IdentityPoolName: IDENTITY_POOL_NAME,
+          AllowUnauthenticatedIdentities: false,
+          CognitoIdentityProviders: [
+            {
+              ProviderName: provider,
+              ClientId: clientId,
+              ServerSideTokenCheck: false,
+            },
+          ],
+        }),
+      ),
+  );
+
+  // Only an identity from the pool chosen above may assume the role, the way
+  // the deployed Identity Pool conditions it.
+  const trustPolicy = JSON.stringify({
+    Version: '2012-10-17',
+    Statement: [
+      {
+        Effect: 'Allow',
+        Principal: { Federated: 'cognito-identity.amazonaws.com' },
+        Action: 'sts:AssumeRoleWithWebIdentity',
+        Condition: {
+          StringEquals: {
+            'cognito-identity.amazonaws.com:aud': identityPoolId,
+          },
+          'ForAnyValue:StringLike': {
+            'cognito-identity.amazonaws.com:amr': 'authenticated',
+          },
+        },
+      },
+    ],
+  });
+
+  // GetCredentialsForIdentity refuses a pool with no roles, as AWS does, so
+  // the role is what makes the signed call at the end of sign-in possible.
+  const roleArn = await findOrCreate(
+    'authenticated role',
+    async () => {
+      try {
+        return [
+          (await iam.send(new GetRoleCommand({ RoleName: ROLE_NAME }))).Role
+            ?.Arn,
+        ];
+      } catch {
+        return [];
+      }
+    },
+    () =>
+      iam.send(
+        new CreateRoleCommand({
+          RoleName: ROLE_NAME,
+          AssumeRolePolicyDocument: trustPolicy,
+        }),
+      ),
+  );
+
+  // The three below are applied on every run rather than only on create.
+  // A role name is unique, so a race leaves one role trusting whichever
+  // Identity Pool its creator had chosen — which may not be the one chosen
+  // here, and assuming it would then fail the `aud` condition. Rewriting it
+  // each time settles that, and leaves nothing for a second run to fix.
+  await iam.send(
+    new UpdateAssumeRolePolicyCommand({
+      RoleName: ROLE_NAME,
+      PolicyDocument: trustPolicy,
+    }),
+  );
+  await iam.send(
+    new PutRolePolicyCommand({
+      RoleName: ROLE_NAME,
+      PolicyName: POLICY_NAME,
+      // What a deployed API grants this role is `execute-api:Invoke` on its
+      // own stage. The local servers are not API Gateway and have no such
+      // ARN, so there is nothing to name here.
+      PolicyDocument: JSON.stringify({
+        Version: '2012-10-17',
+        Statement: [
+          { Effect: 'Allow', Action: 'execute-api:Invoke', Resource: '*' },
+        ],
+      }),
+    }),
+  );
+  await identity.send(
+    new SetIdentityPoolRolesCommand({
+      IdentityPoolId: identityPoolId,
+      Roles: { authenticated: roleArn },
+    }),
+  );
+
+  try {
+    await idp.send(
+      new AdminCreateUserCommand({
+        UserPoolId: userPoolId,
+        Username: USERNAME,
+        MessageAction: 'SUPPRESS',
+        UserAttributes: [
+          { Name: 'email', Value: EMAIL },
+          { Name: 'email_verified', Value: 'true' },
+        ],
+      }),
+    );
+  } catch {
+    // Already there, from an earlier run or another process.
+  }
+  // Set on every run, not only when the user is created: the password a
+  // still-running emulator's user already has is the same value, and a
+  // second `emulate` must still be able to print one that works.
+  const password = runPassword(userPoolId);
+  await idp.send(
+    new AdminSetUserPasswordCommand({
+      UserPoolId: userPoolId,
+      Username: USERNAME,
+      Password: password,
+      Permanent: true,
+    }),
+  );
+
+  const cognitoProps = {
+    region: context.region,
+    identityPoolId,
+    userPoolId,
+    userPoolWebClientId: clientId,
+    // Both name the website's own origin, so the browser never has to trust
+    // the emulator's certificate or send it a cross-site request.
+    authority: `${ORIGIN}${PROXY_PREFIX}/${userPoolId}`,
+    identityEndpoint: `${ORIGIN}${PROXY_PREFIX}`,
+  };
+
+  // `apis` and `agentRuntimes` are written empty rather than left out: the
+  // website's own local-dev overrides assign into them, and a deployed URL
+  // kept here would be called with emulated credentials.
+  const publicDir = join(scriptDir, PUBLIC_DIR);
+  mkdirSync(publicDir, { recursive: true });
+  writeFileSync(
+    join(publicDir, 'runtime-config.json'),
+    `${JSON.stringify({ cognitoProps, apis: {}, agentRuntimes: {} }, null, 2)}\n`,
+  );
+
+  context.runtimeConfig.connection = {
+    ...context.runtimeConfig.connection,
+    cognitoProps,
+  };
+
+  console.log(
+    [
+      `${WEBSITE}: sign in at ${ORIGIN} as ${USERNAME} with password ${password}`,
+      `${WEBSITE}: seeded User Pool ${userPoolId}, app client ${clientId}, Identity Pool ${identityPoolId}`,
+      `${WEBSITE}: wrote ${RUNTIME_CONFIG_PATH}, replacing anything load-runtime-config had fetched`,
+      `${WEBSITE}: the seeded pool has no MFA, while the deployed UserIdentity requires it — signing in here does not prove a deployed sign-in works`,
+    ].join('\n'),
+  );
+};
+
+const websiteCognito: EmulatorContributor = {
+  name: NAME,
+  async contribute(context: EmulatorContext): Promise<void> {
+    await withLock(() => converge(context));
+  },
+};
+
+export default websiteCognito;

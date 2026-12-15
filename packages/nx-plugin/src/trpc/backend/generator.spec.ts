@@ -236,6 +236,75 @@ describe('trpc backend generator', () => {
     expect(projectConfig.targets!.dev!.continuous).toBe(true);
   });
 
+  it('should add an emulate target that runs serve against the emulator', async () => {
+    await tsTrpcApiGenerator(tree, {
+      name: 'TestApi',
+      directory: 'apps',
+      infra: 'http-lambda',
+      auth: 'iam',
+      integrationPattern: 'isolated',
+      iac: 'cdk',
+    });
+
+    const projectConfig = readProjectConfiguration(tree, '@proj/test-api');
+    expect(projectConfig.targets!.emulate!.executor).toBe('nx:run-commands');
+    expect(projectConfig.targets!.emulate!.continuous).toBe(true);
+    expect(projectConfig.targets!.emulate!.options!.commands).toEqual([
+      'tsx ../../packages/common/scripts/src/emulator/emulate.ts tsx --watch src/local-server.ts',
+    ]);
+    // LOCAL_DEV is what makes `dev` use a local container, so `emulate` must
+    // not set it: with it unset the vended clients take their deployed branch
+    // and reach the emulator through AWS_ENDPOINT_URL.
+    expect(
+      projectConfig.targets!.emulate!.options!.env ?? {},
+    ).not.toHaveProperty('LOCAL_DEV');
+    expect(tree.exists('packages/common/scripts/src/emulator/emulate.ts')).toBe(
+      true,
+    );
+  });
+
+  it('should add an emulate target with no infrastructure', async () => {
+    await tsTrpcApiGenerator(tree, {
+      name: 'TestApi',
+      directory: 'apps',
+      infra: 'none',
+      auth: 'iam',
+      iac: 'cdk',
+    });
+
+    const projectConfig = readProjectConfiguration(tree, '@proj/test-api');
+    expect(projectConfig.targets!.emulate!.options!.commands).toEqual([
+      'tsx ../../packages/common/scripts/src/emulator/emulate.ts tsx --watch src/local-server.ts',
+    ]);
+  });
+
+  it('should preserve emulate dependsOn added by connection generators when re-run', async () => {
+    const options: TsTrpcApiGeneratorSchema = {
+      name: 'TestApi',
+      directory: 'apps',
+      infra: 'http-lambda',
+      auth: 'iam',
+      integrationPattern: 'isolated',
+      iac: 'cdk',
+    };
+
+    await tsTrpcApiGenerator(tree, options);
+
+    const projectConfig = readProjectConfiguration(tree, '@proj/test-api');
+    projectConfig.targets!.emulate!.dependsOn = [
+      { projects: ['@proj/my-table'], target: 'emulate' },
+    ];
+    const { updateProjectConfiguration } = await import('@nx/devkit');
+    updateProjectConfiguration(tree, '@proj/test-api', projectConfig);
+
+    await tsTrpcApiGenerator(tree, options);
+
+    const updatedConfig = readProjectConfiguration(tree, '@proj/test-api');
+    expect(updatedConfig.targets!.emulate!.dependsOn).toEqual([
+      { projects: ['@proj/my-table'], target: 'emulate' },
+    ]);
+  });
+
   it('should keep the isolated integration pattern as the Lambda default', async () => {
     // `integrationPattern` has no schema default, so it arrives undefined when
     // the caller does not pass it. Every infra except http-ecs still resolves
@@ -1592,6 +1661,23 @@ export const echo = publicProcedure.query(() => ({ message: 'hi' }));
       // The image build targets ts#container vends are kept.
       expect(projectConfig.targets['test-api-container-docker']).toBeDefined();
       expect(projectConfig.targets['test-api-container-trivy']).toBeDefined();
+    });
+
+    // `emulate` is derived from `serve`, so it has to be added after the
+    // surgery that replaces ts#container's serve target with the project's own.
+    it('should run the container entry point through the emulator script', async () => {
+      await tsTrpcApiGenerator(tree, ecsOptions('iam'));
+
+      const projectConfig = readProjectConfiguration(tree, '@proj/test-api');
+      expect(projectConfig.targets.emulate.options.commands).toEqual([
+        'tsx ../../packages/common/scripts/src/emulator/emulate.ts tsx --watch src/test-api-container/index.ts',
+      ]);
+      expect(projectConfig.targets.emulate.options.env).toEqual({
+        PORT: '2022',
+      });
+      expect(projectConfig.targets.emulate.options.env).not.toHaveProperty(
+        'LOCAL_DEV',
+      );
     });
 
     // The project's own serve target replaces ts#container's, so its dev
