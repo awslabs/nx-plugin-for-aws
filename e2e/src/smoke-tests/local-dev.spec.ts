@@ -13,9 +13,9 @@ import {
   spawn,
 } from 'child_process';
 import {
-  chmodSync,
   createReadStream,
   existsSync,
+  mkdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -2288,8 +2288,7 @@ async function installEmulator(): Promise<string> {
   ensureDirSync(dir);
   const url = `https://downloads.aws.com/aws-emulator/packages/aws-emulator/LTS/latest/aws-emulator-${arch}.rpm`;
   const rpm = `${dir}/aws-emulator.rpm`;
-  execSync(`curl -fsSLo '${rpm}' '${url}'`, { stdio: 'inherit' });
-  verifyEmulatorSignature(dir, rpm, url);
+  const signer = downloadSignedEmulator(dir, rpm, url);
 
   const digest = createHash('sha256');
   await pipeline(createReadStream(rpm), digest);
@@ -2309,7 +2308,7 @@ async function installEmulator(): Promise<string> {
   });
   const version = /^Version: (\S+)$/m.exec(reported)?.[1] ?? 'unknown';
   console.log(
-    `AWS Emulator ${version} ${arch} sha256 ${sha256} signed by ${EMULATOR_SIGNING_KEY_FINGERPRINT} from ${url}`,
+    `AWS Emulator ${version} ${arch} sha256 ${sha256} signed by ${signer} from ${url}`,
   );
   if (!version.startsWith(EMULATOR_MAJOR_VERSION)) {
     throw new Error(
@@ -2320,51 +2319,124 @@ async function installEmulator(): Promise<string> {
 }
 
 /**
- * Checks `rpm` against the detached signature AWS publishes beside it
- * (`<url>.sig`), the way the AWS Emulator user guide does, and throws unless gpg
- * reports a valid signature by the key with the documented fingerprint. The key
- * goes into a keyring of its own, so the runner's keyring is not touched.
+ * Downloads `url` to `rpm` and checks its signature, fetching both a second
+ * time before failing: `LTS/latest` can be republished between the RPM and
+ * `.sig` downloads, which reads exactly like a bad signature. Returns the
+ * fingerprint of the key that signed it.
  */
-function verifyEmulatorSignature(dir: string, rpm: string, url: string): void {
+function downloadSignedEmulator(dir: string, rpm: string, url: string): string {
+  try {
+    download(url, rpm, 'the AWS Emulator RPM');
+    return verifyEmulatorSignature(dir, rpm, url);
+  } catch (first) {
+    console.warn(
+      `Downloading the AWS Emulator and its signature again, once: ${(first as Error).message}`,
+    );
+  }
+  try {
+    download(url, rpm, 'the AWS Emulator RPM');
+    return verifyEmulatorSignature(dir, rpm, url);
+  } catch (e) {
+    throw new Error(
+      `${(e as Error).message}\nThis failed on two fresh downloads of both the RPM and its signature, so it is not ${url} being republished between them.`,
+    );
+  }
+}
+
+function download(from: string, to: string, what: string): void {
+  try {
+    execFileSync('curl', ['-fsSLo', to, from], { stdio: 'inherit' });
+  } catch {
+    throw new Error(
+      `Could not download ${what} from ${from} (curl's reason is above).`,
+    );
+  }
+}
+
+/** gpg's per-signature status lines that mean "do not trust this file". */
+const REJECTED_SIGNATURE =
+  /^\[GNUPG:\] (EXPKEYSIG|REVKEYSIG|EXPSIG|BADSIG|ERRSIG) /m;
+
+/**
+ * Checks `rpm` against the detached signature AWS publishes beside it
+ * (`<url>.sig`), the way the AWS Emulator user guide does, and returns the
+ * signer's fingerprint. It throws unless gpg reports a good signature by the
+ * key with the documented fingerprint. A signature by that key after it expired
+ * or was revoked fails too, though gpg itself exits 0 for those. The key goes
+ * into a keyring of its own, so the runner's keyring is not touched.
+ */
+function verifyEmulatorSignature(
+  dir: string,
+  rpm: string,
+  url: string,
+): string {
   const sig = `${rpm}.sig`;
   const key = `${dir}/aws-publishing.asc`;
-  execSync(`curl -fsSLo '${sig}' '${url}.sig'`, { stdio: 'inherit' });
-  execSync(`curl -fsSLo '${key}' '${EMULATOR_SIGNING_KEY_URL}'`, {
-    stdio: 'inherit',
-  });
   const gnupgHome = `${dir}/gnupg`;
-  ensureDirSync(gnupgHome);
-  chmodSync(gnupgHome, 0o700);
   const env = { ...process.env, GNUPGHOME: gnupgHome };
-  execFileSync('gpg', ['--batch', '--quiet', '--import', key], {
-    env,
-    stdio: 'inherit',
-  });
-
-  let status: string;
-  try {
-    status = execFileSync(
-      'gpg',
-      ['--batch', '--status-fd', '1', '--verify', sig, rpm],
-      { env, encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe'] },
-    );
-  } catch (e) {
+  const output = (e: unknown) => {
     const { stdout, stderr } = e as { stdout?: string; stderr?: string };
-    throw new Error(
-      `${url} failed its signature check against ${url}.sig:\n${stdout ?? ''}${stderr ?? ''}`,
-    );
+    return `${stdout ?? ''}${stderr ?? ''}`;
+  };
+  try {
+    download(`${url}.sig`, sig, 'its signature');
+    download(EMULATOR_SIGNING_KEY_URL, key, 'the AWS signing key');
+    mkdirSync(gnupgHome, { recursive: true, mode: 0o700 });
+    try {
+      execFileSync('gpg', ['--batch', '--quiet', '--import', key], {
+        env,
+        encoding: 'utf-8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+    } catch (e) {
+      throw new Error(
+        `Could not import the AWS signing key from ${EMULATOR_SIGNING_KEY_URL}:\n${output(e)}`,
+      );
+    }
+
+    let status: string;
+    try {
+      status = execFileSync(
+        'gpg',
+        ['--batch', '--status-fd', '1', '--verify', sig, rpm],
+        { env, encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe'] },
+      );
+    } catch (e) {
+      throw new Error(
+        `${url} failed its signature check against ${url}.sig:\n${output(e)}`,
+      );
+    }
+    const rejected = REJECTED_SIGNATURE.exec(status)?.[1];
+    if (rejected || !/^\[GNUPG:\] GOODSIG /m.test(status)) {
+      throw new Error(
+        `${url} has no good signature in ${url}.sig (${rejected ?? 'no GOODSIG'}; EXPKEYSIG and REVKEYSIG mean the key expired or was revoked):\n${status}`,
+      );
+    }
+    // `VALIDSIG <signing key> ... <primary key>`, one per signature. The
+    // primary key is the one the guide names, which also covers a signature
+    // made by one of its subkeys.
+    const signers = [
+      ...status.matchAll(/^\[GNUPG:\] VALIDSIG \S+ .* (\S+)$/gm),
+    ].map((m) => m[1]);
+    const signer = signers.find((s) => s === EMULATOR_SIGNING_KEY_FINGERPRINT);
+    if (!signer) {
+      throw new Error(
+        `${url} is signed by ${signers.join(', ') || 'no valid key'}, not the AWS key ${EMULATOR_SIGNING_KEY_FINGERPRINT}:\n${status}`,
+      );
+    }
+    return signer;
+  } finally {
+    try {
+      // `gpg --import` starts an agent on this keyring. Stop it before the
+      // keyring goes.
+      execFileSync('gpgconf', ['--kill', 'all'], { env, stdio: 'ignore' });
+    } catch {
+      // No agent was started, or gpgconf is not installed.
+    }
+    rmSync(sig, { force: true });
+    rmSync(key, { force: true });
+    rmSync(gnupgHome, { force: true, recursive: true });
   }
-  // `VALIDSIG <signing key> ... <primary key>`. The primary key is the one the
-  // guide names, which also covers a signature made by one of its subkeys.
-  const signer = /^\[GNUPG:\] VALIDSIG \S+ .* (\S+)$/m.exec(status)?.[1];
-  if (signer !== EMULATOR_SIGNING_KEY_FINGERPRINT) {
-    throw new Error(
-      `${url} is signed by ${signer ?? 'no valid key'}, not the AWS key ${EMULATOR_SIGNING_KEY_FINGERPRINT}:\n${status}`,
-    );
-  }
-  rmSync(sig, { force: true });
-  rmSync(key, { force: true });
-  rmSync(gnupgHome, { force: true, recursive: true });
 }
 
 /** A PKCE verifier and its S256 challenge, as oidc-client-ts generates them. */
