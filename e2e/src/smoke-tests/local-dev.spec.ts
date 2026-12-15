@@ -6,8 +6,14 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { pipeline } from 'node:stream/promises';
 import { stripVTControlCharacters } from 'node:util';
-import { type ChildProcess, execSync, spawn } from 'child_process';
 import {
+  type ChildProcess,
+  execFileSync,
+  execSync,
+  spawn,
+} from 'child_process';
+import {
+  chmodSync,
   createReadStream,
   existsSync,
   readFileSync,
@@ -2211,6 +2217,18 @@ def list_examples_by_category(category: str) -> list[ExampleItem]:
  */
 const EMULATOR_MAJOR_VERSION = '1.';
 
+/**
+ * The key AWS signs emulator packages with, and its fingerprint as the AWS
+ * Emulator user guide states it ("To verify the package before you install
+ * it"). The key comes from the same host as the package, so the fingerprint is
+ * what makes the check worth anything. If AWS rotates the key, this fails until
+ * the fingerprint is updated from the guide.
+ */
+const EMULATOR_SIGNING_KEY_URL =
+  'https://downloads.aws.com/keys/gpg/current.asc';
+const EMULATOR_SIGNING_KEY_FINGERPRINT =
+  '98BCF336A3BE53B734E967C52E5BF49BD940F624';
+
 // Not the emulator's default 9297, so a developer's own emulator is neither
 // used by this suite nor disturbed by it.
 const EMULATOR_PORT = 9397;
@@ -2234,15 +2252,16 @@ interface EmulatedCognitoProps {
 }
 
 /**
- * Downloads and unpacks the current `LTS/latest` emulator RPM. `rpm2cpio` needs
- * no root, where installing the package would — and a CI runner should not be
- * left with it installed.
+ * Downloads, verifies and unpacks the current `LTS/latest` emulator RPM.
+ * `rpm2cpio` needs no root, where installing the package would — and a CI
+ * runner should not be left with it installed.
  *
  * Only `LTS/latest` can be downloaded: every versioned path under it answers
  * 403 (checked for both architectures on 2026-12-11). It is fetched fresh on
  * every run so the suite always tests the build a developer would get, and its
  * version and sha256 are logged on one line so a failing run names the build.
- * The major-version check only catches a download that is not the emulator.
+ * Nothing in it runs before its AWS signature checks out. The major-version
+ * check only catches a signed download that is not the emulator.
  */
 async function installEmulator(): Promise<string> {
   const arch = process.arch === 'arm64' ? 'aarch64' : 'x86_64';
@@ -2254,6 +2273,7 @@ async function installEmulator(): Promise<string> {
     ['curl', 'curl'],
     ['rpm2cpio', 'rpm'],
     ['cpio', 'cpio'],
+    ['gpg', 'gnupg'],
   ]) {
     try {
       execSync(`command -v ${tool}`, { stdio: 'ignore' });
@@ -2269,6 +2289,7 @@ async function installEmulator(): Promise<string> {
   const url = `https://downloads.aws.com/aws-emulator/packages/aws-emulator/LTS/latest/aws-emulator-${arch}.rpm`;
   const rpm = `${dir}/aws-emulator.rpm`;
   execSync(`curl -fsSLo '${rpm}' '${url}'`, { stdio: 'inherit' });
+  verifyEmulatorSignature(dir, rpm, url);
 
   const digest = createHash('sha256');
   await pipeline(createReadStream(rpm), digest);
@@ -2287,13 +2308,63 @@ async function installEmulator(): Promise<string> {
     encoding: 'utf-8',
   });
   const version = /^Version: (\S+)$/m.exec(reported)?.[1] ?? 'unknown';
-  console.log(`AWS Emulator ${version} ${arch} sha256 ${sha256} from ${url}`);
+  console.log(
+    `AWS Emulator ${version} ${arch} sha256 ${sha256} signed by ${EMULATOR_SIGNING_KEY_FINGERPRINT} from ${url}`,
+  );
   if (!version.startsWith(EMULATOR_MAJOR_VERSION)) {
     throw new Error(
       `${url} installed "${reported.trim()}", not an AWS Emulator ${EMULATOR_MAJOR_VERSION}x release.`,
     );
   }
   return binary;
+}
+
+/**
+ * Checks `rpm` against the detached signature AWS publishes beside it
+ * (`<url>.sig`), the way the AWS Emulator user guide does, and throws unless gpg
+ * reports a valid signature by the key with the documented fingerprint. The key
+ * goes into a keyring of its own, so the runner's keyring is not touched.
+ */
+function verifyEmulatorSignature(dir: string, rpm: string, url: string): void {
+  const sig = `${rpm}.sig`;
+  const key = `${dir}/aws-publishing.asc`;
+  execSync(`curl -fsSLo '${sig}' '${url}.sig'`, { stdio: 'inherit' });
+  execSync(`curl -fsSLo '${key}' '${EMULATOR_SIGNING_KEY_URL}'`, {
+    stdio: 'inherit',
+  });
+  const gnupgHome = `${dir}/gnupg`;
+  ensureDirSync(gnupgHome);
+  chmodSync(gnupgHome, 0o700);
+  const env = { ...process.env, GNUPGHOME: gnupgHome };
+  execFileSync('gpg', ['--batch', '--quiet', '--import', key], {
+    env,
+    stdio: 'inherit',
+  });
+
+  let status: string;
+  try {
+    status = execFileSync(
+      'gpg',
+      ['--batch', '--status-fd', '1', '--verify', sig, rpm],
+      { env, encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe'] },
+    );
+  } catch (e) {
+    const { stdout, stderr } = e as { stdout?: string; stderr?: string };
+    throw new Error(
+      `${url} failed its signature check against ${url}.sig:\n${stdout ?? ''}${stderr ?? ''}`,
+    );
+  }
+  // `VALIDSIG <signing key> ... <primary key>`. The primary key is the one the
+  // guide names, which also covers a signature made by one of its subkeys.
+  const signer = /^\[GNUPG:\] VALIDSIG \S+ .* (\S+)$/m.exec(status)?.[1];
+  if (signer !== EMULATOR_SIGNING_KEY_FINGERPRINT) {
+    throw new Error(
+      `${url} is signed by ${signer ?? 'no valid key'}, not the AWS key ${EMULATOR_SIGNING_KEY_FINGERPRINT}:\n${status}`,
+    );
+  }
+  rmSync(sig, { force: true });
+  rmSync(key, { force: true });
+  rmSync(gnupgHome, { force: true, recursive: true });
 }
 
 /** A PKCE verifier and its S256 challenge, as oidc-client-ts generates them. */
