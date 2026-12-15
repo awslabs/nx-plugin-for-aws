@@ -77,7 +77,7 @@ describe('smoke test - orpc-api', () => {
       opts,
     );
 
-    await connectApiProjectPermutations('website', 'orpc', '-', opts, 'orpc');
+    await connectApiProjectPermutations('website', 'orpc', '-', opts);
 
     for (const name of ORPC_PROJECT_NAMES) {
       const providerPath = join(

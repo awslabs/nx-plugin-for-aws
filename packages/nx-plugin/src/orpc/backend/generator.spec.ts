@@ -2,7 +2,12 @@
  * Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
  * SPDX-License-Identifier: Apache-2.0
  */
-import { readProjectConfiguration, type Tree, updateJson } from '@nx/devkit';
+import {
+  readProjectConfiguration,
+  type Tree,
+  updateJson,
+  updateProjectConfiguration,
+} from '@nx/devkit';
 import { expectHasMetricTags } from '../../utils/metrics-assertions.js';
 import { createTreeUsingTsSolutionSetup } from '../../utils/test.js';
 import {
@@ -38,6 +43,7 @@ describe('orpc backend generator', () => {
     });
     expect(projectConfig.targets?.serve).toBeDefined();
     expect(projectConfig.targets?.dev).toBeDefined();
+    expect(projectConfig.targets?.emulate).toBeDefined();
     expect(projectConfig.targets?.bundle).toBeDefined();
 
     const pkgJson = JSON.parse(
@@ -389,5 +395,88 @@ describe('orpc backend generator', () => {
       tree.read('apps/api-two/src/local-server.ts', 'utf-8') ?? '';
     expect(oneServer).toContain('2022');
     expect(twoServer).toContain('2023');
+  });
+
+  it('should add an emulate target that runs serve against the emulator', async () => {
+    await tsOrpcApiGenerator(tree, {
+      name: 'TestApi',
+      directory: 'apps',
+      infra: 'http-lambda',
+      auth: 'iam',
+      integrationPattern: 'isolated',
+      iac: 'cdk',
+    });
+
+    const projectConfig = readProjectConfiguration(tree, '@proj/test-api');
+    expect(projectConfig.targets?.serve).toBeDefined();
+    expect(projectConfig.targets?.dev).toBeDefined();
+    expect(projectConfig.targets?.emulate?.executor).toBe('nx:run-commands');
+    expect(projectConfig.targets?.emulate?.continuous).toBe(true);
+    expect(projectConfig.targets?.emulate?.options?.commands).toEqual([
+      'tsx ../../packages/common/scripts/src/emulator/emulate.ts tsx --watch src/local-server.ts',
+    ]);
+    // LOCAL_DEV makes `dev` use a local container, so `emulate` must leave it
+    // unset to route vended clients through AWS_ENDPOINT_URL to the emulator.
+    expect(
+      projectConfig.targets?.emulate?.options?.env ?? {},
+    ).not.toHaveProperty('LOCAL_DEV');
+    expect(tree.exists('packages/common/scripts/src/emulator/emulate.ts')).toBe(
+      true,
+    );
+
+    const scriptsPkg = JSON.parse(
+      tree.read('packages/common/scripts/package.json', 'utf-8') ?? '{}',
+    );
+    expect(
+      scriptsPkg.dependencies?.['@aws-sdk/client-appconfig'],
+    ).toBeDefined();
+    const rootPkg = JSON.parse(tree.read('package.json', 'utf-8') ?? '{}');
+    expect(rootPkg.devDependencies?.tsx).toBeDefined();
+  });
+
+  it('should add an emulate target with no infrastructure', async () => {
+    await tsOrpcApiGenerator(tree, {
+      name: 'TestApi',
+      directory: 'apps',
+      infra: 'none',
+      auth: 'iam',
+      iac: 'cdk',
+    });
+
+    const projectConfig = readProjectConfiguration(tree, '@proj/test-api');
+    expect(projectConfig.targets?.serve).toBeDefined();
+    expect(projectConfig.targets?.dev).toBeDefined();
+    expect(projectConfig.targets?.emulate?.options?.commands).toEqual([
+      'tsx ../../packages/common/scripts/src/emulator/emulate.ts tsx --watch src/local-server.ts',
+    ]);
+  });
+
+  it('should preserve emulate dependsOn added by connection generators when re-run', async () => {
+    const options = {
+      name: 'TestApi',
+      directory: 'apps',
+      infra: 'http-lambda' as const,
+      auth: 'iam' as const,
+      integrationPattern: 'isolated' as const,
+      iac: 'cdk' as const,
+    };
+
+    await tsOrpcApiGenerator(tree, options);
+
+    const projectConfig = readProjectConfiguration(tree, '@proj/test-api');
+    if (!projectConfig.targets?.emulate) {
+      throw new Error('Expected emulate target to be configured');
+    }
+    projectConfig.targets.emulate.dependsOn = [
+      { projects: ['@proj/my-table'], target: 'emulate' },
+    ];
+    updateProjectConfiguration(tree, '@proj/test-api', projectConfig);
+
+    await tsOrpcApiGenerator(tree, options);
+
+    const updatedConfig = readProjectConfiguration(tree, '@proj/test-api');
+    expect(updatedConfig.targets?.emulate?.dependsOn).toEqual([
+      { projects: ['@proj/my-table'], target: 'emulate' },
+    ]);
   });
 });

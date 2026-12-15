@@ -45,7 +45,6 @@ export const connectApiProjectPermutations = async (
   namePrefix: string,
   sep = '-',
   opts?: RunCmdOpts,
-  _framework?: string,
 ) => {
   for (const auth of AUTH_TYPES) {
     for (const infra of INFRA_TYPES) {
