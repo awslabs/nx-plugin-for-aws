@@ -10,8 +10,13 @@ import {
   type Tree,
   updateProjectConfiguration,
 } from '@nx/devkit';
+import {
+  addTsApiLambdaBundleTargets,
+  configureTsApiServeTargets,
+  ensureTsApiBackendProject,
+  generateTsApiCustomAuthorizer,
+} from '../../ts/api/backend-helpers.js';
 import tsContainerGenerator from '../../ts/container/generator.js';
-import tsProjectGenerator from '../../ts/lib/generator.js';
 import { addTsDependencies } from '../../utils/add-dependencies.js';
 import {
   API_CONSTRUCTS_DEPENDENCIES,
@@ -19,10 +24,7 @@ import {
   addApiGatewayInfra,
 } from '../../utils/api-constructs/api-constructs.js';
 import { addTrpcOperationsMetadataTarget } from '../../utils/api-constructs/trpc-operations-metadata.js';
-import {
-  addTypeScriptBundleTarget,
-  BUNDLE_DEPENDENCIES,
-} from '../../utils/bundle/bundle.js';
+import { BUNDLE_DEPENDENCIES } from '../../utils/bundle/bundle.js';
 import {
   CONTAINER_HEALTH_CHECK_PATH,
   CONTAINER_PORT,
@@ -36,10 +38,8 @@ import { resolveIac } from '../../utils/iac.js';
 import { installDependencies } from '../../utils/install.js';
 import { addGeneratorMetricsIfApplicable } from '../../utils/metrics.js';
 import { esmVars } from '../../utils/module-format.js';
-import { kebabCase, toClassName } from '../../utils/names.js';
-import { getNpmScopePrefix } from '../../utils/npm-scope.js';
+import { toClassName } from '../../utils/names.js';
 import {
-  addArtifactDependencyToTargets,
   addGeneratorMetadata,
   getGeneratorInfo,
   type NxGeneratorInfo,
@@ -143,45 +143,19 @@ export async function tsTrpcApiGenerator(
     );
   }
 
-  const apiNamespace = getNpmScopePrefix(tree);
-  const apiNameKebabCase = kebabCase(options.name);
-  const apiNameClassName = toClassName(options.name);
+  const {
+    apiNameKebabCase,
+    apiNameClassName,
+    backendName,
+    backendProjectName,
+    projectConfig,
+    backendRoot,
+  } = await ensureTsApiBackendProject(tree, options);
 
   // The container service is a component of the API project. Suffixed so its
   // construct class cannot collide with the API construct of the same name.
   const containerName = `${apiNameKebabCase}-container`;
   const containerClassName = toClassName(containerName);
-
-  const backendName = apiNameKebabCase;
-  const backendProjectName = `${apiNamespace}${backendName}`;
-
-  let projectExists: boolean;
-  try {
-    readProjectConfigurationUnqualified(tree, backendProjectName);
-    projectExists = true;
-  } catch {
-    projectExists = false;
-  }
-
-  if (!projectExists) {
-    await tsProjectGenerator(tree, {
-      name: backendName,
-      directory: options.directory,
-      subDirectory: options.subDirectory,
-      preferInstallDependencies: false,
-    });
-  }
-
-  const projectConfig = readProjectConfigurationUnqualified(
-    tree,
-    backendProjectName,
-  );
-  const backendRoot = projectConfig.root;
-
-  if (!projectExists) {
-    // Clear the placeholder barrel from ts#project so the API's own is written.
-    tree.delete(joinPathFragments(backendRoot, 'src', 'index.ts'));
-  }
 
   // Reserved before ts#container runs, so the API keeps the port tRPC projects
   // use and ts#container assigns its own above it.
@@ -317,67 +291,32 @@ export async function tsTrpcApiGenerator(
     }
   }
 
-  projectConfig.targets.serve = {
-    executor: 'nx:run-commands',
-    continuous: true,
-    options: {
-      commands: [
-        isEcs
-          ? `tsx --watch src/${containerName}/index.ts`
-          : 'tsx --watch src/local-server.ts',
-      ],
-      cwd: '{projectRoot}',
-      // The container entry point reads its port and bind address from the
-      // environment, and defaults to loopback when HOST is unset.
-      ...(isEcs && { env: { PORT: `${port}` } }),
-    },
-  };
-
-  projectConfig.targets['dev'] = {
-    ...projectConfig.targets['dev'],
-    ...projectConfig.targets.serve,
-    options: {
-      ...projectConfig.targets.serve.options,
-      env: {
-        ...projectConfig.targets.serve.options.env,
-        LOCAL_DEV: 'true',
-      },
-    },
-  };
+  configureTsApiServeTargets(projectConfig, {
+    command: isEcs
+      ? `tsx --watch src/${containerName}/index.ts`
+      : 'tsx --watch src/local-server.ts',
+    // The container entry point reads its port and bind address from the
+    // environment, and defaults to loopback when HOST is unset.
+    ...(isEcs && { portEnv: port }),
+  });
 
   // Added after the ECS surgery above, so the command it derives from `serve`
   // is the one the project ends up with.
   await addEmulateTarget(tree, { project: projectConfig }, DEPENDENCIES);
 
   if (options.infra !== 'none') {
-    // The ECS variant has no Lambda handler to bundle: ts#container bundles the
-    // container's entry point instead.
-    if (!isEcs) {
-      await addTypeScriptBundleTarget(
-        tree,
+    await addTsApiLambdaBundleTargets(
+      tree,
+      {
         projectConfig,
-        {
-          targetFilePath: 'src/handler.ts',
-          external: [/@aws-sdk\/.*/], // lambda runtime provides aws sdk
-        },
-        DEPENDENCIES,
-      );
-    }
-
-    if (options.auth === 'custom') {
-      await addTypeScriptBundleTarget(
-        tree,
-        projectConfig,
-        {
-          targetFilePath: 'src/authorizer.ts',
-          bundleOutputDir: 'authorizer',
-          external: [/@aws-sdk\/.*/],
-        },
-        DEPENDENCIES,
-      );
-    }
-
-    addArtifactDependencyToTargets(projectConfig, 'bundle');
+        infra: options.infra,
+        auth: options.auth,
+        // The ECS variant has no Lambda handler to bundle: ts#container bundles the
+        // container's entry point instead.
+        includeHandler: !isEcs,
+      },
+      DEPENDENCIES,
+    );
 
     // Terraform defines one Lambda function per operation from a generated
     // metadata file; CDK derives the same information from the router's types.
@@ -407,29 +346,11 @@ export async function tsTrpcApiGenerator(
 
   tree.delete(joinPathFragments(backendRoot, 'src', 'lib'));
 
-  if (options.infra !== 'none' && options.auth === 'custom') {
-    // Both HTTP API variants take the HTTP API authorizer event and response.
-    const authorizerType = options.infra === 'rest-lambda' ? 'rest' : 'http';
-    generateFiles(
-      tree,
-      joinPathFragments(
-        import.meta.dirname,
-        '..',
-        '..',
-        'utils',
-        'api-constructs',
-        'files',
-        'cdk',
-        'authorizer',
-        authorizerType,
-      ),
-      joinPathFragments(backendRoot, 'src'),
-      {},
-      {
-        overwriteStrategy: OverwriteStrategy.KeepExisting,
-      },
-    );
-  }
+  generateTsApiCustomAuthorizer(tree, {
+    backendRoot,
+    infra: options.infra,
+    auth: options.auth,
+  });
 
   // Remove streaming schema helper for HTTP APIs (API Gateway HTTP API doesn't support streaming)
   if (options.infra !== 'rest-lambda' && options.infra !== 'none') {

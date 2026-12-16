@@ -1,0 +1,29 @@
+import { createServer } from 'node:http';
+import { RPCHandler } from '@orpc/server/node';
+import { CORSPlugin } from '@orpc/server/plugins';
+import type { Context } from './init<% if (esm) { %>.js<% } %>';
+import { appRouter } from './router<% if (esm) { %>.js<% } %>';
+
+const PORT = <%- port %>;
+// Loopback, so the local server accepts connections only from this machine.
+const HOST = process.env.HOST || '127.0.0.1';
+
+const handler = new RPCHandler<Context>(appRouter, {
+  plugins: [new CORSPlugin()],
+});
+
+const server = createServer(async (req, res) => {
+  const { matched } = await handler.handle(req, res, {
+    context: {},
+  });
+
+  if (!matched) {
+    res.statusCode = 404;
+    res.setHeader('content-type', 'application/json');
+    res.end(JSON.stringify({ message: 'Not Found' }));
+  }
+});
+
+server.listen(PORT, HOST, () => {
+  console.log(`Local oRPC server listening on ${HOST}:${PORT}`);
+});

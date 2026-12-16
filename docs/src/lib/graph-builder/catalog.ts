@@ -206,6 +206,7 @@ const toProperties = (
  */
 const PRESENTATION: Record<string, { category: string; logo: string }> = {
   'ts#trpc-api': { category: 'API', logo: 'trpc' },
+  'ts#orpc-api': { category: 'API', logo: 'orpc' },
   'ts#smithy-api': { category: 'API', logo: 'smithy' },
   'py#fast-api': { category: 'API', logo: 'fastapi' },
   'ts#container': { category: 'API', logo: 'typescript' },

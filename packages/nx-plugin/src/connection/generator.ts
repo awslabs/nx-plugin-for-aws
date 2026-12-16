@@ -5,6 +5,7 @@
 import {
   joinPathFragments,
   type ProjectConfiguration,
+  readJson,
   type Tree,
 } from '@nx/devkit';
 import agentcoreGatewayAgentConnectionGenerator from '../agentcore-gateway/agent-connection/generator.js';
@@ -12,6 +13,7 @@ import agentcoreGatewayGatewayConnectionGenerator from '../agentcore-gateway/gat
 import { AGENTCORE_GATEWAY_GENERATOR_INFO } from '../agentcore-gateway/generator.js';
 import agentcoreGatewayMcpConnectionGenerator from '../agentcore-gateway/mcp-connection/generator.js';
 import agentcoreGatewayReactConnectionGenerator from '../agentcore-gateway/react-connection/generator.js';
+import orpcReactGenerator from '../orpc/react/generator.js';
 import pyAgentA2aConnectionGenerator from '../py/agent/a2a-connection/generator.js';
 import pyAgentGatewayConnectionGenerator from '../py/agent/gateway-connection/generator.js';
 import pyAgentMcpConnectionGenerator from '../py/agent/mcp-connection/generator.js';
@@ -113,6 +115,12 @@ const CONNECTION_GENERATORS = {
     tsDynamoDBSmithyConnectionGenerator(tree, options),
   'ts#mcp-server -> ts#dynamodb': (tree, options) =>
     tsDynamoDBMcpServerConnectionGenerator(tree, options),
+  'ts#react-website -> ts#orpc-api': (tree, options) =>
+    orpcReactGenerator(tree, {
+      frontendProjectName: options.sourceProject,
+      backendProjectName: options.targetProject,
+      preferInstallDependencies: options.preferInstallDependencies,
+    }),
   'ts#react-website -> ts#trpc-api': (tree, options) =>
     trpcReactGenerator(tree, {
       frontendProjectName: options.sourceProject,
@@ -442,6 +450,10 @@ const determineProjectTypeFromConfig = async (
   // NB: if adding new checks, ensure these go from most to least specific
   // eg. react website is more specific than typescript project
 
+  if (await isOrpcApi(tree, projectConfiguration)) {
+    return 'ts#orpc-api';
+  }
+
   if (await isTrpcApi(tree, projectConfiguration)) {
     return 'ts#trpc-api';
   }
@@ -485,6 +497,52 @@ const sourceRoot = (projectConfiguration: ProjectConfiguration) =>
   projectConfiguration.sourceRoot ??
   joinPathFragments(projectConfiguration.root, 'src');
 
+const hasAppRouterExport = async (
+  tree: Tree,
+  projectConfiguration: ProjectConfiguration,
+): Promise<boolean> => {
+  const srcRoot = sourceRoot(projectConfiguration);
+  for (const relPath of ['index.ts', 'router.ts', 'lambdas/router.ts']) {
+    const content = tree.read(joinPathFragments(srcRoot, relPath), 'utf-8');
+    if (
+      content !== null &&
+      (await hasExportDeclaration(tree, content, 'AppRouter'))
+    ) {
+      return true;
+    }
+  }
+  return false;
+};
+
+const isOrpcApi = async (
+  tree: Tree,
+  projectConfiguration: ProjectConfiguration,
+): Promise<boolean> => {
+  if ((projectConfiguration.metadata as any)?.apiType === 'orpc') {
+    return true;
+  }
+
+  const packageJsonPath = joinPathFragments(
+    projectConfiguration.root,
+    'package.json',
+  );
+  if (!tree.exists(packageJsonPath)) {
+    return false;
+  }
+
+  const packageJson = readJson<{
+    dependencies?: Record<string, string>;
+    devDependencies?: Record<string, string>;
+  }>(tree, packageJsonPath);
+  const hasOrpcServer = Boolean(
+    packageJson.dependencies?.['@orpc/server'] ||
+      packageJson.devDependencies?.['@orpc/server'],
+  );
+  return (
+    hasOrpcServer && (await hasAppRouterExport(tree, projectConfiguration))
+  );
+};
+
 const isTrpcApi = async (
   tree: Tree,
   projectConfiguration: ProjectConfiguration,
@@ -494,44 +552,7 @@ const isTrpcApi = async (
     return true;
   }
 
-  // Find the src/index.ts
-  const indexTs = tree.read(
-    joinPathFragments(sourceRoot(projectConfiguration), 'index.ts'),
-    'utf-8',
-  );
-  if (indexTs === null) {
-    return false;
-  }
-
-  // If the index file exports an AppRouter, it's a trpc api
-  if (await hasExportDeclaration(tree, indexTs, 'AppRouter')) {
-    return true;
-  }
-
-  // If there's a src/router.ts or src/lambdas/router.ts which exports an AppRouter, it's a trpc api
-  const trpcRouter =
-    tree.read(
-      joinPathFragments(sourceRoot(projectConfiguration), 'router.ts'),
-      'utf-8',
-    ) ??
-    tree.read(
-      joinPathFragments(
-        sourceRoot(projectConfiguration),
-        'lambdas',
-        'router.ts',
-      ),
-      'utf-8',
-    );
-
-  if (trpcRouter === null) {
-    return false;
-  }
-
-  if (await hasExportDeclaration(tree, trpcRouter, 'AppRouter')) {
-    return true;
-  }
-
-  return false;
+  return await hasAppRouterExport(tree, projectConfiguration);
 };
 
 const isReact = (

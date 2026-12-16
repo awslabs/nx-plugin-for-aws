@@ -557,6 +557,10 @@ export default defineConfig({
                       link: '/guides/trpc',
                     },
                     {
+                      label: 'oRPC',
+                      link: '/guides/orpc',
+                    },
+                    {
                       label: 'Smithy',
                       link: '/guides/ts-smithy-api',
                     },

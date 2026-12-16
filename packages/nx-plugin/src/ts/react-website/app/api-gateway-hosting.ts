@@ -35,7 +35,7 @@ export const assertRestApiProject = (tree: Tree, apiProject?: string) => {
     .metadata as Record<string, string | undefined> | undefined;
   if (!metadata?.apiName) {
     throw new Error(
-      `${apiProject} is not an API project. Generate one with ts#smithy-api, ts#trpc-api or py#fast-api first.`,
+      `${apiProject} is not an API project. Generate one with ts#smithy-api, ts#trpc-api, ts#orpc-api or py#fast-api first.`,
     );
   }
   // Smithy APIs record no infra and are always REST APIs

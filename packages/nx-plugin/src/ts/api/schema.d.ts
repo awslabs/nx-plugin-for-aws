@@ -9,7 +9,7 @@ import { TsProjectGeneratorSchema } from '../lib/schema';
 
 export interface TsApiGeneratorSchema {
   name: string;
-  framework?: 'trpc' | 'smithy';
+  framework?: 'trpc' | 'orpc' | 'smithy';
   namespace?: string;
   infra: 'rest-lambda' | 'http-lambda' | 'http-ecs' | 'none';
   integrationPattern?: 'isolated' | 'shared';

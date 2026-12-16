@@ -261,6 +261,13 @@ const trpcApi = async (opts: Opts, s: string): Promise<Side> => {
   );
   return { project: `trpc-api-${s}` };
 };
+const orpcApi = async (opts: Opts, s: string): Promise<Side> => {
+  await runCLI(
+    `generate @aws/nx-plugin:ts#api --framework=orpc --name=orpc-api-${s} --no-interactive`,
+    opts,
+  );
+  return { project: `orpc-api-${s}` };
+};
 const smithyApi = async (opts: Opts, s: string): Promise<Side> => {
   await runCLI(
     `generate @aws/nx-plugin:ts#api --framework=smithy --name=smithy-api-${s} --no-interactive`,
@@ -430,6 +437,7 @@ const CONNECTION_CASES = {
   'ts#mcp-server -> ts#rdb': [pair(tsMcp, rdb)],
   'ts#mcp-server -> ts#dynamodb': [pair(tsMcp, tsDynamodb)],
   'ts#react-website -> ts#trpc-api': [pair(website, trpcApi)],
+  'ts#react-website -> ts#orpc-api': [pair(website, orpcApi)],
   'ts#react-website -> py#fast-api': [pair(website, fastApi)],
   'ts#react-website -> ts#smithy-api': [pair(website, smithyApi)],
   'ts#react-website -> ts#agent': [

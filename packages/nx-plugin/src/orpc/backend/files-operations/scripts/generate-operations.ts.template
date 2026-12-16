@@ -1,0 +1,34 @@
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { toHttpPath } from '@orpc/client/standard';
+import { fallbackContractConfig } from '@orpc/contract';
+import { type AnyRouter, traverseContractProcedures } from '@orpc/server';
+import { appRouter } from '../src/router<% if (esm) { %>.js<% } %>';
+
+/**
+ * Traverses the oRPC router into operation names (dot notation for nested
+ * routers) with the HTTP path and method each procedure is served on.
+ */
+const toOperations = (
+  router: AnyRouter,
+): Record<string, { path: string; method: string }> => {
+  const operations: Record<string, { path: string; method: string }> = {};
+  traverseContractProcedures({ router, path: [] }, ({ path, contract }) => {
+    const operationName = path.join('.');
+    const route = contract['~orpc'].route;
+    operations[operationName] = {
+      path: toHttpPath(path),
+      method: fallbackContractConfig('defaultMethod', route.method),
+    };
+  });
+  return operations;
+};
+
+// Sorted by operation name so the file is stable and does not churn the Terraform plan
+const operations = Object.fromEntries(
+  Object.entries(toOperations(appRouter)).sort(([a], [b]) => a.localeCompare(b)),
+);
+
+const outputFile = process.argv[2];
+mkdirSync(dirname(outputFile), { recursive: true });
+writeFileSync(outputFile, `${JSON.stringify(operations, null, 2)}\n`);
