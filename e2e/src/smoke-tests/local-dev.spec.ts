@@ -6,10 +6,16 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { pipeline } from 'node:stream/promises';
 import { stripVTControlCharacters } from 'node:util';
-import { type ChildProcess, execSync, spawn } from 'child_process';
+import {
+  type ChildProcess,
+  execFileSync,
+  execSync,
+  spawn,
+} from 'child_process';
 import {
   createReadStream,
   existsSync,
+  mkdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -2205,21 +2211,24 @@ def list_examples_by_category(category: str) -> list[ExampleItem]:
  * It runs on **Linux only**: the emulator installs as a native package there and
  * runs in a container everywhere else, which this does not set up.
  *
- * The emulator version is **pinned**. AWS releases it many times a day and
- * behaviour its own fidelity tests do not cover changes between releases, so a
- * floating version would fail this suite for reasons outside this repository.
- * Raise `EMULATOR_VERSION` deliberately, and only with this suite passing on it.
+ * The emulator version **floats** on `LTS/latest`. AWS republishes it several
+ * times a day and serves no older build, so a pin went stale within hours. This
+ * suite's own sign-in flow is what catches a release that breaks the target.
  */
-const EMULATOR_VERSION = '1.0.1234';
+const EMULATOR_MAJOR_VERSION = '1.';
 
 /**
- * That release's RPM per architecture, downloaded and hashed on 2026-12-14.
- * Raise these with `EMULATOR_VERSION`, never on their own.
+ * The key AWS signs emulator packages with, and its fingerprint as the AWS
+ * Emulator user guide states it ("To verify the package before you install
+ * it"). The key comes from the same host as the package, so the fingerprint is
+ * what makes the check worth anything. If AWS rotates the key, this fails until
+ * the fingerprint is updated from the guide.
  */
-const EMULATOR_SHA256: Record<string, string> = {
-  x86_64: '47ed3c1320016cb2dc1925b2e4c10bac871a93bc5187ba3cf835745178536b06',
-  aarch64: 'ffe6c98af3b80786009e7ff177e92fdcaa50037247b8d0cc0d2b391ea202d84a',
-};
+const EMULATOR_SIGNING_KEY_URL =
+  'https://downloads.aws.com/keys/gpg/current.asc';
+const EMULATOR_SIGNING_KEY_FINGERPRINT =
+  '98BCF336A3BE53B734E967C52E5BF49BD940F624';
+
 // Not the emulator's default 9297, so a developer's own emulator is neither
 // used by this suite nor disturbed by it.
 const EMULATOR_PORT = 9397;
@@ -2243,31 +2252,28 @@ interface EmulatedCognitoProps {
 }
 
 /**
- * Unpacks the pinned emulator RPM. `rpm2cpio` needs no root, where installing
- * the package would — and a CI runner should not be left with it installed.
+ * Downloads, verifies and unpacks the current `LTS/latest` emulator RPM.
+ * `rpm2cpio` needs no root, where installing the package would — and a CI
+ * runner should not be left with it installed.
  *
  * Only `LTS/latest` can be downloaded: every versioned path under it answers
- * 403 (checked for both architectures on 2026-12-11), so the pin is held to by
- * checking what `latest` turns out to be rather than by asking for it. Both
- * checks matter — the checksum catches a release that moved, and the binary's
- * own version catches a checksum raised without the version beside it.
- *
- * The unpacked tree is cached beside the test workspace rather than inside it,
- * because `beforeAll` deletes the workspace on every run. CI restores that
- * directory with `actions/cache`, keyed on the version and this sha256, so a
- * cache hit is the pinned build even after `LTS/latest` has moved on. The RPM
- * is deleted once unpacked so the cache holds only the tree.
+ * 403 (checked for both architectures on 2026-12-11). It is fetched fresh on
+ * every run so the suite always tests the build a developer would get, and its
+ * version and sha256 are logged on one line so a failing run names the build.
+ * Nothing in it runs before its AWS signature checks out. The major-version
+ * check only catches a signed download that is not the emulator.
  */
 async function installEmulator(): Promise<string> {
   const arch = process.arch === 'arm64' ? 'aarch64' : 'x86_64';
-  const dir = `${tmpProjPath()}/.aws-emulator-${EMULATOR_VERSION}`;
+  // Beside the test workspace rather than inside it, which `beforeAll` deletes.
+  const dir = `${tmpProjPath()}/.aws-emulator`;
   const binary = `${dir}/opt/aws-emulator/bin/aws-emulator`;
-  if (existsSync(binary)) return binary;
 
   for (const [tool, install] of [
     ['curl', 'curl'],
     ['rpm2cpio', 'rpm'],
     ['cpio', 'cpio'],
+    ['gpg', 'gnupg'],
   ]) {
     try {
       execSync(`command -v ${tool}`, { stdio: 'ignore' });
@@ -2282,35 +2288,155 @@ async function installEmulator(): Promise<string> {
   ensureDirSync(dir);
   const url = `https://downloads.aws.com/aws-emulator/packages/aws-emulator/LTS/latest/aws-emulator-${arch}.rpm`;
   const rpm = `${dir}/aws-emulator.rpm`;
-  execSync(`curl -fsSLo '${rpm}' '${url}'`, { stdio: 'inherit' });
+  const signer = downloadSignedEmulator(dir, rpm, url);
 
   const digest = createHash('sha256');
   await pipeline(createReadStream(rpm), digest);
   const sha256 = digest.digest('hex');
-  if (sha256 !== EMULATOR_SHA256[arch]) {
-    throw new Error(
-      `${url} is sha256 ${sha256}, not the ${EMULATOR_SHA256[arch]} pinned for ${EMULATOR_VERSION}. AWS has published a newer LTS release. Run this suite against it, then raise EMULATOR_VERSION and the ${arch} entry in EMULATOR_SHA256 together.`,
-    );
-  }
 
   execSync('rpm2cpio aws-emulator.rpm | cpio -idm', {
     cwd: dir,
     stdio: 'inherit',
   });
-  // Nothing reads the RPM again, and leaving it would double the CI cache entry.
   rmSync(rpm, { force: true });
   if (!existsSync(binary)) {
     throw new Error(`The emulator RPM unpacked without ${binary}`);
   }
+  // `--version` prints `Version: 1.0.1234`, then the release date and commit.
   const reported = execSync(`'${binary}' --version`, {
     encoding: 'utf-8',
-  }).trim();
-  if (!reported.includes(EMULATOR_VERSION)) {
+  });
+  const version = /^Version: (\S+)$/m.exec(reported)?.[1] ?? 'unknown';
+  console.log(
+    `AWS Emulator ${version} ${arch} sha256 ${sha256} signed by ${signer} from ${url}`,
+  );
+  if (!version.startsWith(EMULATOR_MAJOR_VERSION)) {
     throw new Error(
-      `${url} installed "${reported}", not the pinned ${EMULATOR_VERSION}, although its checksum matched. Raise EMULATOR_VERSION and EMULATOR_SHA256 together.`,
+      `${url} installed "${reported.trim()}", not an AWS Emulator ${EMULATOR_MAJOR_VERSION}x release.`,
     );
   }
   return binary;
+}
+
+/**
+ * Downloads `url` to `rpm` and checks its signature, fetching both a second
+ * time before failing: `LTS/latest` can be republished between the RPM and
+ * `.sig` downloads, which reads exactly like a bad signature. Returns the
+ * fingerprint of the key that signed it.
+ */
+function downloadSignedEmulator(dir: string, rpm: string, url: string): string {
+  try {
+    download(url, rpm, 'the AWS Emulator RPM');
+    return verifyEmulatorSignature(dir, rpm, url);
+  } catch (first) {
+    console.warn(
+      `Downloading the AWS Emulator and its signature again, once: ${(first as Error).message}`,
+    );
+  }
+  try {
+    download(url, rpm, 'the AWS Emulator RPM');
+    return verifyEmulatorSignature(dir, rpm, url);
+  } catch (e) {
+    throw new Error(
+      `${(e as Error).message}\nThis failed on two fresh downloads of both the RPM and its signature, so it is not ${url} being republished between them.`,
+    );
+  }
+}
+
+function download(from: string, to: string, what: string): void {
+  try {
+    execFileSync('curl', ['-fsSLo', to, from], { stdio: 'inherit' });
+  } catch {
+    throw new Error(
+      `Could not download ${what} from ${from} (curl's reason is above).`,
+    );
+  }
+}
+
+/** gpg's per-signature status lines that mean "do not trust this file". */
+const REJECTED_SIGNATURE =
+  /^\[GNUPG:\] (EXPKEYSIG|REVKEYSIG|EXPSIG|BADSIG|ERRSIG) /m;
+
+/**
+ * Checks `rpm` against the detached signature AWS publishes beside it
+ * (`<url>.sig`), the way the AWS Emulator user guide does, and returns the
+ * signer's fingerprint. It throws unless gpg reports a good signature by the
+ * key with the documented fingerprint. A signature by that key after it expired
+ * or was revoked fails too, though gpg itself exits 0 for those. The key goes
+ * into a keyring of its own, so the runner's keyring is not touched.
+ */
+function verifyEmulatorSignature(
+  dir: string,
+  rpm: string,
+  url: string,
+): string {
+  const sig = `${rpm}.sig`;
+  const key = `${dir}/aws-publishing.asc`;
+  const gnupgHome = `${dir}/gnupg`;
+  const env = { ...process.env, GNUPGHOME: gnupgHome };
+  const output = (e: unknown) => {
+    const { stdout, stderr } = e as { stdout?: string; stderr?: string };
+    return `${stdout ?? ''}${stderr ?? ''}`;
+  };
+  try {
+    download(`${url}.sig`, sig, 'its signature');
+    download(EMULATOR_SIGNING_KEY_URL, key, 'the AWS signing key');
+    mkdirSync(gnupgHome, { recursive: true, mode: 0o700 });
+    try {
+      execFileSync('gpg', ['--batch', '--quiet', '--import', key], {
+        env,
+        encoding: 'utf-8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+    } catch (e) {
+      throw new Error(
+        `Could not import the AWS signing key from ${EMULATOR_SIGNING_KEY_URL}:\n${output(e)}`,
+      );
+    }
+
+    let status: string;
+    try {
+      status = execFileSync(
+        'gpg',
+        ['--batch', '--status-fd', '1', '--verify', sig, rpm],
+        { env, encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe'] },
+      );
+    } catch (e) {
+      throw new Error(
+        `${url} failed its signature check against ${url}.sig:\n${output(e)}`,
+      );
+    }
+    const rejected = REJECTED_SIGNATURE.exec(status)?.[1];
+    if (rejected || !/^\[GNUPG:\] GOODSIG /m.test(status)) {
+      throw new Error(
+        `${url} has no good signature in ${url}.sig (${rejected ?? 'no GOODSIG'}; EXPKEYSIG and REVKEYSIG mean the key expired or was revoked):\n${status}`,
+      );
+    }
+    // `VALIDSIG <signing key> ... <primary key>`, one per signature. The
+    // primary key is the one the guide names, which also covers a signature
+    // made by one of its subkeys.
+    const signers = [
+      ...status.matchAll(/^\[GNUPG:\] VALIDSIG \S+ .* (\S+)$/gm),
+    ].map((m) => m[1]);
+    const signer = signers.find((s) => s === EMULATOR_SIGNING_KEY_FINGERPRINT);
+    if (!signer) {
+      throw new Error(
+        `${url} is signed by ${signers.join(', ') || 'no valid key'}, not the AWS key ${EMULATOR_SIGNING_KEY_FINGERPRINT}:\n${status}`,
+      );
+    }
+    return signer;
+  } finally {
+    try {
+      // `gpg --import` starts an agent on this keyring. Stop it before the
+      // keyring goes.
+      execFileSync('gpgconf', ['--kill', 'all'], { env, stdio: 'ignore' });
+    } catch {
+      // No agent was started, or gpgconf is not installed.
+    }
+    rmSync(sig, { force: true });
+    rmSync(key, { force: true });
+    rmSync(gnupgHome, { force: true, recursive: true });
+  }
 }
 
 /** A PKCE verifier and its S256 challenge, as oidc-client-ts generates them. */
@@ -2370,8 +2496,8 @@ describe('smoke test - website-emulate', { timeout: 30 * 60 * 1000 }, () => {
   beforeAll(async () => {
     if (process.platform !== 'linux') return;
 
-    // Before the workspace, so a runner without the unpacking tools or against
-    // a release that has moved fails here with something to act on.
+    // Before the workspace, so a runner without the unpacking tools or a
+    // download that is not the emulator fails here with something to act on.
     const binary = await installEmulator();
 
     if (existsSync(targetDir))
@@ -2499,9 +2625,14 @@ describe('smoke test - website-emulate', { timeout: 30 * 60 * 1000 }, () => {
 
       const jar: string[] = [];
 
-      // 1. Discovery, which the proxy rewrites onto this origin — leaving the
-      //    issuer naming the AWS host, which is what the OIDC client compares
-      //    the id_token's `iss` against.
+      // 1. Discovery, which the proxy rewrites onto this origin. Up to 1.0.1241
+      //    the emulator's issuer named the AWS host, which the proxy leaves
+      //    alone; from 1.0.1245 it names the address the emulator is served
+      //    at, which the proxy rewrites like every other mention of it.
+      //    oidc-client-ts does not compare the issuer with the id_token's
+      //    `iss`, so sign-in works either way; step 5 pins how the two relate.
+      const awsIssuer = `https://cognito-idp.${cognito.region}.amazonaws.com/${cognito.userPoolId}`;
+      const emulatorIssuer = `https://127.0.0.1:${EMULATOR_PORT}/${cognito.userPoolId}`;
       const discovery = (await (
         await browserFetch(
           `${cognito.authority}/.well-known/openid-configuration`,
@@ -2512,9 +2643,7 @@ describe('smoke test - website-emulate', { timeout: 30 * 60 * 1000 }, () => {
         `${origin}/__emu/oauth2/authorize`,
       );
       expect(discovery.token_endpoint).toBe(`${origin}/__emu/oauth2/token`);
-      expect(discovery.issuer).toBe(
-        `https://cognito-idp.${cognito.region}.amazonaws.com/${cognito.userPoolId}`,
-      );
+      expect([awsIssuer, cognito.authority]).toContain(discovery.issuer);
 
       // 2. The signing keys, through the proxy too.
       const jwks = (await (
@@ -2592,7 +2721,16 @@ describe('smoke test - website-emulate', { timeout: 30 * 60 * 1000 }, () => {
           'utf-8',
         ),
       ) as { iss: string };
-      expect(claims.iss).toBe(discovery.issuer);
+      // The id_token is signed, so the proxy cannot rewrite its `iss`: it is
+      // the issuer as the emulator announced it, which the discovery document
+      // carries with only the emulator's origin moved onto this one.
+      expect([awsIssuer, emulatorIssuer]).toContain(claims.iss);
+      expect(discovery.issuer).toBe(
+        claims.iss.replace(
+          `https://127.0.0.1:${EMULATOR_PORT}`,
+          `${origin}/__emu`,
+        ),
+      );
 
       // 6. The two calls useSigV4 makes for credentials, through the proxy.
       //    An identity pool with no roles attached refuses the second, so

@@ -452,6 +452,7 @@ describe('Dungeon Greengrass dice tutorial', () => {
     }
   });
 
+  // `uv` resolves Python and starts a process, which can take past vitest's 5 s default.
   it('runs the device tests for redelivery, restart, expiry and failed persistence', () => {
     const output = execFileSync(
       'uv',
@@ -475,5 +476,5 @@ describe('Dungeon Greengrass dice tutorial', () => {
       },
     );
     expect(output).toBe('');
-  });
+  }, 60_000);
 });

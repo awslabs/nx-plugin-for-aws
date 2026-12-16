@@ -307,9 +307,27 @@ describe('vended emulator proxy', () => {
       expect(document.end_session_endpoint).toBe(
         `${WEBSITE_ORIGIN}/__emu/logout`,
       );
-      // oidc-client-ts checks this against the id_token's iss claim, and the
-      // emulator issues tokens naming the AWS host.
+      // An issuer naming the AWS host, as emulator builds up to 1.0.1241
+      // announce, is not the emulator's origin, so it is left as it is.
       expect(document.issuer).toBe(issuer);
+    });
+
+    it('should bring an issuer on the emulator itself back onto this origin', async () => {
+      // AWS Emulator 1.0.1245 and later announce the address they are served
+      // at, which the browser cannot reach.
+      answer = () =>
+        new Response(JSON.stringify({ issuer: `${EMULATOR}/us-east-1_abc` }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+
+      const captured = await call({
+        url: '/us-east-1_abc/.well-known/openid-configuration',
+      });
+
+      expect(JSON.parse(captured.body).issuer).toBe(
+        `${WEBSITE_ORIGIN}/__emu/us-east-1_abc`,
+      );
     });
 
     it('should bring the sign-in form back onto this origin', async () => {
