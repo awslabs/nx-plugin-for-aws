@@ -116,6 +116,10 @@ export function Main() {
     expect(pkg.dependencies['@orpc/server']).toBe('catalog:');
     expect(pkg.dependencies['@orpc/tanstack-query']).toBe('catalog:');
     expect(pkg.dependencies['@tanstack/react-query']).toBe('catalog:');
+    // @orpc/tanstack-query only peers @tanstack/query-core, so the website has
+    // to declare it or an npm install with peers ignored leaves the hoisted
+    // @orpc/tanstack-query with nothing to resolve.
+    expect(pkg.dependencies['@tanstack/query-core']).toBe('catalog:');
 
     const frontendConfig = JSON.parse(
       tree.read('apps/frontend/project.json', 'utf-8') ?? '{}',

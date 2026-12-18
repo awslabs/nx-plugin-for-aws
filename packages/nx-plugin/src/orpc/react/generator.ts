@@ -27,6 +27,10 @@ export const DEPENDENCIES = declareDependencies<OrpcReactMetadata>()({
     { name: '@orpc/server' },
     { name: '@orpc/tanstack-query' },
     { name: '@tanstack/react-query' },
+    // @orpc/tanstack-query only peers @tanstack/query-core, so the website
+    // declares it: an install that ignores peers leaves the hoisted
+    // @orpc/tanstack-query with no copy to resolve otherwise.
+    { name: '@tanstack/query-core' },
     { name: '@tanstack/react-query-devtools' },
     { name: 'oidc-client-ts', when: (m) => m.auth === 'iam' },
     { name: 'aws4fetch', when: (m) => m.auth === 'iam' },
