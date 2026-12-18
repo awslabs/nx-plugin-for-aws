@@ -25,6 +25,7 @@ import {
   readJson,
   readProjectConfiguration,
   type Tree,
+  updateJson,
 } from '@nx/devkit';
 import { createTree } from '@nx/devkit/testing';
 import ts from 'typescript';
@@ -494,6 +495,34 @@ const addServeProject = (
 };
 
 /**
+ * A project carrying one component's targets, as a component generator writes
+ * them: the serve target is the component's own `<component>-serve`, and the
+ * project has no `serve` target of its own.
+ */
+const addComponentServeProject = (
+  tree: Tree,
+  component = 'mcp-server',
+): ProjectConfiguration => {
+  const project: ProjectConfiguration = {
+    name: '@proj/api',
+    root: 'packages/api',
+    targets: {
+      [`${component}-serve`]: {
+        executor: 'nx:run-commands',
+        continuous: true,
+        options: {
+          commands: [`tsx --watch ./src/${component}/http.ts`],
+          cwd: '{projectRoot}',
+          env: { PORT: '8000' },
+        },
+      },
+    },
+  };
+  addProjectConfiguration(tree, project.name, project);
+  return project;
+};
+
+/**
  * A project whose serve target spells its one command the other way
  * `nx:run-commands` allows, as ts#smithy-api's does, with the dependencies
  * that keep its generated client in step.
@@ -596,6 +625,28 @@ describe('shared emulator scripts', () => {
       expect(tree.read(`${EMULATOR_DIR}/emulator.ts`, 'utf-8')).toBe(
         '// MY EMULATOR\n',
       );
+    });
+
+    it('should leave a root tsx already pointing at the catalog alone', async () => {
+      // The state a caller that declares `tsx` itself has already written by
+      // the time it asks for the emulator scripts. The catalog entry, not this
+      // manifest, carries the version, and this generator does not own it: the
+      // caller's own declaration and the version sync migration do.
+      tree.write(
+        'pnpm-workspace.yaml',
+        'packages:\n  - packages/*\ncatalog:\n  tsx: 4.0.0\n',
+      );
+      updateJson(tree, 'package.json', (json) => ({
+        ...json,
+        devDependencies: { ...json.devDependencies, tsx: 'catalog:' },
+      }));
+
+      await sharedEmulatorScriptsGenerator(tree, declaration);
+
+      expect(readJson(tree, 'package.json').devDependencies.tsx).toBe(
+        'catalog:',
+      );
+      expect(tree.read('pnpm-workspace.yaml', 'utf-8')).toContain('tsx: 4.0.0');
     });
   });
 
@@ -863,6 +914,102 @@ describe('shared emulator scripts', () => {
         addEmulateTarget(tree, { project }, declaration),
       ).rejects.toThrow('must run exactly one command');
     });
+
+    describe('for a component generator naming its own targets', () => {
+      it('should wrap the source target the caller names, into the target it names', async () => {
+        const project = addComponentServeProject(tree);
+
+        await addEmulateTarget(
+          tree,
+          {
+            project,
+            sourceTargetName: 'mcp-server-serve',
+            targetName: 'mcp-server-emulate',
+          },
+          declaration,
+        );
+
+        expect(project.targets['mcp-server-emulate']).toEqual({
+          executor: 'nx:run-commands',
+          continuous: true,
+          options: {
+            commands: [
+              'tsx ../common/scripts/src/emulator/emulate.ts tsx --watch ./src/mcp-server/http.ts',
+            ],
+            cwd: '{projectRoot}',
+            env: { PORT: '8000' },
+          },
+        });
+        // The default names are not touched when the caller supplies its own.
+        expect(project.targets[EMULATE_TARGET]).toBeUndefined();
+      });
+
+      it('should leave a second component on the same project alone', async () => {
+        const project = addComponentServeProject(tree, 'first');
+        project.targets['second-serve'] = {
+          executor: 'nx:run-commands',
+          continuous: true,
+          options: {
+            commands: ['tsx --watch ./src/second/http.ts'],
+            cwd: '{projectRoot}',
+            env: { PORT: '8001' },
+          },
+        };
+
+        for (const component of ['first', 'second']) {
+          await addEmulateTarget(
+            tree,
+            {
+              project,
+              sourceTargetName: `${component}-serve`,
+              targetName: `${component}-emulate`,
+            },
+            declaration,
+          );
+        }
+
+        expect(project.targets['first-emulate'].options.commands).toEqual([
+          'tsx ../common/scripts/src/emulator/emulate.ts tsx --watch ./src/first/http.ts',
+        ]);
+        expect(project.targets['second-emulate'].options.commands).toEqual([
+          'tsx ../common/scripts/src/emulator/emulate.ts tsx --watch ./src/second/http.ts',
+        ]);
+      });
+
+      it('should be idempotent when re-run', async () => {
+        const project = addComponentServeProject(tree);
+        const options = {
+          project,
+          sourceTargetName: 'mcp-server-serve',
+          targetName: 'mcp-server-emulate',
+        };
+
+        await addEmulateTarget(tree, options, declaration);
+        const first = JSON.parse(JSON.stringify(project.targets));
+        await addEmulateTarget(tree, options, declaration);
+
+        expect(JSON.parse(JSON.stringify(project.targets))).toEqual(first);
+      });
+
+      it('should name the source target it could not read, and the target it would have written', async () => {
+        const project = addComponentServeProject(tree);
+        delete project.targets['mcp-server-serve'];
+
+        await expect(
+          addEmulateTarget(
+            tree,
+            {
+              project,
+              sourceTargetName: 'mcp-server-serve',
+              targetName: 'mcp-server-emulate',
+            },
+            declaration,
+          ),
+        ).rejects.toThrow(
+          "Cannot add an 'mcp-server-emulate' target to @proj/api: its 'mcp-server-serve' target must run exactly one command.",
+        );
+      });
+    });
   });
 
   describe('emulateTargetBlocker', () => {
@@ -875,6 +1022,19 @@ describe('shared emulator scripts', () => {
       expect(
         emulateTargetBlocker(serve('tsx --watch src/x.ts')),
       ).toBeUndefined();
+    });
+
+    it('should name serve when the caller names no source target', () => {
+      expect(emulateTargetBlocker(serve(42))).toContain(`its 'serve' command`);
+    });
+
+    it('should name the source target the caller gave it', () => {
+      expect(emulateTargetBlocker(undefined, 'mcp-server-serve')).toBe(
+        `its 'mcp-server-serve' target must run exactly one command`,
+      );
+      expect(emulateTargetBlocker(serve(42), 'mcp-server-serve')).toContain(
+        `its 'mcp-server-serve' command`,
+      );
     });
 
     it('should block a missing serve target', () => {
