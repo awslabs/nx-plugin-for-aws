@@ -20,6 +20,7 @@ import { esmVars } from '../../../utils/module-format.js';
 import { kebabCase, snakeCase } from '../../../utils/names.js';
 import { getExistingProjectPort } from '../../../utils/port.js';
 import {
+  CONTRIBUTORS_DIR,
   PACKAGES_DIR,
   SHARED_SCRIPTS_DIR,
 } from '../../../utils/shared-constructs-constants.js';
@@ -50,15 +51,6 @@ const DEFAULT_DEV_SERVER_PORT = 4200;
  */
 const websiteName = (project: ProjectConfiguration): string =>
   (project.name ?? '').split('/').pop() ?? '';
-
-/** Where the shared contributors live, from the workspace root. */
-export const CONTRIBUTORS_DIR = joinPathFragments(
-  PACKAGES_DIR,
-  SHARED_SCRIPTS_DIR,
-  'src',
-  'emulator',
-  'contributors',
-);
 
 /** The contributor this website's auth owns, from the workspace root. */
 export const websiteCognitoContributorPath = (

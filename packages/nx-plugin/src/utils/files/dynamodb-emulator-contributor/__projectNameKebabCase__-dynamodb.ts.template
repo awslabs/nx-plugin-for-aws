@@ -1,0 +1,62 @@
+import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
+import { dirname, join } from 'path';
+<%_ if (esm) { _%>
+import { fileURLToPath } from 'url';
+<%_ } _%>
+import { ensureTable, readDynamoDBConfig } from '../../dynamodb/table<% if (esm) { %>.js<% } %>';
+import type { EmulatorContext, EmulatorContributor } from '../contributors<% if (esm) { %>.js<% } %>';
+
+/**
+ * Creates <%= projectName %>'s table in the emulator and publishes its name as
+ * runtime configuration, so a project connected to it resolves the same name it
+ * would from a deployed stack and finds a table there.
+ *
+ * The table shape comes from the project's own `config.json`, through the same
+ * `ensureTable` the project's `dev` target runs against DynamoDB Local — so the
+ * emulated table has the keys and indexes the local and deployed ones have.
+ */
+
+/** This project, and where its `config.json` sits relative to this file. */
+const PROJECT = '<%= projectName %>';
+const CONFIG_PATH = '<%= configFromContributors %>';
+
+<%_ if (esm) { _%>
+const scriptDir = dirname(fileURLToPath(import.meta.url));
+<%_ } else { _%>
+const scriptDir = __dirname;
+<%_ } _%>
+
+const dynamodb: EmulatorContributor = {
+  name: '<%= projectNameKebabCase %>-dynamodb',
+  async contribute(context: EmulatorContext): Promise<void> {
+    const {
+      runtimeConfigKey,
+      localDev: { tableName },
+      tableConfig: { globalSecondaryIndexes },
+    } = readDynamoDBConfig(join(scriptDir, CONFIG_PATH));
+
+    // Node reads NODE_EXTRA_CA_CERTS when it starts, so this process is given
+    // the emulator's certificate directly. Endpoint, Region and credentials
+    // already point at the emulator, so the client names none of them.
+    const client = new DynamoDBClient({
+      requestHandler: { httpsAgent: { ca: context.caCertificate } },
+    });
+    const created = await ensureTable(
+      client,
+      tableName,
+      globalSecondaryIndexes,
+    );
+    console.log(
+      `${PROJECT}: table ${tableName} ${created ? 'created in' : 'already present in'} the emulator`,
+    );
+
+    // Merged rather than replaced: every table in the workspace publishes into
+    // the one `dynamodb` namespace, keyed by its own runtime config key.
+    context.runtimeConfig.dynamodb = {
+      ...context.runtimeConfig.dynamodb,
+      [runtimeConfigKey]: { tableName },
+    };
+  },
+};
+
+export default dynamodb;
