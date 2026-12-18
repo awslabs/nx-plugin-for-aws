@@ -215,14 +215,18 @@ describe('git utils', () => {
       );
     });
 
-    it('should handle empty string and CRLF-only .gitignore files', () => {
+    it('should handle an empty string .gitignore file', () => {
       tree.write('.gitignore', '');
       updateGitIgnore(tree, '.', (patterns) => patterns);
       expect(tree.read('.gitignore', 'utf-8')).toBe('');
 
+      // Pre-existing behaviour: splitting '' yields [''], so appending produces
+      // a leading blank line (which git ignores).
       updateGitIgnore(tree, '.', (patterns) => [...patterns, '.terraform']);
       expect(tree.read('.gitignore', 'utf-8')).toBe('\n.terraform');
+    });
 
+    it('should handle a CRLF-only .gitignore file', () => {
       tree.write('.gitignore', '\r\n');
       updateGitIgnore(tree, '.', (patterns) => patterns);
       expect(tree.read('.gitignore', 'utf-8')).toBe('\r\n');

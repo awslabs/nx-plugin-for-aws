@@ -48,9 +48,10 @@ export const isWithinGitRepo = (tree: Tree): boolean => {
  * Update a .gitignore file. Will create a new .gitignore file if it does not exist
  *
  * A trailing newline is kept rather than handed to `doUpdate` as an empty
- * pattern. Existing CRLF line endings are preserved. Duplicate patterns are
- * removed, but blank lines are kept where they are. When the update adds and
- * removes nothing the file is left untouched, so re-running a caller is a no-op.
+ * pattern. A file that uses CRLF keeps CRLF; one that mixes both is normalized
+ * to CRLF when a pattern changes. Duplicate patterns are removed, but blank
+ * lines are kept where they are. When the update adds and removes nothing the
+ * file is left untouched, so re-running a caller is a no-op.
  */
 export const updateGitIgnore = (
   tree: Tree,
