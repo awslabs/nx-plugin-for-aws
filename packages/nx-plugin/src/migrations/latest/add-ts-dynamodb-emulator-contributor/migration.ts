@@ -1,0 +1,132 @@
+/**
+ * Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+ * SPDX-License-Identifier: Apache-2.0
+ */
+import {
+  getProjects,
+  joinPathFragments,
+  type MigrationReturnObject,
+  type ProjectConfiguration,
+  readJson,
+  type Tree,
+} from '@nx/devkit';
+import { declareDependencies } from '../../../utils/declared-dependencies.js';
+import { addDynamoDBEmulatorContributor } from '../../../utils/dynamodb-emulator-contributor.js';
+import { formatFilesInSubtree } from '../../../utils/format.js';
+import { SHARED_DYNAMODB_SCRIPTS_DEPENDENCIES } from '../../../utils/shared-dynamodb-scripts.js';
+import { SHARED_EMULATOR_SCRIPTS_DEPENDENCIES } from '../../../utils/shared-emulator-scripts.js';
+
+/**
+ * ts#dynamodb projects gained an AWS Emulator contributor: a file under
+ * `packages/common/scripts/src/emulator/contributors/` that creates the
+ * project's table in the emulator and publishes its name under the `dynamodb`
+ * runtime configuration namespace.
+ *
+ * A DynamoDB project runs no server, so it gets no `emulate` target of its own.
+ * Every emulating project in the workspace loads every contributor, so this is
+ * what lets a connected API's `emulate` target reach the table.
+ *
+ * The contributor comes from the same helper the generator calls, so a migrated
+ * workspace holds the file today's generator writes. It arrives with the shared
+ * emulator scripts it imports its contract from and the shared `table.ts` it
+ * creates the table through, both written `KeepExisting` — so a workspace that
+ * already has them keeps its own copies, including edits of its own, and this
+ * migration is a no-op on a second run.
+ *
+ * Guardrails: a project whose `config.json` is missing or no longer holds the
+ * three values the contributor reads is skipped and reported. The contributor
+ * reads that file at run time, so vending one against a config it cannot read
+ * would turn every later `emulate` run into a failure instead of failing here,
+ * visibly. py#dynamodb projects are left alone; their contributor is a separate
+ * change.
+ *
+ * How to write a migration:
+ * - https://nx.dev/docs/kb/migration-generators
+ * - What `nextSteps` means: https://nx.dev/docs/reference/devkit/MigrationReturnObject
+ */
+
+/**
+ * The generator ids a workspace can have recorded for a TypeScript DynamoDB
+ * project. The generator has carried this one id since it was added in
+ * v1.0.0-rc.10, which is after v0.28.0, when projects began recording their
+ * generator id at all. `py#dynamodb` is deliberately not here.
+ */
+const TS_DYNAMODB_GENERATOR_IDS = ['ts#dynamodb'];
+
+/**
+ * Everything the files this adds need, declared here rather than taken from the
+ * generator so a later change to what it owns cannot turn this migration into a
+ * silent no-op.
+ */
+const DEPENDENCIES = declareDependencies()({
+  ts: [
+    ...SHARED_EMULATOR_SCRIPTS_DEPENDENCIES,
+    ...SHARED_DYNAMODB_SCRIPTS_DEPENDENCIES,
+  ],
+});
+
+/** The three values the contributor reads out of a project's `config.json`. */
+interface DynamoDBConfigShape {
+  runtimeConfigKey?: unknown;
+  localDev?: { tableName?: unknown };
+  tableConfig?: { globalSecondaryIndexes?: unknown };
+}
+
+const isName = (value: unknown): boolean =>
+  typeof value === 'string' && value.length > 0;
+
+/**
+ * Whether this project's `config.json` still holds what the contributor reads:
+ * the runtime configuration key it publishes under, the table name it creates,
+ * and the index list it creates the table with. A file that is not valid JSON
+ * counts as not matching.
+ */
+const configMatchesGeneratedShape = (tree: Tree, path: string): boolean => {
+  let config: DynamoDBConfigShape;
+  try {
+    config = readJson<DynamoDBConfigShape>(tree, path);
+  } catch {
+    return false;
+  }
+  return (
+    isName(config.runtimeConfigKey) &&
+    isName(config.localDev?.tableName) &&
+    Array.isArray(config.tableConfig?.globalSecondaryIndexes)
+  );
+};
+
+export default async function migration(
+  tree: Tree,
+): Promise<MigrationReturnObject> {
+  const nextSteps: string[] = [];
+
+  for (const [projectName, project] of getProjects(tree)) {
+    const generator = (project.metadata as { generator?: string } | undefined)
+      ?.generator;
+    if (!generator || !TS_DYNAMODB_GENERATOR_IDS.includes(generator)) continue;
+
+    const configPath = joinPathFragments(project.root, 'config.json');
+    if (!tree.exists(configPath)) {
+      nextSteps.push(
+        `${projectName} has no ${configPath}, so the AWS Emulator contributor that creates its table could not be added. Re-run the ts#dynamodb generator for it, or add the contributor by hand, if you want to run a connected project against AWS Emulator.`,
+      );
+      continue;
+    }
+    if (!configMatchesGeneratedShape(tree, configPath)) {
+      nextSteps.push(
+        `${configPath} no longer holds the runtimeConfigKey, localDev.tableName and tableConfig.globalSecondaryIndexes the AWS Emulator contributor reads, so the contributor that creates ${projectName}'s table could not be added. Restore those three values and re-run the ts#dynamodb generator for it if you want to run a connected project against AWS Emulator.`,
+      );
+      continue;
+    }
+
+    await addDynamoDBEmulatorContributor(
+      tree,
+      { ...project, name: projectName } as ProjectConfiguration,
+      DEPENDENCIES,
+    );
+  }
+
+  await formatFilesInSubtree(tree);
+
+  return { nextSteps };
+}
