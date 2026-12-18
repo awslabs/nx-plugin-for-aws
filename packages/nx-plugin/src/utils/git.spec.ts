@@ -178,6 +178,94 @@ describe('git utils', () => {
         'node_modules\n**/runtime-config.json\n',
       );
     });
+
+    it('should not duplicate entries when .gitignore uses CRLF', () => {
+      const content = 'node_modules\r\n.terraform\r\n';
+      tree.write('.gitignore', content);
+
+      updateGitIgnore(tree, '.', (patterns) => {
+        expect(patterns).toEqual(['node_modules', '.terraform']);
+        return [...patterns, '.terraform'];
+      });
+      updateGitIgnore(tree, '.', (patterns) => [...patterns, 'node_modules']);
+
+      expect(tree.read('.gitignore', 'utf-8')).toBe(content);
+    });
+
+    it('should preserve CRLF and blank lines when adding a pattern', () => {
+      tree.write('.gitignore', '*.log\r\n\r\nnode_modules/\r\n');
+
+      updateGitIgnore(tree, '.', (patterns) => [...patterns, 'dist/']);
+
+      expect(tree.read('.gitignore', 'utf-8')).toBe(
+        '*.log\r\n\r\nnode_modules/\r\ndist/\r\n',
+      );
+    });
+
+    it('should preserve CRLF without a trailing newline', () => {
+      const content = '*.log\r\nnode_modules/';
+      tree.write('.gitignore', content);
+
+      updateGitIgnore(tree, '.', (patterns) => [...patterns, 'node_modules/']);
+      expect(tree.read('.gitignore', 'utf-8')).toBe(content);
+
+      updateGitIgnore(tree, '.', (patterns) => [...patterns, 'dist/']);
+      expect(tree.read('.gitignore', 'utf-8')).toBe(
+        '*.log\r\nnode_modules/\r\ndist/',
+      );
+    });
+
+    it('should handle empty string and CRLF-only .gitignore files', () => {
+      tree.write('.gitignore', '');
+      updateGitIgnore(tree, '.', (patterns) => patterns);
+      expect(tree.read('.gitignore', 'utf-8')).toBe('');
+
+      updateGitIgnore(tree, '.', (patterns) => [...patterns, '.terraform']);
+      expect(tree.read('.gitignore', 'utf-8')).toBe('\n.terraform');
+
+      tree.write('.gitignore', '\r\n');
+      updateGitIgnore(tree, '.', (patterns) => patterns);
+      expect(tree.read('.gitignore', 'utf-8')).toBe('\r\n');
+
+      updateGitIgnore(tree, '.', (patterns) => [...patterns, '.terraform']);
+      expect(tree.read('.gitignore', 'utf-8')).toBe('\r\n.terraform\r\n');
+    });
+
+    it('should handle mixed line endings without duplicating', () => {
+      const content = 'node_modules\r\n.terraform\n';
+      tree.write('.gitignore', content);
+
+      updateGitIgnore(tree, '.', (patterns) => [...patterns, 'node_modules']);
+      expect(tree.read('.gitignore', 'utf-8')).toBe(content);
+
+      updateGitIgnore(tree, '.', (patterns) => [...patterns, 'dist/']);
+      expect(tree.read('.gitignore', 'utf-8')).toBe(
+        'node_modules\r\n.terraform\r\ndist/\r\n',
+      );
+    });
+
+    it('should preserve CRLF when removing a pattern', () => {
+      tree.write('.gitignore', 'dist/\r\n.cache\r\n');
+
+      updateGitIgnore(tree, '.', (patterns) =>
+        patterns.filter((pattern) => pattern !== 'dist/'),
+      );
+
+      expect(tree.read('.gitignore', 'utf-8')).toBe('.cache\r\n');
+    });
+
+    it('should preserve CRLF in ignoreRuntimeConfig', () => {
+      const existing = 'node_modules\r\n**/runtime-config.json\r\n';
+      tree.write('.gitignore', existing);
+      ignoreRuntimeConfig(tree);
+      expect(tree.read('.gitignore', 'utf-8')).toBe(existing);
+
+      tree.write('.gitignore', 'node_modules\r\n');
+      ignoreRuntimeConfig(tree);
+      expect(tree.read('.gitignore', 'utf-8')).toBe(
+        'node_modules\r\nruntime-config.json\r\n',
+      );
+    });
   });
 
   describe('isWithinGitRepo', () => {
