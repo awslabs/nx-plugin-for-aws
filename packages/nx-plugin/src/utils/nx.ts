@@ -494,25 +494,32 @@ export const addArtifactProjectToTargets = (
 };
 
 /**
- * Register a component's `<name>-dev` target under the project-level `dev`
- * target, so `nx run <project>:dev` starts every component in the project.
+ * Register a component's own target under a project-level target that depends
+ * on it, so `nx run <project>:<projectTargetName>` starts every component in
+ * the project. `dev` by default, which is where this started; `emulate` is the
+ * other aggregator a component generator builds.
  *
- * Component generators author their own continuous `<name>-dev` runner and call
- * this to aggregate it. Every component added to the project accumulates its
- * `<name>-dev` under `dev`. Nx keys tasks by `project:target`, so any
- * dependencies shared between components run exactly once.
+ * Component generators author their own continuous `<name>-dev` and
+ * `<name>-emulate` runners and call this to aggregate each one. Every component
+ * added to the project accumulates its runners under the project-level targets.
+ * Nx keys tasks by `project:target`, so any dependencies shared between
+ * components run exactly once.
+ *
+ * Still called `addComponentDevTarget` for the callers that have always used
+ * it, even though a `dev` target is no longer all it aggregates.
  */
 export const addComponentDevTarget = (
   targets: Record<string, ProjectConfiguration['targets'][string]>,
-  componentDevTargetName: string,
+  componentTargetName: string,
+  projectTargetName = 'dev',
 ) => {
-  targets['dev'] ??= { continuous: true, dependsOn: [] };
-  const projectDev = targets['dev'];
-  projectDev.continuous = true;
-  projectDev.dependsOn ??= [];
+  targets[projectTargetName] ??= { continuous: true, dependsOn: [] };
+  const projectTarget = targets[projectTargetName];
+  projectTarget.continuous = true;
+  projectTarget.dependsOn ??= [];
   // Append in component-creation order; dedupe keeps re-runs idempotent.
-  if (!projectDev.dependsOn.includes(componentDevTargetName)) {
-    projectDev.dependsOn.push(componentDevTargetName);
+  if (!projectTarget.dependsOn.includes(componentTargetName)) {
+    projectTarget.dependsOn.push(componentTargetName);
   }
-  targets['dev'] = normalizeTargetKeyOrder(projectDev);
+  targets[projectTargetName] = normalizeTargetKeyOrder(projectTarget);
 };

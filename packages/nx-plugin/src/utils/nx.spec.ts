@@ -813,6 +813,36 @@ describe('addComponentDevTarget', () => {
     addComponentDevTarget(targets, 'my-mcp-dev');
     expect(targets.dev.dependsOn).toEqual(['my-mcp-dev']);
   });
+
+  it('should aggregate under the project target the caller names', () => {
+    const targets: any = { 'my-mcp-emulate': { continuous: true } };
+    addComponentDevTarget(targets, 'my-mcp-emulate', 'emulate');
+    expect(targets.emulate).toEqual({
+      continuous: true,
+      dependsOn: ['my-mcp-emulate'],
+    });
+    // Only the named target is touched.
+    expect(targets.dev).toBeUndefined();
+  });
+
+  it('should accumulate each component under the project target the caller names', () => {
+    const targets: any = {
+      emulate: { continuous: true, dependsOn: ['first-emulate'] },
+      'second-emulate': { continuous: true },
+    };
+    addComponentDevTarget(targets, 'second-emulate', 'emulate');
+    expect(targets.emulate.dependsOn).toEqual([
+      'first-emulate',
+      'second-emulate',
+    ]);
+  });
+
+  it('should not duplicate a component under a named project target on re-run', () => {
+    const targets: any = { 'my-mcp-emulate': { continuous: true } };
+    addComponentDevTarget(targets, 'my-mcp-emulate', 'emulate');
+    addComponentDevTarget(targets, 'my-mcp-emulate', 'emulate');
+    expect(targets.emulate.dependsOn).toEqual(['my-mcp-emulate']);
+  });
 });
 
 describe('mergeTargetDefault', () => {

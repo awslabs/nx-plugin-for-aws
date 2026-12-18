@@ -9,6 +9,7 @@ import {
   joinPathFragments,
   OverwriteStrategy,
   type ProjectConfiguration,
+  readJson,
   type TargetConfiguration,
   type Tree,
 } from '@nx/devkit';
@@ -35,6 +36,9 @@ export const SHARED_EMULATOR_SCRIPTS_DEPENDENCIES = [
 
 /** The target name every generator that can run against the emulator adds. */
 export const EMULATE_TARGET = 'emulate';
+
+/** The target an `emulate` target wraps, unless its caller names another. */
+const SERVE_TARGET = 'serve';
 
 /**
  * Ensures the shared scripts package exists and adds the emulator scripts to
@@ -73,9 +77,35 @@ export async function sharedEmulatorScriptsGenerator<
     {},
     joinPathFragments(scriptsDir, 'package.json'),
   );
-  // tsx runs the scripts from the workspace root.
-  addDependenciesToPackageJson(tree, {}, withVersions(declared, ['tsx']));
+  // tsx runs the scripts from the workspace root. A root manifest already
+  // pointing at the catalog is left as it is: the catalog entry carries the
+  // version there, and this generator does not own it — the caller that
+  // declares `tsx` itself wrote it, and the version sync migration keeps it
+  // current, which is what `ownedElsewhere` on these entries says.
+  if (!rootDeclaresReference(tree, 'tsx')) {
+    addDependenciesToPackageJson(tree, {}, withVersions(declared, ['tsx']));
+  }
 }
+
+/**
+ * Whether the workspace root manifest declares `packageName` as a reference to
+ * something other than a version — a `catalog:` entry, or a `workspace:`,
+ * `file:` or `npm:` target. The version then lives outside the manifest, so
+ * writing one over it changes the wrong place.
+ */
+const rootDeclaresReference = (tree: Tree, packageName: string): boolean => {
+  if (!tree.exists('package.json')) {
+    return false;
+  }
+  const manifest = readJson<{
+    dependencies?: Record<string, string>;
+    devDependencies?: Record<string, string>;
+  }>(tree, 'package.json');
+  const declaredVersion =
+    manifest.dependencies?.[packageName] ??
+    manifest.devDependencies?.[packageName];
+  return declaredVersion !== undefined && declaredVersion.includes(':');
+};
 
 /** Characters that would make a serve command a shell script rather than an argv. */
 const SHELL_SYNTAX = /[|&;<>$`(){}[\]*?!~"'\\]/;
@@ -122,17 +152,22 @@ const serveCommand = (
  * target that fails at run time is worse than refusing to write one, and the
  * migration reports it through `nextSteps` and leaves the project alone,
  * because a migration must not abort part-way through a workspace.
+ *
+ * `sourceTargetName` names the target in the message. A component generator
+ * wraps its component's own `<component>-serve`, so the default would name a
+ * target the project does not have.
  */
 export const emulateTargetBlocker = (
   serve: TargetConfiguration | undefined,
+  sourceTargetName: string = SERVE_TARGET,
 ): string | undefined => {
   const resolved = serveCommand(serve);
   if (!resolved) {
-    return `its 'serve' target must run exactly one command`;
+    return `its '${sourceTargetName}' target must run exactly one command`;
   }
   const { command } = resolved;
   if (typeof command !== 'string' || SHELL_SYNTAX.test(command)) {
-    return `its 'serve' command must be a plain command with no shell syntax, but is '${String(command)}'`;
+    return `its '${sourceTargetName}' command must be a plain command with no shell syntax, but is '${String(command)}'`;
   }
   return undefined;
 };
@@ -147,11 +182,13 @@ export const emulateTargetBlocker = (
 const requireServeCommand = (
   projectName: string,
   serve: TargetConfiguration | undefined,
+  sourceTargetName: string,
+  targetName: string,
 ): { key: ServeCommand['key']; command: string } => {
-  const blocker = emulateTargetBlocker(serve);
+  const blocker = emulateTargetBlocker(serve, sourceTargetName);
   if (blocker) {
     throw new Error(
-      `Cannot add an '${EMULATE_TARGET}' target to ${projectName}: ${blocker}.`,
+      `Cannot add an '${targetName}' target to ${projectName}: ${blocker}.`,
     );
   }
   // Resolved again rather than returned from the blocker, so the blocker stays
@@ -162,6 +199,18 @@ const requireServeCommand = (
 
 export interface AddEmulateTargetOptions {
   readonly project: ProjectConfiguration;
+  /**
+   * The target whose command is wrapped, `serve` by default. A component
+   * generator, which puts several runnable components on one project, names its
+   * component's own `<component>-serve`.
+   */
+  readonly sourceTargetName?: string;
+  /**
+   * The target written, `emulate` by default. A component generator names its
+   * component's own `<component>-emulate` and aggregates those under a
+   * project-level `emulate` with `addComponentDevTarget`.
+   */
+  readonly targetName?: string;
 }
 
 /**
@@ -278,6 +327,12 @@ export const emulateTargetForCommand = ({
  * through the environment, which every AWS SDK reads, so a Python or CLI serve
  * command reaches the emulator through the same path a Node one does.
  *
+ * A component generator puts several runnable components on one project, so it
+ * names the pair of targets instead of taking the defaults: `sourceTargetName`
+ * is its component's `<component>-serve` and `targetName` its
+ * `<component>-emulate`. The project-level `emulate` that starts them all is
+ * `addComponentDevTarget`'s job, as the project-level `dev` is.
+ *
  * Call it after any surgery on `serve`, so the command it reads is final.
  *
  * The target is written in the same shape `serve` uses — a singular `command`
@@ -294,11 +349,20 @@ export const emulateTargetForCommand = ({
  */
 export async function addEmulateTarget<const D extends DependencyDeclaration>(
   tree: Tree,
-  { project }: AddEmulateTargetOptions,
+  {
+    project,
+    sourceTargetName = SERVE_TARGET,
+    targetName = EMULATE_TARGET,
+  }: AddEmulateTargetOptions,
   declaration: D & MustDeclare<typeof SHARED_EMULATOR_SCRIPTS_DEPENDENCIES, D>,
 ): Promise<void> {
-  const serve = project.targets?.serve;
-  const { key, command } = requireServeCommand(project.name, serve);
+  const serve = project.targets?.[sourceTargetName];
+  const { key, command } = requireServeCommand(
+    project.name,
+    serve,
+    sourceTargetName,
+    targetName,
+  );
 
   await sharedEmulatorScriptsGenerator(
     tree,
@@ -307,7 +371,7 @@ export async function addEmulateTarget<const D extends DependencyDeclaration>(
 
   // Posix separators whatever the host, so a workspace generated on Windows
   // commits the same command as one generated on Linux or macOS.
-  const existing = project.targets[EMULATE_TARGET];
+  const existing = project.targets[targetName];
   const wrapped = emulateCommand(project, command);
 
   const options = {
@@ -329,7 +393,7 @@ export async function addEmulateTarget<const D extends DependencyDeclaration>(
 
   const dependsOn = mergedDependsOn(existing, serve);
 
-  project.targets[EMULATE_TARGET] = {
+  project.targets[targetName] = {
     ...existing,
     ...serve,
     ...(dependsOn && { dependsOn }),
