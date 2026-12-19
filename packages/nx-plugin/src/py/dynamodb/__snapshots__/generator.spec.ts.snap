@@ -528,8 +528,16 @@ const timeoutSignal = () => AbortSignal.timeout(10000);
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** How long a table may take to become active before this gives up. */
+/** How long a table may take to become ready before this gives up. */
 const ACTIVE_TIMEOUT_MS = 300000;
+
+/** The indexes that are not usable yet, for a message that says what is wrong. */
+const pendingIndexNames = (
+  indexes: GlobalSecondaryIndexDescription[] | undefined,
+): string[] =>
+  (indexes ?? [])
+    .filter((g) => g.IndexStatus !== IndexStatus.ACTIVE)
+    .map((g) => \`\${g.IndexName} (\${g.IndexStatus})\`);
 
 const waitForTableActive = async (
   waitClient: DynamoDBClient,
@@ -541,16 +549,17 @@ const waitForTableActive = async (
       new DescribeTableCommand({ TableName: waitTableName }),
       { abortSignal: timeoutSignal() },
     );
-    const allActive =
-      Table?.TableStatus === TableStatus.ACTIVE &&
-      (Table?.GlobalSecondaryIndexes ?? []).every(
-        (g: GlobalSecondaryIndexDescription) =>
-          g.IndexStatus === IndexStatus.ACTIVE,
-      );
-    if (allActive) return;
+    const pending = pendingIndexNames(Table?.GlobalSecondaryIndexes);
+    if (Table?.TableStatus === TableStatus.ACTIVE && pending.length === 0) {
+      return;
+    }
     if (Date.now() >= deadline) {
+      const waitingFor =
+        pending.length > 0
+          ? \`its indexes \${pending.join(', ')} are not active\`
+          : \`its status is \${Table?.TableStatus}\`;
       throw new Error(
-        \`Table \${waitTableName} is still \${Table?.TableStatus} after \${ACTIVE_TIMEOUT_MS / 1000}s\`,
+        \`Table \${waitTableName} was not ready after \${ACTIVE_TIMEOUT_MS / 1000}s: \${waitingFor}\`,
       );
     }
     await sleep(500);
@@ -593,6 +602,10 @@ const indexNames = async (
  * whose UpdateTable is refused has nothing left to do — but only once the
  * index really is in the state it asked for. Returns whether it made the
  * change itself.
+ *
+ * Either way it waits for the table to be ready before returning, because only
+ * one index change at a time is allowed: the next one in the caller's loop
+ * would be refused against a table another process has left UPDATING.
  */
 const changeIndex = async (
   tblClient: DynamoDBClient,
@@ -601,15 +614,16 @@ const changeIndex = async (
   wanted: 'present' | 'absent',
   change: () => Promise<unknown>,
 ): Promise<boolean> => {
+  let made = true;
   try {
     await change();
   } catch (e) {
     const present = (await indexNames(tblClient, tblName)).has(indexName);
     if (present !== (wanted === 'present')) throw e;
-    return false;
+    made = false;
   }
   await waitForTableActive(tblClient, tblName);
-  return true;
+  return made;
 };
 
 /**
@@ -1327,8 +1341,16 @@ const timeoutSignal = () => AbortSignal.timeout(10000);
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** How long a table may take to become active before this gives up. */
+/** How long a table may take to become ready before this gives up. */
 const ACTIVE_TIMEOUT_MS = 300000;
+
+/** The indexes that are not usable yet, for a message that says what is wrong. */
+const pendingIndexNames = (
+  indexes: GlobalSecondaryIndexDescription[] | undefined,
+): string[] =>
+  (indexes ?? [])
+    .filter((g) => g.IndexStatus !== IndexStatus.ACTIVE)
+    .map((g) => \`\${g.IndexName} (\${g.IndexStatus})\`);
 
 const waitForTableActive = async (
   waitClient: DynamoDBClient,
@@ -1340,16 +1362,17 @@ const waitForTableActive = async (
       new DescribeTableCommand({ TableName: waitTableName }),
       { abortSignal: timeoutSignal() },
     );
-    const allActive =
-      Table?.TableStatus === TableStatus.ACTIVE &&
-      (Table?.GlobalSecondaryIndexes ?? []).every(
-        (g: GlobalSecondaryIndexDescription) =>
-          g.IndexStatus === IndexStatus.ACTIVE,
-      );
-    if (allActive) return;
+    const pending = pendingIndexNames(Table?.GlobalSecondaryIndexes);
+    if (Table?.TableStatus === TableStatus.ACTIVE && pending.length === 0) {
+      return;
+    }
     if (Date.now() >= deadline) {
+      const waitingFor =
+        pending.length > 0
+          ? \`its indexes \${pending.join(', ')} are not active\`
+          : \`its status is \${Table?.TableStatus}\`;
       throw new Error(
-        \`Table \${waitTableName} is still \${Table?.TableStatus} after \${ACTIVE_TIMEOUT_MS / 1000}s\`,
+        \`Table \${waitTableName} was not ready after \${ACTIVE_TIMEOUT_MS / 1000}s: \${waitingFor}\`,
       );
     }
     await sleep(500);
@@ -1392,6 +1415,10 @@ const indexNames = async (
  * whose UpdateTable is refused has nothing left to do — but only once the
  * index really is in the state it asked for. Returns whether it made the
  * change itself.
+ *
+ * Either way it waits for the table to be ready before returning, because only
+ * one index change at a time is allowed: the next one in the caller's loop
+ * would be refused against a table another process has left UPDATING.
  */
 const changeIndex = async (
   tblClient: DynamoDBClient,
@@ -1400,15 +1427,16 @@ const changeIndex = async (
   wanted: 'present' | 'absent',
   change: () => Promise<unknown>,
 ): Promise<boolean> => {
+  let made = true;
   try {
     await change();
   } catch (e) {
     const present = (await indexNames(tblClient, tblName)).has(indexName);
     if (present !== (wanted === 'present')) throw e;
-    return false;
+    made = false;
   }
   await waitForTableActive(tblClient, tblName);
-  return true;
+  return made;
 };
 
 /**
