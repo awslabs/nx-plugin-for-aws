@@ -98,8 +98,9 @@ export async function sharedEmulatorScriptsGenerator<
  * `file:` or `npm:` target. The version then lives outside the manifest, so
  * writing one over it changes the wrong place.
  *
- * The root manifest is there by the time this runs: `ensureSharedScriptsProject`
- * has already read it, through the TypeScript project generator.
+ * The root manifest is there whenever this runs: the write it guards is
+ * devkit's `addDependenciesToPackageJson`, which reads that manifest before
+ * anything else, so this path has always required one.
  */
 const rootDeclaresReference = (tree: Tree, packageName: string): boolean => {
   const manifest = readJson<{
@@ -213,7 +214,7 @@ export interface AddEmulateTargetOptions {
   /**
    * The target written, `emulate` by default. A component generator names its
    * component's own `<component>-emulate` and aggregates those under a
-   * project-level `emulate` with `addComponentDevTarget`.
+   * project-level `emulate` with `addComponentTargetToProjectTarget`.
    */
   readonly targetName?: string;
 }
@@ -336,7 +337,7 @@ export const emulateTargetForCommand = ({
  * names the pair of targets instead of taking the defaults: `sourceTargetName`
  * is its component's `<component>-serve` and `targetName` its
  * `<component>-emulate`. The project-level `emulate` that starts them all is
- * `addComponentDevTarget`'s job, as the project-level `dev` is.
+ * `addComponentTargetToProjectTarget`'s job, as the project-level `dev` is.
  *
  * Call it after any surgery on `serve`, so the command it reads is final.
  *

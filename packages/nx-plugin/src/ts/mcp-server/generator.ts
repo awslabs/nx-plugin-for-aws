@@ -53,8 +53,8 @@ import { kebabCase, toClassName } from '../../utils/names.js';
 import { getNpmScope } from '../../utils/npm-scope.js';
 import {
   addArtifactDependencyToTargets,
-  addComponentDevTarget,
   addComponentGeneratorMetadata,
+  addComponentTargetToProjectTarget,
   addDependencyToTargetIfNotPresent,
   getGeneratorInfo,
   type NxGeneratorInfo,
@@ -419,7 +419,7 @@ export const tsMcpServerGenerator = async (
   };
 
   // Aggregate `<mcp>-dev` under the project-level `dev` target.
-  addComponentDevTarget(mcpTargets, `${mcpTargetPrefix}-dev`);
+  addComponentTargetToProjectTarget(mcpTargets, `${mcpTargetPrefix}-dev`);
 
   // `<mcp>-emulate` runs the same server as `<mcp>-serve`, against AWS Emulator
   // on this machine rather than a deployed account, and the project-level
@@ -433,7 +433,7 @@ export const tsMcpServerGenerator = async (
     },
     DEPENDENCIES,
   );
-  addComponentDevTarget(
+  addComponentTargetToProjectTarget(
     mcpTargets,
     `${mcpTargetPrefix}-emulate`,
     EMULATE_TARGET,

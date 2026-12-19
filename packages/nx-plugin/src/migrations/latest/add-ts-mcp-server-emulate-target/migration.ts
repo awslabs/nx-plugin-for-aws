@@ -13,7 +13,7 @@ import {
 import { declareDependencies } from '../../../utils/declared-dependencies.js';
 import { formatFilesInSubtree } from '../../../utils/format.js';
 import {
-  addComponentDevTarget,
+  addComponentTargetToProjectTarget,
   type ComponentMetadata,
 } from '../../../utils/nx.js';
 import { sortObjectKeys } from '../../../utils/object.js';
@@ -132,7 +132,11 @@ export default async function migration(
         },
         DEPENDENCIES,
       );
-      addComponentDevTarget(project.targets, emulateTargetName, EMULATE_TARGET);
+      addComponentTargetToProjectTarget(
+        project.targets,
+        emulateTargetName,
+        EMULATE_TARGET,
+      );
       migrated = true;
     }
 
