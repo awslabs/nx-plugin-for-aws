@@ -179,11 +179,49 @@ describe('orpc-react-declare-query-core migration', () => {
       dependencies: { ...json.dependencies, [QUERY_CORE]: '^5.108.0' },
     }));
 
-    await migration(tree);
+    const { nextSteps } = await migration(tree);
 
     expect(readJson(tree, WEBSITE_MANIFEST).dependencies[QUERY_CORE]).toBe(
       '^5.108.0',
     );
+    expect(nextSteps).toEqual([]);
+  });
+
+  it('keeps a declaration the user put in devDependencies', async () => {
+    await givenMigratedFromAnOlderRelease(tree);
+    updateJson(tree, WEBSITE_MANIFEST, (json) => ({
+      ...json,
+      devDependencies: { ...json.devDependencies, [QUERY_CORE]: '5.108.9' },
+    }));
+
+    const { nextSteps } = await migration(tree);
+
+    const manifest = readJson(tree, WEBSITE_MANIFEST);
+    expect(manifest.devDependencies[QUERY_CORE]).toBe('5.108.9');
+    // Not added a second time alongside it, which would leave the project
+    // declaring the package twice at two versions.
+    expect(manifest.dependencies[QUERY_CORE]).toBeUndefined();
+    expect(nextSteps).toEqual([]);
+  });
+
+  it('skips a connected project that has no package.json', async () => {
+    writeJson(tree, 'apps/manifestless/project.json', {
+      name: 'manifestless',
+      root: 'apps/manifestless',
+      sourceRoot: 'apps/manifestless/src',
+      metadata: {
+        generator: 'ts#react-website',
+        components: [
+          { generator: ORPC_REACT_GENERATOR_ID, name: 'TestApi', path: 'x' },
+        ],
+      },
+    });
+
+    const { nextSteps } = await migration(tree);
+
+    // A project with no manifest is left as it is rather than given one.
+    expect(tree.exists('apps/manifestless/package.json')).toBe(false);
+    expect(nextSteps).toEqual([]);
   });
 
   it('is a no-op in a workspace with no projects', async () => {

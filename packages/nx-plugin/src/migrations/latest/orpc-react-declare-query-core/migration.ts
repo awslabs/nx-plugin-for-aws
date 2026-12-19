@@ -50,11 +50,13 @@ const DEPENDENCIES = declareDependencies()({
 /** The package this adds, named once for both the check and the declaration. */
 const QUERY_CORE = '@tanstack/query-core';
 
-/** Whether a manifest already declares the package, however the user pinned it. */
+/**
+ * Whether a manifest already declares the package, however the user pinned it.
+ *
+ * Only called for a manifest the loop below has found, which owns the existence
+ * check because a project without one is skipped rather than given one.
+ */
 const alreadyDeclared = (tree: Tree, manifestPath: string): boolean => {
-  if (!tree.exists(manifestPath)) {
-    return false;
-  }
   const manifest = readJson(tree, manifestPath);
   return (
     manifest.dependencies?.[QUERY_CORE] !== undefined ||
