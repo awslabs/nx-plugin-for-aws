@@ -508,6 +508,11 @@ export const addArtifactProjectToTargets = (
  * A project-level target aggregates only the components that have the runner it
  * names, so a project holding an agent beside an MCP server has both under
  * `dev` and only the MCP server under `emulate`.
+ *
+ * The project-level target may itself run a command rather than only aggregate:
+ * an API project's `emulate` runs its own server. A component added to such a
+ * project is aggregated under it all the same, so the one target starts both,
+ * which is what the project's `dev` has always done.
  */
 export const addComponentTargetToProjectTarget = (
   targets: Record<string, ProjectConfiguration['targets'][string]>,

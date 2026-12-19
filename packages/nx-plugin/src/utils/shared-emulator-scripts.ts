@@ -87,6 +87,14 @@ export async function sharedEmulatorScriptsGenerator<
   // that adds a target per component calls in once per component, so that
   // manifest does take a second write, and raising a stale catalog entry there
   // is the only path that does it.
+  //
+  // Two released migrations reach this too — `v1.13.0/0002-add-trpc-api-emulate-target`
+  // and `v1.14.0/0001-add-smithy-api-emulate-target` — so in a catalog
+  // workspace they no longer raise a stale `tsx` entry either. That is safe:
+  // `sync-vended-versions` writes catalog entries in `pnpm-workspace.yaml` and
+  // `.yarnrc.yml`, and as the manifest's `everyMigration` entry it runs after
+  // every other migration, so the entry still reaches the vended version in
+  // the same `nx migrate`.
   if (!rootDeclaresReference(tree, 'tsx')) {
     addDependenciesToPackageJson(tree, {}, withVersions(declared, ['tsx']));
   }

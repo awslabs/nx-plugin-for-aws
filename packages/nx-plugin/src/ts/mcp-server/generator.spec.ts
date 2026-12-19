@@ -5,8 +5,10 @@
 import * as devkit from '@nx/devkit';
 import {
   addProjectConfiguration,
+  readProjectConfiguration,
   type Tree,
   updateJson,
+  updateProjectConfiguration,
   writeJson,
 } from '@nx/devkit';
 import yaml from 'js-yaml';
@@ -1371,6 +1373,43 @@ describe('ts#mcp-server generator', () => {
 
       const names = Object.keys(targets());
       expect(names).toEqual([...names].sort());
+    });
+
+    it('should aggregate under a project emulate target that runs a command of its own', async () => {
+      // What an API project looks like: `ts#trpc-api` and its siblings give the
+      // project an `emulate` target that runs their own server, not an
+      // aggregator. Adding an MCP server to such a project hangs the server's
+      // emulate off it, exactly as it already hangs `<server>-dev` off the
+      // project's `dev`.
+      const apiEmulate = {
+        executor: 'nx:run-commands',
+        continuous: true,
+        dependsOn: ['copy-ssdk'],
+        options: {
+          commands: [
+            'tsx ../../packages/common/scripts/src/emulator/emulate.ts tsx --watch src/local-server.ts',
+          ],
+          cwd: '{projectRoot}',
+        },
+      };
+      const project = readProjectConfiguration(tree, 'test-project');
+      updateProjectConfiguration(tree, 'test-project', {
+        ...project,
+        targets: { ...project.targets, emulate: apiEmulate },
+      });
+
+      await tsMcpServerGenerator(tree, {
+        project: 'test-project',
+        infra: 'none',
+        iac: 'cdk',
+      });
+
+      const emulate = targets()['emulate'];
+      // The API's own command and its dependencies survive.
+      expect(emulate.executor).toBe('nx:run-commands');
+      expect(emulate.options).toEqual(apiEmulate.options);
+      // The MCP server joins it, after what was already there.
+      expect(emulate.dependsOn).toEqual(['copy-ssdk', 'mcp-server-emulate']);
     });
   });
 });
