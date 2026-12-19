@@ -203,6 +203,8 @@ const writeConfig = (
 interface FakeTable {
   TableName: string;
   TableStatus: string;
+  /** How many more DescribeTable calls report this table as still UPDATING. */
+  updatingFor: number;
   KeySchema: { AttributeName: string; KeyType: string }[];
   AttributeDefinitions: { AttributeName: string; AttributeType: string }[];
   GlobalSecondaryIndexes: {
@@ -213,9 +215,13 @@ interface FakeTable {
 }
 
 /**
- * An in-memory DynamoDB answering the way the emulator does: a second
+ * An in-memory DynamoDB answering the way the real one does: a second
  * CreateTable of the same name is refused, DescribeTable reports the table
- * whatever state it is in, and UpdateTable adds or drops one index.
+ * whatever state it is in, and UpdateTable adds or drops one index — but only
+ * while the table is ACTIVE, because DynamoDB allows one index change at a
+ * time and refuses the next with `ResourceInUseException`. A table left
+ * UPDATING reports that state for `updatingFor` DescribeTable calls before it
+ * settles, so a caller that does not wait for it reaches the refusal.
  *
  * `creatingUntil` leaves a newly created table in CREATING for that many
  * DescribeTable calls, which is what another process's create looks like from
@@ -241,6 +247,7 @@ const fakeDynamoDB = (
         tables.set(input.TableName, {
           TableName: input.TableName,
           TableStatus: options.creatingUntil ? 'CREATING' : 'ACTIVE',
+          updatingFor: 0,
           KeySchema: input.KeySchema,
           AttributeDefinitions: input.AttributeDefinitions,
           GlobalSecondaryIndexes: (input.GlobalSecondaryIndexes ?? []).map(
@@ -261,10 +268,14 @@ const fakeDynamoDB = (
         ) {
           table.TableStatus = 'ACTIVE';
         }
-        // An index change settles by the next look, the way the emulator's
-        // does, so a wait for the table to be ready ends.
+        // An index change settles after however many looks the case asked for,
+        // so a wait for the table to be ready ends rather than hanging.
         if (table.TableStatus === 'UPDATING') {
-          table.TableStatus = 'ACTIVE';
+          if (table.updatingFor > 0) {
+            table.updatingFor -= 1;
+          } else {
+            table.TableStatus = 'ACTIVE';
+          }
         }
         const reported = {
           Table: {
@@ -284,6 +295,16 @@ const fakeDynamoDB = (
           throw new Error('UpdateTable refused');
         }
         const table = tables.get(input.TableName)!;
+        // One index change at a time: DynamoDB refuses the next while the
+        // table is still settling, which is what makes a caller that does not
+        // wait fail rather than quietly succeed.
+        if (table.TableStatus !== 'ACTIVE') {
+          throw new (
+            await import(join(directory, 'sdk.js'))
+          ).ResourceInUseException(
+            `Attempt to change a resource which is still in use: Table is being updated: ${input.TableName}`,
+          );
+        }
         for (const update of input.GlobalSecondaryIndexUpdates ?? []) {
           if (update.Delete) {
             table.GlobalSecondaryIndexes = table.GlobalSecondaryIndexes.filter(
@@ -636,9 +657,11 @@ describe('vended dynamodb emulator contributor', () => {
           IndexStatus: 'ACTIVE',
           KeySchema: [],
         });
-        // What the other process leaves behind while its change settles. The
-        // fake flips it back to ACTIVE on the next DescribeTable.
+        // What the other process leaves behind while its change settles, for
+        // longer than the read-back below takes — so a caller that does not
+        // wait reaches DynamoDB's refusal on its next index change.
         table.TableStatus = 'UPDATING';
+        table.updatingFor = 2;
         throw new Error('UpdateTable refused');
       }
       return await underlying(command);
@@ -667,6 +690,7 @@ describe('vended dynamodb emulator contributor', () => {
       service.tables.set(TABLE, {
         TableName: TABLE,
         TableStatus: 'ACTIVE',
+        updatingFor: 0,
         KeySchema: [],
         AttributeDefinitions: [],
         GlobalSecondaryIndexes: [
@@ -769,6 +793,42 @@ describe('vended dynamodb emulator contributor', () => {
 
     await expect(run(service)).rejects.toThrow(
       'UpdateTable says what went wrong',
+    );
+  });
+
+  it('should rethrow when a refused create finds its index being deleted', async () => {
+    // The mirror of the delete case. An index the read-back reports as
+    // DELETING is on its way out, not in, so a refused create has not reached
+    // the state it wanted and the target must fail rather than carry on
+    // against an index that is about to disappear.
+    const service = fakeDynamoDB();
+    await run(service);
+    writeConfig([
+      ...GSIS,
+      {
+        indexName: 'gsi3pk-gsi3sk-index',
+        partitionKey: 'gsi3pk',
+        sortKey: 'gsi3sk',
+      },
+    ]);
+    const underlying = service.send;
+    service.send = (async (command: SentCommand) => {
+      if (command.kind === 'UpdateTable') {
+        service.sent.push({ kind: command.kind, input: command.input });
+        // Present, but going away — which "has the index" alone cannot tell
+        // apart from "has the index".
+        service.tables.get(TABLE)!.GlobalSecondaryIndexes.push({
+          IndexName: 'gsi3pk-gsi3sk-index',
+          IndexStatus: 'DELETING',
+          KeySchema: [],
+        });
+        throw new Error('UpdateTable refused while the index is deleting');
+      }
+      return await underlying(command);
+    }) as typeof service.send;
+
+    await expect(run(service)).rejects.toThrow(
+      'UpdateTable refused while the index is deleting',
     );
   });
 
