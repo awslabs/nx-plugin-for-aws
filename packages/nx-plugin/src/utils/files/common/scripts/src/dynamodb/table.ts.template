@@ -1,0 +1,298 @@
+import {
+  BillingMode,
+  CreateTableCommand,
+  DescribeTableCommand,
+  DynamoDBClient,
+  GlobalSecondaryIndexDescription,
+  IndexStatus,
+  KeyType,
+  ProjectionType,
+  ResourceInUseException,
+  ScalarAttributeType,
+  TableStatus,
+  UpdateTableCommand,
+} from '@aws-sdk/client-dynamodb';
+import { readFileSync } from 'fs';
+
+/** A Global Secondary Index as a project's `config.json` declares it. */
+export interface GlobalSecondaryIndexConfig {
+  indexName: string;
+  partitionKey: string;
+  sortKey?: string;
+}
+
+/** A DynamoDB project's `config.json`. */
+export interface DynamoDBProjectConfig {
+  runtimeConfigKey: string;
+  localDev: { port: number; tableName: string };
+  tableConfig: { globalSecondaryIndexes: GlobalSecondaryIndexConfig[] };
+}
+
+/** Reads a DynamoDB project's `config.json` from the given path. */
+export const readDynamoDBConfig = (path: string): DynamoDBProjectConfig =>
+  JSON.parse(readFileSync(path, 'utf-8')) as DynamoDBProjectConfig;
+
+const timeoutSignal = () => AbortSignal.timeout(10000);
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** How long a table may take to become ready before this gives up. */
+const ACTIVE_TIMEOUT_MS = 300000;
+
+/** The indexes that are not usable yet, for a message that says what is wrong. */
+const pendingIndexNames = (
+  indexes: GlobalSecondaryIndexDescription[] | undefined,
+): string[] =>
+  (indexes ?? [])
+    .filter((g) => g.IndexStatus !== IndexStatus.ACTIVE)
+    .map((g) => `${g.IndexName} (${g.IndexStatus})`);
+
+const waitForTableActive = async (
+  waitClient: DynamoDBClient,
+  waitTableName: string,
+): Promise<void> => {
+  const deadline = Date.now() + ACTIVE_TIMEOUT_MS;
+  for (;;) {
+    const { Table } = await waitClient.send(
+      new DescribeTableCommand({ TableName: waitTableName }),
+      { abortSignal: timeoutSignal() },
+    );
+    const pending = pendingIndexNames(Table?.GlobalSecondaryIndexes);
+    if (Table?.TableStatus === TableStatus.ACTIVE && pending.length === 0) {
+      return;
+    }
+    if (Date.now() >= deadline) {
+      const waitingFor =
+        pending.length > 0
+          ? `its indexes ${pending.join(', ')} are not active`
+          : `its status is ${Table?.TableStatus}`;
+      throw new Error(
+        `Table ${waitTableName} was not ready after ${ACTIVE_TIMEOUT_MS / 1000}s: ${waitingFor}`,
+      );
+    }
+    await sleep(500);
+  }
+};
+
+const attributeDefinitionsFor = (gsi: GlobalSecondaryIndexConfig) => [
+  { AttributeName: gsi.partitionKey, AttributeType: ScalarAttributeType.S },
+  ...(gsi.sortKey
+    ? [{ AttributeName: gsi.sortKey, AttributeType: ScalarAttributeType.S }]
+    : []),
+];
+
+const keySchemaFor = (gsi: GlobalSecondaryIndexConfig) => [
+  { AttributeName: gsi.partitionKey, KeyType: KeyType.HASH },
+  ...(gsi.sortKey
+    ? [{ AttributeName: gsi.sortKey, KeyType: KeyType.RANGE }]
+    : []),
+];
+
+/** The index names the table has now, with the state each is in. */
+const indexStates = async (
+  tblClient: DynamoDBClient,
+  tblName: string,
+): Promise<Map<string, string | undefined>> => {
+  const { Table } = await tblClient.send(
+    new DescribeTableCommand({ TableName: tblName }),
+    { abortSignal: timeoutSignal() },
+  );
+  return new Map(
+    (Table?.GlobalSecondaryIndexes ?? []).map(
+      (g: GlobalSecondaryIndexDescription) => [g.IndexName ?? '', g.IndexStatus],
+    ),
+  );
+};
+
+/**
+ * Whether the index is on its way to, or already in, the state that was wanted.
+ * An index another process is still creating reports `CREATING`, and one it is
+ * still deleting reports `DELETING` — both are the outcome this process wanted,
+ * so neither is a reason to fail the target.
+ */
+const reachedWantedState = (
+  states: Map<string, string | undefined>,
+  indexName: string,
+  wanted: 'present' | 'absent',
+): boolean =>
+  wanted === 'present'
+    ? states.has(indexName) && states.get(indexName) !== IndexStatus.DELETING
+    : !states.has(indexName) || states.get(indexName) === IndexStatus.DELETING;
+
+/**
+ * Makes one index change, accepting an outcome another process reached first.
+ * Two processes converging on the same table want the same indexes, so one
+ * whose UpdateTable is refused has nothing left to do — but only once the
+ * index really is heading for the state it asked for. Returns whether it made
+ * the change itself.
+ *
+ * Either way it waits for the table to be ready before returning, because only
+ * one index change at a time is allowed: the next one in the caller's loop
+ * would be refused against a table another process has left UPDATING.
+ */
+const changeIndex = async (
+  tblClient: DynamoDBClient,
+  tblName: string,
+  indexName: string,
+  wanted: 'present' | 'absent',
+  change: () => Promise<unknown>,
+): Promise<boolean> => {
+  let made = true;
+  try {
+    await change();
+  } catch (e) {
+    // The read-back only decides whether to swallow `e`. If it fails too, `e`
+    // is still the error that says what went wrong, so it is the one thrown.
+    let states: Map<string, string | undefined>;
+    try {
+      states = await indexStates(tblClient, tblName);
+    } catch {
+      throw e;
+    }
+    if (!reachedWantedState(states, indexName, wanted)) throw e;
+    made = false;
+  }
+  await waitForTableActive(tblClient, tblName);
+  return made;
+};
+
+/**
+ * Creates the table with the indexes given, or brings an existing table's
+ * indexes to match them. Returns whether this call created it.
+ *
+ * Shared by `create-local-table`, which runs it against DynamoDB Local, and by
+ * a project's emulator contributor, which runs it against AWS Emulator. Both
+ * read the same `config.json`, so one table shape serves both.
+ *
+ * Safe to run twice and safe to run concurrently: a create refused because
+ * another process got there first reads the table back rather than failing,
+ * and so does an index change.
+ */
+export const ensureTable = async (
+  tblClient: DynamoDBClient,
+  tblName: string,
+  gsIs: GlobalSecondaryIndexConfig[],
+  logPrefix = '',
+): Promise<boolean> => {
+  // Several projects' `emulate` targets run at once and their output
+  // interleaves, so each line says which project it came from. Empty for
+  // `create-local-table`, where one project runs the script.
+  const log = (line: string) => console.log(`${logPrefix}${line}`);
+  const gsiAttributeDefinitions = gsIs.flatMap(attributeDefinitionsFor);
+  const attributeDefinitions = [
+    { AttributeName: 'pk', AttributeType: ScalarAttributeType.S },
+    { AttributeName: 'sk', AttributeType: ScalarAttributeType.S },
+    ...gsiAttributeDefinitions.filter(
+      (a, i, arr) =>
+        arr.findIndex((b) => b.AttributeName === a.AttributeName) === i,
+    ),
+  ];
+  const globalSecondaryIndexes = gsIs.map((gsi) => ({
+    IndexName: gsi.indexName,
+    KeySchema: keySchemaFor(gsi),
+    Projection: { ProjectionType: ProjectionType.ALL },
+  }));
+
+  for (let attempt = 0; ; attempt++) {
+    try {
+      // New table: create with all GSIs in one shot.
+      await tblClient.send(
+        new CreateTableCommand({
+          TableName: tblName,
+          AttributeDefinitions: attributeDefinitions,
+          KeySchema: [
+            { AttributeName: 'pk', KeyType: KeyType.HASH },
+            { AttributeName: 'sk', KeyType: KeyType.RANGE },
+          ],
+          BillingMode: BillingMode.PAY_PER_REQUEST,
+          ...(globalSecondaryIndexes.length > 0 && {
+            GlobalSecondaryIndexes: globalSecondaryIndexes,
+          }),
+        }),
+        { abortSignal: timeoutSignal() },
+      );
+      log(`Created table: ${tblName}`);
+      for (const gsi of globalSecondaryIndexes) {
+        log(`Created GSI: ${gsi.IndexName}`);
+      }
+      // Whatever runs next — the project's server, or the `dev` target's own
+      // code — writes to this table straight away, so it has to be usable
+      // before this returns.
+      await waitForTableActive(tblClient, tblName);
+      return true;
+    } catch (e) {
+      // Table already exists: sync GSIs to match desired state.
+      if (e instanceof ResourceInUseException) {
+        // Another process may still be creating it, and an index cannot be
+        // added to a table that is not active yet.
+        await waitForTableActive(tblClient, tblName);
+        const { Table } = await tblClient.send(
+          new DescribeTableCommand({ TableName: tblName }),
+          { abortSignal: timeoutSignal() },
+        );
+        const existingGSIs = Table?.GlobalSecondaryIndexes ?? [];
+        const existingNames = new Set(
+          existingGSIs.map(
+            (g: GlobalSecondaryIndexDescription) => g.IndexName ?? '',
+          ),
+        );
+        const desiredNames = new Set(gsIs.map((g) => g.indexName));
+
+        // DynamoDB Local only allows one GSI to be created or deleted at a time.
+        for (const existing of existingGSIs) {
+          if (!existing.IndexName || desiredNames.has(existing.IndexName))
+            continue;
+          const indexName = existing.IndexName;
+          const deleted = await changeIndex(
+            tblClient,
+            tblName,
+            indexName,
+            'absent',
+            () =>
+              tblClient.send(
+                new UpdateTableCommand({
+                  TableName: tblName,
+                  GlobalSecondaryIndexUpdates: [
+                    { Delete: { IndexName: indexName } },
+                  ],
+                }),
+                { abortSignal: timeoutSignal() },
+              ),
+          );
+          if (deleted) log(`Deleted GSI: ${indexName}`);
+        }
+
+        for (const gsi of gsIs) {
+          if (existingNames.has(gsi.indexName)) continue;
+          const created = await changeIndex(
+            tblClient,
+            tblName,
+            gsi.indexName,
+            'present',
+            () =>
+              tblClient.send(
+                new UpdateTableCommand({
+                  TableName: tblName,
+                  AttributeDefinitions: attributeDefinitionsFor(gsi),
+                  GlobalSecondaryIndexUpdates: [
+                    {
+                      Create: {
+                        IndexName: gsi.indexName,
+                        KeySchema: keySchemaFor(gsi),
+                        Projection: { ProjectionType: ProjectionType.ALL },
+                      },
+                    },
+                  ],
+                }),
+                { abortSignal: timeoutSignal() },
+              ),
+          );
+          if (created) log(`Created GSI: ${gsi.indexName}`);
+        }
+        return false;
+      }
+      if (attempt === 29) throw e;
+      await sleep(1000);
+    }
+  }
+};

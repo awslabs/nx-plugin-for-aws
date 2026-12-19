@@ -20,6 +20,7 @@ import { esmVars } from '../../../utils/module-format.js';
 import { kebabCase, snakeCase } from '../../../utils/names.js';
 import { getExistingProjectPort } from '../../../utils/port.js';
 import {
+  CONTRIBUTORS_DIR,
   PACKAGES_DIR,
   SHARED_SCRIPTS_DIR,
 } from '../../../utils/shared-constructs-constants.js';
@@ -45,20 +46,12 @@ export const WEBSITE_COGNITO_CONTRIBUTOR_DEPENDENCIES = [
 const DEFAULT_DEV_SERVER_PORT = 4200;
 
 /**
- * The website's own name, without the workspace scope every project shares.
- * `toKebabCase` keeps the scope's `/`, which a file name cannot carry.
+ * The website's own name, without the workspace scope every project shares. The
+ * scope is stripped because `kebabCase` would fold it into the name, so every
+ * file here would carry it.
  */
 const websiteName = (project: ProjectConfiguration): string =>
   (project.name ?? '').split('/').pop() ?? '';
-
-/** Where the shared contributors live, from the workspace root. */
-export const CONTRIBUTORS_DIR = joinPathFragments(
-  PACKAGES_DIR,
-  SHARED_SCRIPTS_DIR,
-  'src',
-  'emulator',
-  'contributors',
-);
 
 /** The contributor this website's auth owns, from the workspace root. */
 export const websiteCognitoContributorPath = (
