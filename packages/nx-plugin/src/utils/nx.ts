@@ -509,7 +509,7 @@ export const addArtifactProjectToTargets = (
  * names, so a project holding an agent beside an MCP server has both under
  * `dev` and only the MCP server under `emulate`.
  */
-export const addComponentDevTarget = (
+export const addComponentTargetToProjectTarget = (
   targets: Record<string, ProjectConfiguration['targets'][string]>,
   componentTargetName: string,
   projectTargetName = 'dev',

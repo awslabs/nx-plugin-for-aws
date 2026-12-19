@@ -45,8 +45,8 @@ import { kebabCase, toClassName, toSnakeCase } from '../../utils/names.js';
 import { getNpmScope } from '../../utils/npm-scope.js';
 import {
   addArtifactDependencyToTargets,
-  addComponentDevTarget,
   addComponentGeneratorMetadata,
+  addComponentTargetToProjectTarget,
   addDependencyToTargetIfNotPresent,
   getGeneratorInfo,
   type NxGeneratorInfo,
@@ -401,7 +401,7 @@ export const pyMcpServerGenerator = async (
   };
 
   // Aggregate `<mcp>-dev` under the project-level `dev` target.
-  addComponentDevTarget(mcpTargets, `${mcpTargetPrefix}-dev`);
+  addComponentTargetToProjectTarget(mcpTargets, `${mcpTargetPrefix}-dev`);
 
   updateProjectConfiguration(tree, project.name, {
     ...project,

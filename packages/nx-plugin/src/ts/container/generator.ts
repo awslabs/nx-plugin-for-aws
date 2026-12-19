@@ -47,8 +47,8 @@ import { kebabCase, toClassName } from '../../utils/names.js';
 import { getNpmScope } from '../../utils/npm-scope.js';
 import {
   addArtifactDependencyToTargets,
-  addComponentDevTarget,
   addComponentGeneratorMetadata,
+  addComponentTargetToProjectTarget,
   addDependencyToTargetIfNotPresent,
   getGeneratorInfo,
   type NxGeneratorInfo,
@@ -254,7 +254,7 @@ export const tsContainerGenerator = async (
       },
     },
   };
-  addComponentDevTarget(targets, `${targetPrefix}-serve`);
+  addComponentTargetToProjectTarget(targets, `${targetPrefix}-serve`);
 
   updateProjectConfiguration(tree, project.name, {
     ...project,
