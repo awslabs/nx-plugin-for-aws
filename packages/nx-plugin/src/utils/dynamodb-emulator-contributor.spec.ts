@@ -554,9 +554,12 @@ describe('vended dynamodb emulator contributor', () => {
     ]);
   });
 
-  it('should wait for a table another process is still creating', async () => {
-    // The table stays CREATING for one DescribeTable, so nothing is asked of
-    // a table that cannot take a write or an index change yet.
+  it('should wait for the table it created itself to become usable', async () => {
+    // This covers the post-create wait: the first run creates the table while
+    // the fake reports it CREATING, and the wait is what leaves it ACTIVE, so
+    // the second run meets a ready table and has no index change to make. It
+    // does NOT reach the already-exists arm's own wait — by the time that arm
+    // runs, this run has already settled the table.
     const service = fakeDynamoDB({ creatingUntil: 2 });
 
     await run(service);
@@ -566,6 +569,46 @@ describe('vended dynamodb emulator contributor', () => {
     expect(describesAfterCreate).toBeGreaterThan(1);
     expect(service.tables.get(TABLE)?.TableStatus).toBe('ACTIVE');
     expect(of(service.sent, 'UpdateTable')).toHaveLength(0);
+  });
+
+  it('should wait for a table another process is still creating', async () => {
+    // The already-exists arm, which is what the loser of a race between two
+    // `emulate` targets takes: the table is there but another process is still
+    // creating it, and an index cannot be added to a table that is not active.
+    // Without the wait, the UpdateTable for the missing index goes out against
+    // a CREATING table, DynamoDB refuses it, and the read-back still does not
+    // find the index — so the target fails.
+    //
+    // `gsi1` is seeded ACTIVE rather than CREATING so the wait can end once the
+    // table settles; it is the table's status that gates the index change here.
+    const service = fakeDynamoDB({ creatingUntil: 2 });
+    service.tables.set(TABLE, {
+      TableName: TABLE,
+      TableStatus: 'CREATING',
+      updatingFor: 0,
+      KeySchema: [
+        { AttributeName: 'pk', KeyType: 'HASH' },
+        { AttributeName: 'sk', KeyType: 'RANGE' },
+      ],
+      AttributeDefinitions: [],
+      GlobalSecondaryIndexes: [
+        {
+          IndexName: 'gsi1pk-gsi1sk-index',
+          IndexStatus: 'ACTIVE',
+          KeySchema: [],
+        },
+      ],
+    });
+
+    await expect(run(service)).resolves.toBeDefined();
+
+    // The second index landed, which it could only do against a settled table.
+    expect(indexesOf(service)).toEqual([
+      'gsi1pk-gsi1sk-index',
+      'gsi2pk-gsi2sk-index',
+    ]);
+    expect(of(service.sent, 'UpdateTable')).toHaveLength(1);
+    expect(service.tables.get(TABLE)?.TableStatus).toBe('ACTIVE');
   });
 
   it('should fail when a table never becomes active', async () => {
