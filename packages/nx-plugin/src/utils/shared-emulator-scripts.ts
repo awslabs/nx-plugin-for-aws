@@ -82,6 +82,11 @@ export async function sharedEmulatorScriptsGenerator<
   // version there, and this generator does not own it — the caller that
   // declares `tsx` itself wrote it, and the version sync migration keeps it
   // current, which is what `ownedElsewhere` on these entries says.
+  //
+  // The scripts package above is written on every call either way. A caller
+  // that adds a target per component calls in once per component, so that
+  // manifest does take a second write, and raising a stale catalog entry there
+  // is the only path that does it.
   if (!rootDeclaresReference(tree, 'tsx')) {
     addDependenciesToPackageJson(tree, {}, withVersions(declared, ['tsx']));
   }
@@ -92,11 +97,11 @@ export async function sharedEmulatorScriptsGenerator<
  * something other than a version — a `catalog:` entry, or a `workspace:`,
  * `file:` or `npm:` target. The version then lives outside the manifest, so
  * writing one over it changes the wrong place.
+ *
+ * The root manifest is there by the time this runs: `ensureSharedScriptsProject`
+ * has already read it, through the TypeScript project generator.
  */
 const rootDeclaresReference = (tree: Tree, packageName: string): boolean => {
-  if (!tree.exists('package.json')) {
-    return false;
-  }
   const manifest = readJson<{
     dependencies?: Record<string, string>;
     devDependencies?: Record<string, string>;
@@ -104,7 +109,7 @@ const rootDeclaresReference = (tree: Tree, packageName: string): boolean => {
   const declaredVersion =
     manifest.dependencies?.[packageName] ??
     manifest.devDependencies?.[packageName];
-  return declaredVersion !== undefined && declaredVersion.includes(':');
+  return declaredVersion?.includes(':') ?? false;
 };
 
 /** Characters that would make a serve command a shell script rather than an argv. */

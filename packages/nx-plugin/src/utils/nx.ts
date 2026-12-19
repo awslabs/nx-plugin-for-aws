@@ -496,8 +496,8 @@ export const addArtifactProjectToTargets = (
 /**
  * Register a component's own target under a project-level target that depends
  * on it, so `nx run <project>:<projectTargetName>` starts every component in
- * the project. `dev` by default, which is where this started; `emulate` is the
- * other aggregator a component generator builds.
+ * the project with that target. `dev` unless the caller names another;
+ * `emulate` is the other one component generators build.
  *
  * Component generators author their own continuous `<name>-dev` and
  * `<name>-emulate` runners and call this to aggregate each one. Every component
@@ -505,8 +505,9 @@ export const addArtifactProjectToTargets = (
  * Nx keys tasks by `project:target`, so any dependencies shared between
  * components run exactly once.
  *
- * Still called `addComponentDevTarget` for the callers that have always used
- * it, even though a `dev` target is no longer all it aggregates.
+ * A project-level target aggregates only the components that have the runner it
+ * names, so a project holding an agent beside an MCP server has both under
+ * `dev` and only the MCP server under `emulate`.
  */
 export const addComponentDevTarget = (
   targets: Record<string, ProjectConfiguration['targets'][string]>,
