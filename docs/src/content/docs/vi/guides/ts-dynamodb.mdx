@@ -11,6 +11,7 @@ import Link from '@components/link.astro';
 import RunGenerator from '@components/run-generator.astro';
 import GeneratorParameters from '@components/generator-parameters.astro';
 import Snippet from '@components/snippet.astro';
+import NxCommands from '@components/nx-commands.astro';
 import ArchitectureDiagram from '@components/architecture-diagram.astro';
 
 Generator này tạo một dự án TypeScript DynamoDB mới được hỗ trợ bởi [Amazon DynamoDB](https://aws.amazon.com/dynamodb/), sử dụng [ElectroDB](https://electrodb.dev/) để mô hình hóa thực thể an toàn kiểu. Nó tạo ra mã ứng dụng và cơ sở hạ tầng cần thiết để cung cấp và quản lý bảng DynamoDB bằng AWS CDK hoặc Terraform, với hỗ trợ thiết kế bảng đơn và phát triển cục bộ tích hợp sẵn thông qua DynamoDB Local.
@@ -46,8 +47,16 @@ Các script phát triển cục bộ được chia sẻ trên tất cả các d�
 <FileTree>
   - packages/common/scripts/src/dynamodb
     - create-local-table.ts Creates the DynamoDB table in the local DynamoDB Local instance
+    - table.ts Reads `config.json` and creates the table it describes
     - pull-image.ts Pulls the DynamoDB Local image
     - start-container.ts Starts the DynamoDB Local container
+</FileTree>
+
+Generator cũng thêm một contributor <Link path="guides/aws-emulator">AWS Emulator</Link> cho dự án này, tạo bảng của nó trong emulator — xem [Chạy với AWS Emulator](#chạy-với-aws-emulator):
+
+<FileTree>
+  - packages/common/scripts/src/emulator/contributors
+    - my-table-dynamodb.ts Creates this project's table in the emulator and publishes its name
 </FileTree>
 
 ### Cơ sở hạ tầng
@@ -132,6 +141,28 @@ export const createExampleEntity = async () =>
 ### Dừng DynamoDB Cục bộ
 
 <Snippet name="dynamodb/local-dev-windows" />
+
+### Chạy với AWS Emulator
+
+`dev` chạy bảng của bạn trong một container DynamoDB Local. [AWS Emulator](https://docs.aws.amazon.com/emulator/latest/userguide/what-is-service.html) là cách khác để làm việc mà không cần triển khai: nó phục vụ API DynamoDB thực trên máy của bạn, vì vậy một dự án đọc bảng này sẽ đi theo cùng một đường dẫn mã như khi được triển khai, bao gồm cả việc tra cứu AppConfig để phân giải tên bảng.
+
+Dự án này không có target `emulate`, vì không có server nào để chạy. Thay vào đó, generator cung cấp một **emulator contributor** cho nó, `packages/common/scripts/src/emulator/contributors/<your-table>-dynamodb.ts`. Mọi dự án có target `emulate` đều chạy mọi contributor trong thư mục đó, vì vậy việc chạy target của API được kết nối là điều tạo ra bảng của bạn:
+
+<NxCommands commands={['emulate my-api']} />
+
+```
+@my-scope/my-table: table my-scope-my-table created in the emulator
+Local TRPC server listening on 127.0.0.1:2022
+```
+
+Contributor đọc `config.json` của bạn và tạo bảng thông qua cùng mã mà `create-local-table.ts` sử dụng, vì vậy bảng được mô phỏng có các khóa và chỉ mục giống như các bảng cục bộ và đã triển khai của bạn. Sau đó, nó xuất bản tên bảng dưới dạng <Link path="guides/runtime-config">cấu hình thời gian chạy</Link> trong namespace `dynamodb`, được khóa bởi `runtimeConfigKey` — đó là những gì `resolveTableName()` đọc. Việc thêm GSI vào `config.json` sẽ áp dụng cho bảng được mô phỏng trong lần chạy tiếp theo.
+
+Hai điều cần biết:
+
+- Emulator giữ mọi thứ trong bộ nhớ, vì vậy bảng và các mục của nó sẽ biến mất khi nó dừng, và lần chạy tiếp theo sẽ tạo một bảng trống.
+- `dev` và `emulate` ghi vào các kho lưu trữ khác nhau. `dev` đặt `LOCAL_DEV=true` và client được cung cấp nói chuyện với container; `emulate` để nó không được đặt và client nói chuyện với emulator. Các mục bạn ghi dưới một cái sẽ không hiển thị dưới cái kia.
+
+Xem hướng dẫn <Link path="guides/aws-emulator">AWS Emulator</Link> để cài đặt emulator và những gì nó không làm.
 
 ## Thêm/Xóa Global Secondary Indexes
 

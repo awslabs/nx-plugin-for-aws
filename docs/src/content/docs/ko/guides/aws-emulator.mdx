@@ -159,26 +159,9 @@ curl -sS 'http://127.0.0.1:2022/echo?input=%7B%22message%22%3A%22hello%22%7D'
 
 ## 프로젝트가 호출하는 리소스
 
-런타임 구성은 리소스의 이름을 지정합니다. 리소스는 에뮬레이터에도 존재해야 하며 에뮬레이터는 비어 있는 상태로 시작됩니다. 현재 `emulate` 타겟이 생성하는 유일한 리소스는 웹사이트가 로그인하는 Cognito 리소스입니다([웹사이트 로그인](#website-sign-in)). 따라서 <Link path="guides/ts-dynamodb">DynamoDB 테이블</Link>에 연결된 프로젝트는 런타임 구성의 이름으로 에뮬레이터 실행당 한 번 테이블을 생성해야 합니다:
+런타임 구성은 리소스의 이름을 지정합니다. 리소스는 에뮬레이터에도 존재해야 하며 에뮬레이터는 비어 있는 상태로 시작됩니다. 두 종류의 프로젝트가 자체적으로 생성합니다: 인증이 있는 <Link path="guides/react-website">React 웹사이트</Link>는 로그인하는 Cognito 리소스를 생성하고([웹사이트 로그인](#website-sign-in)), <Link path="guides/ts-dynamodb">DynamoDB 테이블</Link>은 자체 테이블을 생성합니다. 프로젝트가 호출하는 다른 모든 것은 에뮬레이터를 가리키는 셸에서 직접 생성합니다([AWS CLI로 에뮬레이터 사용하기](#use-the-aws-cli-against-it)).
 
-```bash
-aws dynamodb create-table --table-name my-table \
-  --attribute-definitions \
-      AttributeName=pk,AttributeType=S AttributeName=sk,AttributeType=S \
-      AttributeName=gsi1pk,AttributeType=S AttributeName=gsi1sk,AttributeType=S \
-      AttributeName=gsi2pk,AttributeType=S AttributeName=gsi2sk,AttributeType=S \
-  --key-schema AttributeName=pk,KeyType=HASH AttributeName=sk,KeyType=RANGE \
-  --global-secondary-indexes \
-      'IndexName=gsi1pk-gsi1sk-index,KeySchema=[{AttributeName=gsi1pk,KeyType=HASH},{AttributeName=gsi1sk,KeyType=RANGE}],Projection={ProjectionType=ALL}' \
-      'IndexName=gsi2pk-gsi2sk-index,KeySchema=[{AttributeName=gsi2pk,KeyType=HASH},{AttributeName=gsi2sk,KeyType=RANGE}],Projection={ProjectionType=ALL}' \
-  --billing-mode PAY_PER_REQUEST
-```
-
-에뮬레이터를 가리키는 셸에서 실행하세요. 즉, `AWS_ENDPOINT_URL=https://127.0.0.1:9297`, `~/.aws/emulator/9297/`의 `AWS_SHARED_CREDENTIALS_FILE` 및 `AWS_CONFIG_FILE`, 그리고 해당 디렉터리의 `ca.pem`으로 설정된 `AWS_CA_BUNDLE`을 의미합니다.
-
-DynamoDB 프로젝트의 `dev` 타겟이 실행하는 `create-local-table` 스크립트는 이를 수행할 수 없습니다: `config.json`에서 `http://localhost:<port>`에 대해 자체 클라이언트를 빌드하므로 DynamoDB Local과 통신하며 에뮬레이터와는 통신하지 않습니다.
-
-프로젝트는 또한 런타임 구성이 게시되어야 하며, 타겟은 무언가가 기여하는 네임스페이스에 대해서만 이를 수행합니다. 공유 스크립트 패키지에는 이를 위한 장소가 있습니다: `packages/common/scripts/src/emulator/contributors/`의 파일이 `EmulatorContributor`를 기본 내보내기하고, 타겟은 에뮬레이터가 정상이고 게시하기 전에 모든 기여자를 실행합니다. 기여자는 프로젝트의 리소스를 생성하고 네임스페이스 항목을 추가하므로 하나의 `emulate` 실행이 프로젝트가 도달하는 모든 것을 설정합니다.
+프로젝트는 또한 런타임 구성이 게시되어야 하며, 타겟은 무언가가 기여하는 네임스페이스에 대해서만 이를 수행합니다. 위의 두 가지 모두 동일한 방식으로 작동하며, 추가하는 모든 것도 마찬가지입니다: `packages/common/scripts/src/emulator/contributors/`의 파일이 `EmulatorContributor`를 기본 내보내기하고, 타겟은 에뮬레이터가 정상이고 게시하기 전에 모든 기여자를 실행합니다. 기여자는 프로젝트의 리소스를 생성하고 네임스페이스 항목을 추가하므로 하나의 `emulate` 실행이 프로젝트가 도달하는 모든 것을 설정합니다.
 
 기여자는 타겟 자체의 프로세스 내에서 실행되며, 이미 에뮬레이터를 가리키고 있습니다: `AWS_ENDPOINT_URL`, 리전 및 에뮬레이터의 자격 증명이 환경에 있으며, 실제 계정에 도달할 수 있는 모든 변수가 지워졌습니다. 따라서 AWS SDK 클라이언트는 자체 엔드포인트가 필요하지 않습니다. **JavaScript** 클라이언트는 인증서가 필요합니다. Node가 `NODE_EXTRA_CA_CERTS`를 시작할 때만 읽기 때문입니다:
 
@@ -189,6 +172,19 @@ new DynamoDBClient({
 ```
 
 모든 에뮬레이팅 프로젝트는 동시에 모든 기여자를 실행하므로 기여자는 멱등성이 있어야 하며 다른 프로젝트의 복사본이 동일한 순간에 동일한 리소스를 생성하는 것에 대처해야 합니다. `contributors.ts`는 이것이 완전히 무엇을 의미하는지 설명합니다.
+
+### DynamoDB 테이블
+
+각 <Link path="guides/ts-dynamodb">`ts#dynamodb`</Link> 프로젝트는 프로젝트 이름을 따서 명명된 기여자 `<your-table>-dynamodb.ts`를 얻습니다. 이는 프로젝트의 `config.json`이 설명하는 테이블을 생성합니다 — `create-local-table.ts`가 DynamoDB Local 컨테이너에서 생성하는 것과 동일한 키와 인덱스 — 그리고 프로젝트의 `resolveTableName()`이 읽는 `dynamodb` 네임스페이스 아래에 이름을 게시합니다.
+
+테이블 프로젝트 자체는 서버를 실행하지 않기 때문에 `emulate` 타겟이 없습니다. 이에 연결된 프로젝트의 타겟을 실행하면 테이블이 함께 생성됩니다:
+
+```
+@my-scope/my-table: table my-scope-my-table created in the emulator
+Local TRPC server listening on 127.0.0.1:2022
+```
+
+동일한 에뮬레이터에서 두 번째 실행은 대신 `already present`라고 표시하며, `config.json`에 추가된 GSI는 다음 실행 시 테이블에 추가됩니다.
 
 ## 웹사이트 로그인
 
