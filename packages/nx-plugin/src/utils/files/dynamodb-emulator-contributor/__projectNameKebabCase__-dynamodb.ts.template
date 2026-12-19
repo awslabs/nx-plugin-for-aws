@@ -4,6 +4,7 @@ import { dirname, join } from 'path';
 import { fileURLToPath } from 'url';
 <%_ } _%>
 import { ensureTable, readDynamoDBConfig } from '../../dynamodb/table<% if (esm) { %>.js<% } %>';
+import type { DynamoDBProjectConfig } from '../../dynamodb/table<% if (esm) { %>.js<% } %>';
 import type { EmulatorContext, EmulatorContributor } from '../contributors<% if (esm) { %>.js<% } %>';
 
 /**
@@ -29,11 +30,23 @@ const scriptDir = __dirname;
 const dynamodb: EmulatorContributor = {
   name: '<%= projectNameKebabCase %>-dynamodb',
   async contribute(context: EmulatorContext): Promise<void> {
+    const configPath = join(scriptDir, CONFIG_PATH);
+    let config: DynamoDBProjectConfig;
+    try {
+      config = readDynamoDBConfig(configPath);
+    } catch (e) {
+      // Every project's `emulate` target runs this, so an unreadable config
+      // fails all of them. Say which project and which file, because the
+      // underlying ENOENT or SyntaxError names neither.
+      throw new Error(
+        `${PROJECT}: could not read ${configPath}, so its table could not be created in the emulator. ${e instanceof Error ? e.message : String(e)}`,
+      );
+    }
     const {
       runtimeConfigKey,
       localDev: { tableName },
       tableConfig: { globalSecondaryIndexes },
-    } = readDynamoDBConfig(join(scriptDir, CONFIG_PATH));
+    } = config;
 
     // Node reads NODE_EXTRA_CA_CERTS when it starts, so this process is given
     // the emulator's certificate directly. Endpoint, Region and credentials

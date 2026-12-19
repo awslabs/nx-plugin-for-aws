@@ -28,20 +28,12 @@ import {
 } from './shared-emulator-scripts.js';
 
 /**
- * The project's own name, without the workspace scope every project shares.
- * `kebabCase` keeps the scope's `/`, which a file name cannot carry.
+ * The project's own name, without the workspace scope every project shares,
+ * in the kebab case a file name needs. `kebabCase` keeps the scope's `/`, so
+ * the scope is stripped first.
  */
-const projectLeafName = (project: ProjectConfiguration): string =>
-  (project.name ?? '').split('/').pop() ?? '';
-
-/** The contributor this DynamoDB project owns, from the workspace root. */
-export const dynamoDBContributorPath = (
-  project: ProjectConfiguration,
-): string =>
-  joinPathFragments(
-    CONTRIBUTORS_DIR,
-    `${kebabCase(projectLeafName(project))}-dynamodb.ts`,
-  );
+const projectNameKebabCase = (project: ProjectConfiguration): string =>
+  kebabCase(project.name.replace(/^@[^/]*\//, ''));
 
 /**
  * Vends the emulator contributor that creates this DynamoDB project's table in
@@ -86,7 +78,10 @@ export const addDynamoDBEmulatorContributor = async <
     forDependencies<typeof SHARED_EMULATOR_SCRIPTS_DEPENDENCIES>(declaration),
   );
   // `table.ts`, which the contributor and `create-local-table.ts` share, and
-  // the DynamoDB client both of them build.
+  // the DynamoDB client both of them build. Called here rather than left to
+  // the caller so this helper stands alone — ts#dynamodb's generator calls it
+  // too, and the migration calls nothing else — which costs a second,
+  // idempotent pass over the same `KeepExisting` files in a generator run.
   await sharedDynamoDBScriptsGenerator(
     tree,
     forDependencies<typeof SHARED_DYNAMODB_SCRIPTS_DEPENDENCIES>(declaration),
@@ -103,7 +98,7 @@ export const addDynamoDBEmulatorContributor = async <
     {
       ...esmVars(tree),
       projectName: project.name,
-      projectNameKebabCase: kebabCase(projectLeafName(project)),
+      projectNameKebabCase: projectNameKebabCase(project),
       // Resolved against the contributor's own directory rather than the
       // working directory, which is the emulating project's root.
       configFromContributors: relative(

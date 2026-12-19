@@ -250,6 +250,11 @@ const fakeDynamoDB = (
         ) {
           table.TableStatus = 'ACTIVE';
         }
+        // An index change settles by the next look, the way the emulator's
+        // does, so a wait for the table to be ready ends.
+        if (table.TableStatus === 'UPDATING') {
+          table.TableStatus = 'ACTIVE';
+        }
         return { Table: { ...table } };
       }
       case 'UpdateTable': {
@@ -457,7 +462,9 @@ describe('vended dynamodb emulator contributor', () => {
     try {
       const service = fakeDynamoDB({ creatingUntil: Number.MAX_SAFE_INTEGER });
 
-      await expect(run(service)).rejects.toThrow('is still CREATING after');
+      await expect(run(service)).rejects.toThrow(
+        'was not ready after 300s: its status is CREATING',
+      );
     } finally {
       now.mockRestore();
     }
@@ -490,12 +497,121 @@ describe('vended dynamodb emulator contributor', () => {
     }) as typeof service.send;
 
     await expect(run(service)).resolves.toBeDefined();
-
     expect(indexesOf(service)).toEqual([
       'gsi1pk-gsi1sk-index',
       'gsi2pk-gsi2sk-index',
       'gsi3pk-gsi3sk-index',
     ]);
+  });
+
+  it('should add a second index after accepting one another process made', async () => {
+    // Two indexes to add, and the first UpdateTable is refused because another
+    // process got there first and left the table UPDATING. Without waiting for
+    // the table to be ready before taking that outcome, the second change is
+    // sent against an UPDATING table, is refused, finds its own index absent
+    // and fails the emulate target.
+    const service = fakeDynamoDB();
+    await run(service);
+    writeConfig([
+      ...GSIS,
+      {
+        indexName: 'gsi3pk-gsi3sk-index',
+        partitionKey: 'gsi3pk',
+        sortKey: 'gsi3sk',
+      },
+      {
+        indexName: 'gsi4pk-gsi4sk-index',
+        partitionKey: 'gsi4pk',
+        sortKey: 'gsi4sk',
+      },
+    ]);
+    const underlying = service.send;
+    let refusedFirst = false;
+    service.send = (async (command: SentCommand) => {
+      const created =
+        command.input?.GlobalSecondaryIndexUpdates?.[0]?.Create?.IndexName;
+      if (command.kind === 'UpdateTable' && !refusedFirst) {
+        refusedFirst = true;
+        service.sent.push({ kind: command.kind, input: command.input });
+        const table = service.tables.get(TABLE)!;
+        table.GlobalSecondaryIndexes.push({
+          IndexName: created,
+          IndexStatus: 'ACTIVE',
+          KeySchema: [],
+        });
+        // What the other process leaves behind while its change settles. The
+        // fake flips it back to ACTIVE on the next DescribeTable.
+        table.TableStatus = 'UPDATING';
+        throw new Error('UpdateTable refused');
+      }
+      return await underlying(command);
+    }) as typeof service.send;
+
+    await expect(run(service)).resolves.toBeDefined();
+
+    expect(indexesOf(service)).toEqual([
+      'gsi1pk-gsi1sk-index',
+      'gsi2pk-gsi2sk-index',
+      'gsi3pk-gsi3sk-index',
+      'gsi4pk-gsi4sk-index',
+    ]);
+  });
+
+  it('should name the indexes that are not ready when it gives up', async () => {
+    // The commoner timeout: the table is ACTIVE and an index is not, which the
+    // old message contradicted by echoing the table status alone.
+    const realNow = Date.now.bind(Date);
+    let steps = 0;
+    const now = vi
+      .spyOn(Date, 'now')
+      .mockImplementation(() => realNow() + steps++ * 100000);
+    try {
+      const service = fakeDynamoDB();
+      service.tables.set(TABLE, {
+        TableName: TABLE,
+        TableStatus: 'ACTIVE',
+        KeySchema: [],
+        AttributeDefinitions: [],
+        GlobalSecondaryIndexes: [
+          {
+            IndexName: 'gsi1pk-gsi1sk-index',
+            IndexStatus: 'CREATING',
+            KeySchema: [],
+          },
+        ],
+      });
+
+      await expect(run(service)).rejects.toThrow(
+        'was not ready after 300s: its indexes gsi1pk-gsi1sk-index (CREATING) are not active',
+      );
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it('should name the project and the file when its config cannot be read', async () => {
+    rmSync(join(directory, 'emulator', 'contributors', 'config.json'), {
+      force: true,
+    });
+
+    // Every project's emulate target runs this one, so a raw ENOENT naming
+    // neither the project nor the contributor is what a user would otherwise
+    // get from all of them at once.
+    await expect(run(fakeDynamoDB())).rejects.toThrow(
+      `${PROJECT}: could not read`,
+    );
+    await expect(run(fakeDynamoDB())).rejects.toThrow('config.json');
+  });
+
+  it('should name the project when its config is not valid JSON', async () => {
+    writeFileSync(
+      join(directory, 'emulator', 'contributors', 'config.json'),
+      '{ "runtimeConfigKey": ',
+    );
+
+    await expect(run(fakeDynamoDB())).rejects.toThrow(
+      `${PROJECT}: could not read`,
+    );
   });
 
   it('should fail loudly when an index change is refused and nothing changed', async () => {
