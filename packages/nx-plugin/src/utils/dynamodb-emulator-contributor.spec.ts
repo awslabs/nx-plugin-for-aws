@@ -59,7 +59,11 @@ export const UpdateTableCommand = command('UpdateTable');
 export class ResourceInUseException extends Error {}
 
 export const BillingMode = { PAY_PER_REQUEST: 'PAY_PER_REQUEST' };
-export const IndexStatus = { ACTIVE: 'ACTIVE', CREATING: 'CREATING' };
+export const IndexStatus = {
+  ACTIVE: 'ACTIVE',
+  CREATING: 'CREATING',
+  DELETING: 'DELETING',
+};
 export const KeyType = { HASH: 'HASH', RANGE: 'RANGE' };
 export const ProjectionType = { ALL: 'ALL' };
 export const ScalarAttributeType = { S: 'S' };
@@ -255,7 +259,18 @@ const fakeDynamoDB = (
         if (table.TableStatus === 'UPDATING') {
           table.TableStatus = 'ACTIVE';
         }
-        return { Table: { ...table } };
+        const reported = {
+          Table: {
+            ...table,
+            GlobalSecondaryIndexes: [...table.GlobalSecondaryIndexes],
+          },
+        };
+        // A delete in flight is reported once and then finishes, so the index
+        // is seen DELETING and is gone by the next look.
+        table.GlobalSecondaryIndexes = table.GlobalSecondaryIndexes.filter(
+          (gsi) => gsi.IndexStatus !== 'DELETING',
+        );
+        return reported;
       }
       case 'UpdateTable': {
         if (options.failUpdates) {
@@ -611,6 +626,67 @@ describe('vended dynamodb emulator contributor', () => {
 
     await expect(run(fakeDynamoDB())).rejects.toThrow(
       `${PROJECT}: could not read`,
+    );
+  });
+
+  it('should accept a delete another process is still carrying out', async () => {
+    // The mirror of the case above. While another process's delete is in
+    // flight DynamoDB still reports the index, with IndexStatus DELETING — so
+    // "gone" is not the test for a refused delete, and treating it as one
+    // failed this target for doing nothing wrong.
+    const service = fakeDynamoDB();
+    await run(service);
+    writeConfig([GSIS[0]]);
+    const underlying = service.send;
+    service.send = (async (command: SentCommand) => {
+      if (command.kind === 'UpdateTable') {
+        service.sent.push({ kind: command.kind, input: command.input });
+        const index = service.tables
+          .get(TABLE)!
+          .GlobalSecondaryIndexes.find(
+            (gsi) =>
+              gsi.IndexName ===
+              command.input.GlobalSecondaryIndexUpdates[0].Delete.IndexName,
+          )!;
+        index.IndexStatus = 'DELETING';
+        throw new Error('UpdateTable refused');
+      }
+      return await underlying(command);
+    }) as typeof service.send;
+
+    await expect(run(service)).resolves.toBeDefined();
+  });
+
+  it('should keep the update error when the read-back fails too', async () => {
+    // The read-back only decides whether to swallow the UpdateTable error. If
+    // it fails as well, the UpdateTable error is the one that says what went
+    // wrong, so it must not be replaced by the DescribeTable error.
+    const service = fakeDynamoDB();
+    await run(service);
+    writeConfig([
+      ...GSIS,
+      {
+        indexName: 'gsi3pk-gsi3sk-index',
+        partitionKey: 'gsi3pk',
+        sortKey: 'gsi3sk',
+      },
+    ]);
+    const underlying = service.send;
+    let refused = false;
+    service.send = (async (command: SentCommand) => {
+      if (command.kind === 'UpdateTable') {
+        refused = true;
+        service.sent.push({ kind: command.kind, input: command.input });
+        throw new Error('UpdateTable says what went wrong');
+      }
+      if (command.kind === 'DescribeTable' && refused) {
+        throw new Error('DescribeTable also broke');
+      }
+      return await underlying(command);
+    }) as typeof service.send;
+
+    await expect(run(service)).rejects.toThrow(
+      'UpdateTable says what went wrong',
     );
   });
 

@@ -12,7 +12,7 @@ import {
 } from '@nx/devkit';
 import { declareDependencies } from '../../../utils/declared-dependencies.js';
 import { addDynamoDBEmulatorContributor } from '../../../utils/dynamodb-emulator-contributor.js';
-import { formatFilesInSubtree } from '../../../utils/format.js';
+import { formatContent, formatFilesInSubtree } from '../../../utils/format.js';
 import {
   PACKAGES_DIR,
   SHARED_SCRIPTS_DIR,
@@ -63,7 +63,7 @@ import { SHIPPED_CREATE_LOCAL_TABLE } from './shipped-create-local-table.js';
 /**
  * The generator ids a workspace can have recorded for a TypeScript DynamoDB
  * project. The generator has carried this one id since it was added in
- * v1.0.0-rc.10, which is after v0.28.0, when projects began recording their
+ * v1.0.0-rc.4, which is after v0.28.0, when projects began recording their
  * generator id at all. `py#dynamodb` is deliberately not here.
  */
 const TS_DYNAMODB_GENERATOR_IDS = ['ts#dynamodb'];
@@ -71,9 +71,10 @@ const TS_DYNAMODB_GENERATOR_IDS = ['ts#dynamodb'];
 /**
  * What today's `create-local-table.ts` imports and the shipped one does not, so
  * a workspace already on the new shape is recognised without comparing it with
- * anything.
+ * anything. Either quote style, since the workspace's Biome config chooses, and
+ * with or without the `.js` an ESM workspace carries.
  */
-const TABLE_MODULE_IMPORT = "from './table";
+const TABLE_MODULE_IMPORT = /from ['"]\.\/table(\.js)?['"]/;
 
 /**
  * Everything the files this adds need, declared here rather than taken from the
@@ -137,6 +138,24 @@ const CREATE_LOCAL_TABLE = joinPathFragments(
 const normalised = (content: string): string => content.replace(/\r\n/g, '\n');
 
 /**
+ * Whether this is still the copy a release vended, whatever the workspace's own
+ * formatting settings are.
+ *
+ * The frozen literal is the rendering at the settings the plugin vends
+ * (`lineWidth` 80, single quotes, two spaces). A workspace is free to change
+ * any of those in its `biome.json`, and `formatFilesInSubtree` renders with the
+ * workspace's config — 200 lines at width 80 against 177 at 120, differing from
+ * the first wrapped signature on. So the frozen copy is put through the same
+ * formatter with the same config before the comparison, or every such workspace
+ * would be told it had edited a file it never touched.
+ */
+const isShippedCreateLocalTable = (tree: Tree, content: string): boolean =>
+  normalised(content) ===
+  normalised(
+    formatContent(tree, CREATE_LOCAL_TABLE, SHIPPED_CREATE_LOCAL_TABLE),
+  );
+
+/**
  * Brings `create-local-table.ts` to the form today's generator writes, by
  * deleting the old copy and letting the helper's `KeepExisting` pass vend the
  * new one — which is how the migration gets the current template without
@@ -156,10 +175,10 @@ const syncCreateLocalTable = async (
 ): Promise<void> => {
   const content = tree.read(CREATE_LOCAL_TABLE, 'utf-8');
   // Already the new shape, from a re-run or a workspace generated since.
-  if (content.includes(TABLE_MODULE_IMPORT)) {
+  if (TABLE_MODULE_IMPORT.test(content)) {
     return;
   }
-  if (normalised(content) !== normalised(SHIPPED_CREATE_LOCAL_TABLE)) {
+  if (!isShippedCreateLocalTable(tree, content)) {
     nextSteps.push(
       `${CREATE_LOCAL_TABLE} has changed since it was generated, so it was left as it is. Today's version reads its table shape through ./table.ts, which the AWS Emulator contributor shares with it; reconcile your copy with that file if you want the two to stay in step.`,
     );

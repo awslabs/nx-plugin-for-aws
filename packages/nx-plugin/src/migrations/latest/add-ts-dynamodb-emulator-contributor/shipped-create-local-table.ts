@@ -4,16 +4,24 @@
  */
 
 /**
- * `packages/common/scripts/src/dynamodb/create-local-table.ts` exactly as
- * v1.16.0 vended it, which is the newest release before this migration and the
- * shape every earlier release vended too.
+ * The `create-local-table.ts` template exactly as v1.16.0 shipped it, which is
+ * the newest release before this migration and the shape every release since
+ * v1.0.0-rc.24 shipped. Earlier workspaces hold a copy naming `serveLocal`
+ * rather than `localDev` (renamed in #806, first released in v1.0.0-rc.24, with
+ * no migration behind it); those take the `nextSteps` path.
  *
- * Held as a literal rather than read from the template, because the template is
- * now the fifteen-line version that calls the shared `table.ts`: a migration
- * has to recognise the file a user actually holds, and that file is frozen at
- * whatever the release shipped (see CONTRIBUTING, Migrations). The spec asserts
- * this equals the formatted rendering of the committed v1.16.0 fixture, so it
- * cannot drift from the bytes a workspace holds.
+ * The **template**, not its formatted rendering, because generation formats with
+ * the workspace's own Biome config and Biome keeps an object expanded once a
+ * newline follows its brace — so re-formatting an 80-column rendering at another
+ * width does not reproduce what that workspace's generation produced. Putting
+ * this through the workspace's formatter does.
+ *
+ * Held as a literal rather than read from the template directory, because the
+ * template there is now the fifteen-line version that calls the shared
+ * `table.ts`: a migration has to recognise the file a user actually holds, and
+ * that file is frozen at whatever the release shipped (see CONTRIBUTING,
+ * Migrations). The spec asserts its formatted form equals what a seeded
+ * workspace holds, so it cannot drift from those bytes.
  */
 export const SHIPPED_CREATE_LOCAL_TABLE = `import {
   BillingMode,
@@ -28,13 +36,13 @@ export const SHIPPED_CREATE_LOCAL_TABLE = `import {
   ScalarAttributeType,
   TableStatus,
   UpdateTableCommand,
-} from '@aws-sdk/client-dynamodb';
-import { readFileSync } from 'fs';
+} from "@aws-sdk/client-dynamodb";
+import { readFileSync } from "fs";
 
 const {
   localDev: { port, tableName },
   tableConfig: { globalSecondaryIndexes },
-} = JSON.parse(readFileSync('config.json', 'utf-8')) as {
+} = JSON.parse(readFileSync("config.json", "utf-8")) as {
   localDev: { port: number; tableName: string };
   tableConfig: {
     globalSecondaryIndexes: {
@@ -65,8 +73,7 @@ const waitForTableActive = async (
     const allActive =
       Table?.TableStatus === TableStatus.ACTIVE &&
       (Table?.GlobalSecondaryIndexes ?? []).every(
-        (g: GlobalSecondaryIndexDescription) =>
-          g.IndexStatus === IndexStatus.ACTIVE,
+        (g: GlobalSecondaryIndexDescription) => g.IndexStatus === IndexStatus.ACTIVE,
       );
     if (allActive) return;
     await new Promise((resolve) => setTimeout(resolve, 500));
@@ -85,8 +92,8 @@ const ensureTable = async (
       : []),
   ]);
   const attributeDefinitions = [
-    { AttributeName: 'pk', AttributeType: ScalarAttributeType.S },
-    { AttributeName: 'sk', AttributeType: ScalarAttributeType.S },
+    { AttributeName: "pk", AttributeType: ScalarAttributeType.S },
+    { AttributeName: "sk", AttributeType: ScalarAttributeType.S },
     ...gsiAttributeDefinitions.filter(
       (a, i, arr) =>
         arr.findIndex((b) => b.AttributeName === a.AttributeName) === i,
@@ -111,8 +118,8 @@ const ensureTable = async (
           TableName: tblName,
           AttributeDefinitions: attributeDefinitions,
           KeySchema: [
-            { AttributeName: 'pk', KeyType: KeyType.HASH },
-            { AttributeName: 'sk', KeyType: KeyType.RANGE },
+            { AttributeName: "pk", KeyType: KeyType.HASH },
+            { AttributeName: "sk", KeyType: KeyType.RANGE },
           ],
           BillingMode: BillingMode.PAY_PER_REQUEST,
           ...(globalSecondaryIndexes.length > 0 && {
@@ -136,7 +143,7 @@ const ensureTable = async (
         const existingGSIs = Table?.GlobalSecondaryIndexes ?? [];
         const existingNames = new Set(
           existingGSIs.map(
-            (g: GlobalSecondaryIndexDescription) => g.IndexName ?? '',
+            (g: GlobalSecondaryIndexDescription) => g.IndexName ?? "",
           ),
         );
         const desiredNames = new Set(gsIs.map((g) => g.indexName));
@@ -164,10 +171,7 @@ const ensureTable = async (
             new UpdateTableCommand({
               TableName: tblName,
               AttributeDefinitions: [
-                {
-                  AttributeName: gsi.partitionKey,
-                  AttributeType: ScalarAttributeType.S,
-                },
+                { AttributeName: gsi.partitionKey, AttributeType: ScalarAttributeType.S },
                 ...(gsi.sortKey
                   ? [
                       {
