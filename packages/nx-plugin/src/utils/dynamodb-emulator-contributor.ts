@@ -28,9 +28,10 @@ import {
 } from './shared-emulator-scripts.js';
 
 /**
- * The project's own name, without the workspace scope every project shares,
- * in the kebab case a file name needs. `kebabCase` keeps the scope's `/`, so
- * the scope is stripped first.
+ * The project's own name, without the workspace scope every project shares, in
+ * the kebab case a file name needs. The scope is stripped first because
+ * `kebabCase` would fold it into the name — `@proj/my-table` becomes
+ * `proj-my-table` — so every contributor file would carry the scope.
  */
 const projectNameKebabCase = (project: ProjectConfiguration): string =>
   kebabCase(project.name.replace(/^@[^/]*\//, ''));

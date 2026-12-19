@@ -46,8 +46,9 @@ export const WEBSITE_COGNITO_CONTRIBUTOR_DEPENDENCIES = [
 const DEFAULT_DEV_SERVER_PORT = 4200;
 
 /**
- * The website's own name, without the workspace scope every project shares.
- * `toKebabCase` keeps the scope's `/`, which a file name cannot carry.
+ * The website's own name, without the workspace scope every project shares. The
+ * scope is stripped because `kebabCase` would fold it into the name, so every
+ * file here would carry it.
  */
 const websiteName = (project: ProjectConfiguration): string =>
   (project.name ?? '').split('/').pop() ?? '';
