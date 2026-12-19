@@ -7,8 +7,10 @@ import { parse } from '@iarna/toml';
 import {
   joinPathFragments,
   logger,
+  readJson,
   readProjectConfiguration,
   type Tree,
+  updateProjectConfiguration,
 } from '@nx/devkit';
 import {
   ensureAwsNxPluginConfig,
@@ -134,6 +136,79 @@ describe('fastapi project generator', () => {
     // Verify build dependencies
     expect(projectConfig.targets.build.dependsOn).toContain('bundle');
     expect(projectConfig.targets.build.dependsOn).toContain('openapi');
+  });
+
+  it('should add an emulate target that runs serve against the emulator', async () => {
+    await pyFastApiProjectGenerator(tree, {
+      name: 'test-api',
+      directory: 'apps',
+      infra: 'http-lambda',
+      auth: 'iam',
+      iac: 'cdk',
+    });
+
+    const projectConfig = readProjectConfiguration(tree, 'proj.test_api');
+    // The wrapper is spawned by `serve`'s own executor, which activates the
+    // project's virtual environment so `uv` resolves in the child.
+    expect(projectConfig.targets.emulate.executor).toBe(
+      '@nxlv/python:run-commands',
+    );
+    expect(projectConfig.targets.emulate.continuous).toBe(true);
+    expect(projectConfig.targets.emulate.options.command).toBe(
+      'tsx ../../packages/common/scripts/src/emulator/emulate.ts uv run fastapi dev proj_test_api/main.py --port 8000',
+    );
+    // LOCAL_DEV is what makes `dev` use a local container, so `emulate` must
+    // not set it: with it unset the vended clients take their deployed branch
+    // and reach the emulator through AWS_ENDPOINT_URL.
+    expect(projectConfig.targets.emulate.options.env ?? {}).not.toHaveProperty(
+      'LOCAL_DEV',
+    );
+    expect(tree.exists('packages/common/scripts/src/emulator/emulate.ts')).toBe(
+      true,
+    );
+    // tsx runs the wrapper, and it runs from the workspace root.
+    expect(readJson(tree, 'package.json').devDependencies).toHaveProperty(
+      'tsx',
+    );
+  });
+
+  it('should add an emulate target with no infrastructure', async () => {
+    await pyFastApiProjectGenerator(tree, {
+      name: 'test-api',
+      directory: 'apps',
+      infra: 'none',
+      auth: 'iam',
+      iac: 'cdk',
+    });
+
+    const projectConfig = readProjectConfiguration(tree, 'proj.test_api');
+    expect(projectConfig.targets.emulate.options.command).toBe(
+      'tsx ../../packages/common/scripts/src/emulator/emulate.ts uv run fastapi dev proj_test_api/main.py --port 8000',
+    );
+  });
+
+  it('should preserve emulate dependsOn added by connection generators when re-run', async () => {
+    const options: PyFastApiProjectGeneratorSchema = {
+      name: 'test-api',
+      directory: 'apps',
+      infra: 'http-lambda',
+      auth: 'iam',
+      iac: 'cdk',
+    };
+
+    await pyFastApiProjectGenerator(tree, options);
+
+    const projectConfig = readProjectConfiguration(tree, 'proj.test_api');
+    projectConfig.targets.emulate.dependsOn = [
+      { projects: ['proj.my_table'], target: 'emulate' },
+    ];
+    updateProjectConfiguration(tree, 'proj.test_api', projectConfig);
+
+    await pyFastApiProjectGenerator(tree, options);
+
+    expect(
+      readProjectConfiguration(tree, 'proj.test_api').targets.emulate.dependsOn,
+    ).toEqual([{ projects: ['proj.my_table'], target: 'emulate' }]);
   });
 
   it('should configure FastAPI dependencies', async () => {
@@ -862,6 +937,23 @@ describe('fastapi project generator', () => {
       // The image build targets py#container vends are kept.
       expect(projectConfig.targets['test-api-container-docker']).toBeDefined();
       expect(projectConfig.targets['test-api-container-trivy']).toBeDefined();
+    });
+
+    // `emulate` is derived from `serve`, so it has to be added after the
+    // surgery that replaces py#container's serve target with the project's own.
+    it('should run the container entry point through the emulator script', async () => {
+      await pyFastApiProjectGenerator(tree, ecsOptions('iam'));
+
+      const projectConfig = readProjectConfiguration(tree, 'proj.test_api');
+      expect(projectConfig.targets.emulate.options.command).toBe(
+        'tsx ../../packages/common/scripts/src/emulator/emulate.ts uv run python -m proj_test_api.test_api_container.main',
+      );
+      expect(projectConfig.targets.emulate.options.env).toEqual({
+        PORT: '8000',
+      });
+      expect(
+        projectConfig.targets['test-api-container-emulate'],
+      ).toBeUndefined();
     });
 
     it('should keep generating the OpenAPI spec the routes come from', async () => {

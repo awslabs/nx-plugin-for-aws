@@ -51,6 +51,10 @@ import {
   sharedConstructsGenerator,
 } from '../../utils/shared-constructs.js';
 import type { IacMetadata } from '../../utils/shared-constructs-constants.js';
+import {
+  addEmulateTarget,
+  SHARED_EMULATOR_SCRIPTS_DEPENDENCIES,
+} from '../../utils/shared-emulator-scripts.js';
 import pyContainerGenerator from '../container/generator.js';
 import pyProjectGenerator, {
   getPyProjectDetails,
@@ -70,6 +74,7 @@ export const DEPENDENCIES = declareDependencies<PyFastApiMetadata>()({
     ...ownedElsewhere(FS_DEPENDENCIES),
     ...ownedElsewhere(SHARED_CONSTRUCTS_DEPENDENCIES),
     ...ownedElsewhere(API_CONSTRUCTS_DEPENDENCIES),
+    ...ownedElsewhere(SHARED_EMULATOR_SCRIPTS_DEPENDENCIES),
   ],
   py: [
     { name: 'fastapi' },
@@ -264,6 +269,10 @@ export const pyFastApiProjectGenerator = async (
       },
     },
   };
+
+  // Added after the ECS surgery above, so the command it derives from `serve` is
+  // the one the project ends up with.
+  await addEmulateTarget(tree, { project: projectConfig }, DEPENDENCIES);
 
   // Recorded below and read by the declaration's predicates, so the packages
   // added here are exactly the ones the version sync will own.
