@@ -47,6 +47,7 @@ import {
   sharedEmulatorScriptsGenerator,
 } from './shared-emulator-scripts.js';
 import { createTreeUsingTsSolutionSetup, snapshotTreeDir } from './test.js';
+import { TS_VERSIONS } from './versions.js';
 
 const declaration = declareDependencies()({
   ts: [...SHARED_EMULATOR_SCRIPTS_DEPENDENCIES],
@@ -647,6 +648,47 @@ describe('shared emulator scripts', () => {
         'catalog:',
       );
       expect(tree.read('pnpm-workspace.yaml', 'utf-8')).toContain('tsx: 4.0.0');
+    });
+
+    it('should leave a root tsx the catalog carries alone wherever it is declared', async () => {
+      // The same reference, in `dependencies` rather than `devDependencies`.
+      // Where the caller put it does not change who owns the version.
+      tree.write(
+        'pnpm-workspace.yaml',
+        'packages:\n  - packages/*\ncatalog:\n  tsx: 4.0.0\n',
+      );
+      updateJson(tree, 'package.json', (json) => ({
+        ...json,
+        dependencies: { ...json.dependencies, tsx: 'catalog:' },
+      }));
+
+      await sharedEmulatorScriptsGenerator(tree, declaration);
+
+      const manifest = readJson(tree, 'package.json');
+      expect(manifest.dependencies.tsx).toBe('catalog:');
+      expect(manifest.devDependencies?.tsx).toBeUndefined();
+      expect(tree.read('pnpm-workspace.yaml', 'utf-8')).toContain('tsx: 4.0.0');
+    });
+
+    it('should update a root tsx pinned to a plain version', async () => {
+      // A plain version in the manifest is the version, so this generator does
+      // own it: the scripts it vends are written against the one it declares.
+      updateJson(tree, 'package.json', (json) => ({
+        ...json,
+        devDependencies: { ...json.devDependencies, tsx: '4.0.0' },
+      }));
+
+      await sharedEmulatorScriptsGenerator(tree, declaration);
+
+      // The catalog conversion moves the version out of the manifest, so the
+      // vended version is what the catalog now holds.
+      expect(TS_VERSIONS.tsx).not.toBe('4.0.0');
+      expect(readJson(tree, 'package.json').devDependencies.tsx).toBe(
+        'catalog:',
+      );
+      expect(tree.read('pnpm-workspace.yaml', 'utf-8')).toContain(
+        `tsx: ${TS_VERSIONS.tsx}`,
+      );
     });
   });
 

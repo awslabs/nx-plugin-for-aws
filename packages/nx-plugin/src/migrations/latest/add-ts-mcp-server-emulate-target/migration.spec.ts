@@ -134,6 +134,10 @@ describe('add-ts-mcp-server-emulate-target migration', () => {
     expect(readProjectConfiguration(tree, PROJECT).targets).toEqual(
       readProjectConfiguration(generated, PROJECT).targets,
     );
+    // `toEqual` ignores key order, so the migration's re-sort needs its own
+    // assertion.
+    const names = Object.keys(readProjectConfiguration(tree, PROJECT).targets);
+    expect(names).toEqual([...names].sort());
     expect(scriptsPackage(tree)).toEqual(scriptsPackage(generated));
   });
 
