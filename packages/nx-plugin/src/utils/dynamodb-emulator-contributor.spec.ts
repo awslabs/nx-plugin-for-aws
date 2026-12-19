@@ -677,6 +677,31 @@ describe('vended dynamodb emulator contributor', () => {
     ]);
   });
 
+  it('should wait once, not twice, for a table that never becomes active', async () => {
+    // The wait used to sit inside the create loop's `try`, so its timeout fell
+    // into the generic retry arm: the loop slept, re-sent CreateTable, took the
+    // already-exists path and waited another full timeout. That is twice the
+    // bound the docblock, the guide and the PR all state. The signal is the
+    // number of CreateTable calls — a second one means the first wait was
+    // swallowed and retried.
+    const realNow = Date.now.bind(Date);
+    let steps = 0;
+    // A whole timeout per call, so the deadline is reached on the first check
+    // and no real sleeping happens.
+    const now = vi
+      .spyOn(Date, 'now')
+      .mockImplementation(() => realNow() + steps++ * 300000);
+    try {
+      const service = fakeDynamoDB({ creatingUntil: Number.MAX_SAFE_INTEGER });
+
+      await expect(run(service)).rejects.toThrow('was not ready after 300s');
+
+      expect(of(service.sent, 'CreateTable')).toHaveLength(1);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
   it('should name the indexes that are not ready when it gives up', async () => {
     // The commoner timeout: the table is ACTIVE and an index is not, which the
     // old message contradicted by echoing the table status alone.
