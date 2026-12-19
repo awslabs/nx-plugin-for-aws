@@ -39,16 +39,16 @@ import { formatFilesInSubtree } from '../../../utils/format.js';
 /** The id the oRPC react connection records against the website it wires. */
 const ORPC_REACT_GENERATOR_ID = 'ts#orpc-api#react-connection';
 
+/** The package this adds, named once for both the check and the declaration. */
+const QUERY_CORE = '@tanstack/query-core';
+
 /**
  * Declared here rather than taken from the generator so a later change to what
  * that generator owns cannot turn this migration into a silent no-op.
  */
 const DEPENDENCIES = declareDependencies()({
-  ts: [{ name: '@tanstack/query-core' }],
+  ts: [{ name: QUERY_CORE }],
 });
-
-/** The package this adds, named once for both the check and the declaration. */
-const QUERY_CORE = '@tanstack/query-core';
 
 /**
  * Whether a manifest already declares the package, however the user pinned it.
