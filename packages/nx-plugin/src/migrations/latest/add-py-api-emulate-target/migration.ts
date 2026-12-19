@@ -12,7 +12,10 @@ import {
 } from '@nx/devkit';
 import { declareDependencies } from '../../../utils/declared-dependencies.js';
 import { formatFilesInSubtree } from '../../../utils/format.js';
-import { addDependencyToTargetIfNotPresent } from '../../../utils/nx.js';
+import {
+  normalizeTargetKeyOrder,
+  type TargetDependency,
+} from '../../../utils/nx.js';
 import { sortObjectKeys } from '../../../utils/object.js';
 import {
   addEmulateTarget,
@@ -73,24 +76,91 @@ const DEPENDENCIES = declareDependencies()({
 
 /**
  * Why this project's `serve` target cannot be wrapped, or undefined when it
- * can. The command shape is decided by `emulateTargetBlocker`, the same
- * function the generator throws on, so the two cannot drift: a project this
- * says nothing about is one `addEmulateTarget` will accept.
+ * can, phrased as a clause the `nextSteps` sentence below completes. The
+ * command shape is decided by `emulateTargetBlocker`, the same function the
+ * generator throws on, so the two cannot drift: a project this says nothing
+ * about is one `addEmulateTarget` will accept.
+ *
+ * A project with no `serve` target at all is reported separately from one whose
+ * `serve` another executor runs, since telling a user their `serve` is on the
+ * wrong executor when they have no `serve` sends them looking for something
+ * that is not there.
  */
 const serveBlocker = (
   serve: TargetConfiguration | undefined,
-): string | undefined =>
-  serve?.executor && SERVE_EXECUTORS.includes(serve.executor)
-    ? emulateTargetBlocker(serve)
-    : `its 'serve' target is not run by ${SERVE_EXECUTORS.join(' or ')}`;
+): string | undefined => {
+  if (!serve) {
+    return `it has no 'serve' target`;
+  }
+  if (!serve.executor || !SERVE_EXECUTORS.includes(serve.executor)) {
+    return `its 'serve' target is not run by ${SERVE_EXECUTORS.join(' or ')}`;
+  }
+  return emulateTargetBlocker(serve);
+};
 
-/** The projects a `dependsOn` entry names, as an array whatever it holds. */
+/**
+ * The projects a `dependsOn` entry names, as an array whatever it holds. Nx
+ * accepts one project as a bare string and allows the key to be absent, and an
+ * entry naming nothing is an entry this migration has nothing to mirror for.
+ * The caller has already dropped the plain-target-name entries, so only the
+ * object form reaches here.
+ */
 const dependencyProjects = (
-  dependency: NonNullable<TargetConfiguration['dependsOn']>[number],
+  dependency: Exclude<
+    NonNullable<TargetConfiguration['dependsOn']>[number],
+    string
+  >,
 ): string[] => {
-  if (typeof dependency === 'string') return [];
   const { projects } = dependency;
   return typeof projects === 'string' ? [projects] : (projects ?? []);
+};
+
+/**
+ * Whether this `emulate` dependency is the mirror of that `dev` one: the same
+ * plain target name, or the same projects with `emulate` in place of `dev`.
+ * Projects are compared as a list whichever way each side spells them, so the
+ * bare-string form and the one-element array form match.
+ */
+const mirrors = (emulate: TargetDependency, dev: TargetDependency): boolean => {
+  if (typeof emulate === 'string' || typeof dev === 'string') {
+    return emulate === dev;
+  }
+  if (emulate.target !== EMULATE_TARGET) {
+    return false;
+  }
+  const named = dependencyProjects(dev);
+  const mirrored = dependencyProjects(emulate);
+  return (
+    mirrored.length === named.length &&
+    mirrored.every((name, index) => name === named[index])
+  );
+};
+
+/**
+ * Where the mirror of `dev.dependsOn[devIndex]` belongs in `emulate.dependsOn`:
+ * after the mirrors of every earlier `dev` entry that `emulate` already
+ * carries.
+ *
+ * Appending would not do. `add-react-website-emulate-target` carries a
+ * website's plain target names over to `emulate` and leaves out the project
+ * edge, so appending that edge afterwards puts it *after* the client-generation
+ * targets, while a generated workspace — and the same pair of migrations run
+ * the other way round — has it before them. Nx reads `dependsOn` as a set, so
+ * this changes nothing at run time; it is what makes the migrated workspace
+ * match the generated one, which is what a migration is for.
+ */
+const mirrorIndex = (
+  emulate: readonly TargetDependency[],
+  dev: readonly TargetDependency[],
+  devIndex: number,
+): number => {
+  let index = 0;
+  for (const earlier of dev.slice(0, devIndex)) {
+    if (emulate.some((entry) => mirrors(entry, earlier))) {
+      index += 1;
+    }
+  }
+  return index;
 };
 
 /**
@@ -105,7 +175,8 @@ const dependencyProjects = (
  * that has no `emulate` target yet, so a website migrated before this one is
  * left with no edge to its Python API. Running it the other way round, the
  * website migration finds the target this one added and writes the edge
- * itself, and this pass then finds it already there.
+ * itself, and this pass then finds it already there. Either way the edge lands
+ * where `mirrorIndex` puts it, which is where the connection generator puts it.
  *
  * Only an edge naming projects that *all* now have a continuous `emulate`
  * target is mirrored, matching both the connection generator and the website
@@ -122,7 +193,8 @@ const mirrorEmulateDependencies = (tree: Tree, emulating: string[]): void => {
     const dependsOn = () =>
       JSON.stringify(project.targets[EMULATE_TARGET].dependsOn ?? []);
     const before = dependsOn();
-    for (const dependency of project.targets.dev?.dependsOn ?? []) {
+    const dev = project.targets.dev?.dependsOn ?? [];
+    for (const [devIndex, dependency] of dev.entries()) {
       if (typeof dependency === 'string' || dependency.target !== 'dev') {
         continue;
       }
@@ -132,11 +204,21 @@ const mirrorEmulateDependencies = (tree: Tree, emulating: string[]): void => {
       // owns it.
       if (!named.some((name) => emulating.includes(name))) continue;
       if (!named.every(canEmulate)) continue;
-      addDependencyToTargetIfNotPresent(
-        project as ProjectConfiguration,
-        EMULATE_TARGET,
-        { ...dependency, target: EMULATE_TARGET },
-      );
+
+      const target = project.targets[EMULATE_TARGET];
+      const existing = target.dependsOn ?? [];
+      if (existing.some((entry) => mirrors(entry, dependency))) continue;
+      // Replaced rather than mutated, so a target that had no `dependsOn`
+      // gains one only when there is something to put in it.
+      const next = [...existing];
+      next.splice(mirrorIndex(existing, dev, devIndex), 0, {
+        ...dependency,
+        target: EMULATE_TARGET,
+      });
+      project.targets[EMULATE_TARGET] = normalizeTargetKeyOrder({
+        ...target,
+        dependsOn: next,
+      });
     }
     // Written only when the edge was genuinely missing, so a workspace that
     // already has it keeps its `project.json` byte for byte.
@@ -170,7 +252,7 @@ export default async function migration(
     const blocker = serveBlocker(project.targets?.serve);
     if (blocker) {
       nextSteps.push(
-        `Add an '${EMULATE_TARGET}' target to ${projectName} by hand if you want to run it against AWS Emulator — its 'serve' target no longer matches the shape the generator produced, so the command to wrap could not be read (${blocker}).`,
+        `Add an '${EMULATE_TARGET}' target to ${projectName} by hand if you want to run it against AWS Emulator — the command to wrap could not be read from it, because ${blocker}.`,
       );
       continue;
     }

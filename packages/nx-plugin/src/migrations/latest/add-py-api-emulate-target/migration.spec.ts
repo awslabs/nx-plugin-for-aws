@@ -82,16 +82,28 @@ const withoutEmulateTarget = async (
 
 /**
  * A React website connected to the API, as `add-react-website-emulate-target`
- * leaves one. `emulate`'s `dependsOn` is what that migration mirrors from
- * `dev`: a plain target name carries over, and the project edge is left out
+ * leaves one. `dev.dependsOn` is what `addTargetToLocalDev` writes for a React
+ * website connected to a FastAPI: the project edge first, then the two
+ * client-generation targets `utils/connection/open-api/react.ts` passes as
+ * `additionalDependencyTargets`. `emulate`'s is what that migration mirrors
+ * from it — a plain target name carries over, and the project edge is left out
  * unless the project it names already has a continuous `emulate` target.
  */
+const CLIENT_GEN_TARGETS = [
+  'generate:test-api-client',
+  'watch-generate:test-api-client',
+];
+
 const seedConnectedWebsite = (
   tree: Tree,
   emulateDependsOn: ProjectConfiguration['targets'][string]['dependsOn'] = [
-    'load-runtime-config',
+    ...CLIENT_GEN_TARGETS,
   ],
   hasEmulate = true,
+  devDependsOn: ProjectConfiguration['targets'][string]['dependsOn'] = [
+    { projects: [API_PROJECT], target: 'dev' },
+    ...CLIENT_GEN_TARGETS,
+  ],
 ): void => {
   addProjectConfiguration(tree, '@proj/website', {
     name: '@proj/website',
@@ -101,10 +113,7 @@ const seedConnectedWebsite = (
       dev: {
         executor: 'nx:run-commands',
         continuous: true,
-        dependsOn: [
-          'load-runtime-config',
-          { projects: [API_PROJECT], target: 'dev' },
-        ],
+        dependsOn: devDependsOn,
         options: { command: 'vite --mode local-dev', cwd: '{projectRoot}' },
       },
       ...(hasEmulate && {
@@ -160,10 +169,14 @@ const seedWebsiteBeforeItsMigration = async (tree: Tree): Promise<void> => {
 
 /**
  * Every file in the tree. A `project.json` is compared as parsed JSON rather
- * than as text, because the two migrations write a target's keys in different
- * orders and only one of them normalises: whichever runs second decides, and
- * the difference is in the serialisation alone. Every other file is compared
- * byte for byte.
+ * than as text, because the two migrations serialise a target's keys
+ * differently: `emulateTargetForCommand` writes `executor, continuous,
+ * dependsOn, options`, while `normalizeTargetKeyOrder` — which the connection
+ * generator and this migration both end with — puts `dependsOn` second. The
+ * order the release will use goes through the normalising path, so that is
+ * what a user gets and what a generated workspace holds; the difference only
+ * exists in the hypothetical reverse order and only in the serialisation.
+ * Every other file is compared byte for byte.
  */
 const allFiles = (tree: Tree): Record<string, unknown> => {
   const files: Record<string, unknown> = {};
@@ -331,7 +344,7 @@ describe('add-py-api-emulate-target migration', () => {
     expect(nextSteps).toHaveLength(1);
     expect(nextSteps[0]).toContain(API_PROJECT);
     expect(nextSteps[0]).toContain(
-      'no longer matches the shape the generator produced',
+      `its 'serve' target must run exactly one command`,
     );
     // Nothing was vended for a project that did not get the target.
     expect(tree.exists(EMULATOR_DIR)).toBe(false);
@@ -388,6 +401,25 @@ describe('add-py-api-emulate-target migration', () => {
     expect(nextSteps[0]).toContain('@nxlv/python:run-commands');
   });
 
+  it('should report a serve target with no executor at all', async () => {
+    await withoutEmulateTarget(tree);
+    const project = readProjectConfiguration(tree, API_PROJECT);
+    // Nx infers `nx:run-commands` for a target spelled with `command` alone,
+    // so a project can reach here with no executor recorded. The command is
+    // still not one this migration knows how to wrap through the Python
+    // executor, so it is reported rather than guessed at.
+    delete project.targets.serve.executor;
+    updateProjectConfiguration(tree, API_PROJECT, project);
+
+    const { nextSteps } = await migration(tree);
+
+    expect(
+      readProjectConfiguration(tree, API_PROJECT).targets.emulate,
+    ).toBeUndefined();
+    expect(nextSteps).toHaveLength(1);
+    expect(nextSteps[0]).toContain('@nxlv/python:run-commands');
+  });
+
   it('should report a project whose serve target is gone', async () => {
     await withoutEmulateTarget(tree);
     const project = readProjectConfiguration(tree, API_PROJECT);
@@ -397,6 +429,10 @@ describe('add-py-api-emulate-target migration', () => {
     const { nextSteps } = await migration(tree);
 
     expect(nextSteps).toHaveLength(1);
+    // Not "its 'serve' target is not run by …", which would send the user
+    // looking at an executor on a target they do not have.
+    expect(nextSteps[0]).toContain(`it has no 'serve' target`);
+    expect(nextSteps[0]).not.toContain('is not run by');
     expect(
       readProjectConfiguration(tree, API_PROJECT).targets.emulate,
     ).toBeUndefined();
@@ -440,22 +476,25 @@ describe('add-py-api-emulate-target migration', () => {
     await migration(tree);
 
     const website = readProjectConfiguration(tree, '@proj/website');
+    // In `dev`'s own order, which is the order the connection generator writes
+    // and therefore the order a generated workspace has — not appended after
+    // the client-generation targets the website migration carried over.
     expect(website.targets.emulate.dependsOn).toEqual([
-      'load-runtime-config',
       { projects: [API_PROJECT], target: 'emulate' },
+      ...CLIENT_GEN_TARGETS,
     ]);
     // `dev` keeps its own edges, in its own array.
     expect(website.targets.dev.dependsOn).toEqual([
-      'load-runtime-config',
       { projects: [API_PROJECT], target: 'dev' },
+      ...CLIENT_GEN_TARGETS,
     ]);
   });
 
   it('should leave a connected project that already has the edge untouched', async () => {
     await withoutEmulateTarget(tree);
     seedConnectedWebsite(tree, [
-      'load-runtime-config',
       { projects: [API_PROJECT], target: 'emulate' },
+      ...CLIENT_GEN_TARGETS,
     ]);
     const before = JSON.stringify(
       readProjectConfiguration(tree, '@proj/website'),
@@ -466,6 +505,102 @@ describe('add-py-api-emulate-target migration', () => {
     expect(
       JSON.stringify(readProjectConfiguration(tree, '@proj/website')),
     ).toBe(before);
+  });
+
+  it('should leave an edge already spelled with a bare string alone', async () => {
+    await withoutEmulateTarget(tree);
+    // The same edge as above, spelled the other way Nx accepts. Adding the
+    // array form beside it would make the target depend on the API twice.
+    seedConnectedWebsite(tree, [
+      { projects: API_PROJECT, target: 'emulate' },
+      ...CLIENT_GEN_TARGETS,
+    ]);
+    const before = JSON.stringify(
+      readProjectConfiguration(tree, '@proj/website'),
+    );
+
+    await migration(tree);
+
+    expect(
+      JSON.stringify(readProjectConfiguration(tree, '@proj/website')),
+    ).toBe(before);
+  });
+
+  it('should put the edge where its dev counterpart sits, not at the front', async () => {
+    await withoutEmulateTarget(tree);
+    // A `dev` array whose project edge is not first. The mirror belongs in the
+    // same place, after the entries `emulate` already carries from before it.
+    seedConnectedWebsite(tree, ['generate:test-api-client'], true, [
+      'generate:test-api-client',
+      { projects: [API_PROJECT], target: 'dev' },
+    ]);
+
+    await migration(tree);
+
+    expect(
+      readProjectConfiguration(tree, '@proj/website').targets.emulate.dependsOn,
+    ).toEqual([
+      'generate:test-api-client',
+      { projects: [API_PROJECT], target: 'emulate' },
+    ]);
+  });
+
+  it('should add the edge beside an existing dependency on another target of the same project', async () => {
+    await withoutEmulateTarget(tree);
+    // A hand-added dependency on the API's `build`. It names the same project
+    // but not its `emulate`, so it is not the edge this pass is looking for and
+    // the real one is still added.
+    seedConnectedWebsite(tree, [
+      { projects: [API_PROJECT], target: 'build' },
+      ...CLIENT_GEN_TARGETS,
+    ]);
+
+    await migration(tree);
+
+    expect(
+      readProjectConfiguration(tree, '@proj/website').targets.emulate.dependsOn,
+    ).toEqual([
+      { projects: [API_PROJECT], target: 'emulate' },
+      { projects: [API_PROJECT], target: 'build' },
+      ...CLIENT_GEN_TARGETS,
+    ]);
+  });
+
+  it('should give an emulate target with no dependencies at all its first one', async () => {
+    await withoutEmulateTarget(tree);
+    // A website whose `emulate` target was written by hand, with no
+    // dependencies, and whose `dev` generates the client before it starts the
+    // API. The edge is the first thing in the array, so the array is created.
+    addProjectConfiguration(tree, '@proj/website', {
+      name: '@proj/website',
+      root: 'packages/website',
+      metadata: { generator: 'ts#react-website' } as unknown as never,
+      targets: {
+        dev: {
+          executor: 'nx:run-commands',
+          continuous: true,
+          dependsOn: [
+            'generate:test-api-client',
+            { projects: [API_PROJECT], target: 'dev' },
+          ],
+          options: { command: 'vite --mode local-dev', cwd: '{projectRoot}' },
+        },
+        emulate: {
+          executor: 'nx:run-commands',
+          continuous: true,
+          options: {
+            command: 'vite --mode local-dev --host 127.0.0.1',
+            cwd: '{projectRoot}',
+          },
+        },
+      },
+    });
+
+    await migration(tree);
+
+    expect(
+      readProjectConfiguration(tree, '@proj/website').targets.emulate.dependsOn,
+    ).toEqual([{ projects: [API_PROJECT], target: 'emulate' }]);
   });
 
   it('should leave a connected project with no emulate target of its own alone', async () => {
@@ -481,11 +616,109 @@ describe('add-py-api-emulate-target migration', () => {
     ).toBeUndefined();
   });
 
+  it('should mirror an edge that names its one project as a bare string', async () => {
+    await withoutEmulateTarget(tree);
+    // Nx accepts a single project as a string rather than an array, and a
+    // hand-written connection is where that shape comes from.
+    seedConnectedWebsite(tree, [...CLIENT_GEN_TARGETS], true, [
+      { projects: API_PROJECT, target: 'dev' },
+    ]);
+
+    await migration(tree);
+
+    expect(
+      readProjectConfiguration(tree, '@proj/website').targets.emulate.dependsOn,
+    ).toEqual([
+      { projects: API_PROJECT, target: 'emulate' },
+      ...CLIENT_GEN_TARGETS,
+    ]);
+  });
+
+  it('should leave an edge that names no project alone', async () => {
+    await withoutEmulateTarget(tree);
+    // A hand-edited `dev` edge with no `projects` key names nothing, so there
+    // is no project whose `emulate` could be depended on.
+    seedConnectedWebsite(tree, [...CLIENT_GEN_TARGETS], true, [
+      { target: 'dev' },
+    ]);
+
+    await migration(tree);
+
+    expect(
+      readProjectConfiguration(tree, '@proj/website').targets.emulate.dependsOn,
+    ).toEqual(CLIENT_GEN_TARGETS);
+  });
+
+  it('should leave an edge to a project this run did not give a target to alone', async () => {
+    await withoutEmulateTarget(tree);
+    // Another API that already emulates. Its edge belongs to whatever gave it
+    // that target, so this run must not start repairing it.
+    addProjectConfiguration(tree, '@proj/other-api', {
+      name: '@proj/other-api',
+      root: 'packages/other-api',
+      targets: {
+        emulate: { executor: 'nx:run-commands', continuous: true, options: {} },
+      },
+    });
+    seedConnectedWebsite(tree, [...CLIENT_GEN_TARGETS], true, [
+      { projects: ['@proj/other-api'], target: 'dev' },
+    ]);
+
+    await migration(tree);
+
+    expect(
+      readProjectConfiguration(tree, '@proj/website').targets.emulate.dependsOn,
+    ).toEqual(CLIENT_GEN_TARGETS);
+  });
+
+  it('should leave an edge alone when a project it names is not in the workspace', async () => {
+    await withoutEmulateTarget(tree);
+    // Naming a project that is gone would give the user an `emulate` target
+    // that cannot run, so the whole edge is left as it is.
+    seedConnectedWebsite(tree, [...CLIENT_GEN_TARGETS], true, [
+      { projects: [API_PROJECT, '@proj/gone'], target: 'dev' },
+    ]);
+
+    await migration(tree);
+
+    expect(
+      readProjectConfiguration(tree, '@proj/website').targets.emulate.dependsOn,
+    ).toEqual(CLIENT_GEN_TARGETS);
+  });
+
+  it('should leave an edge alone when a project it names does not emulate continuously', async () => {
+    await withoutEmulateTarget(tree);
+    // A one-shot `emulate` target is not something a continuous target can
+    // depend on, so the edge naming it is left alone the same way.
+    addProjectConfiguration(tree, '@proj/seeder', {
+      name: '@proj/seeder',
+      root: 'packages/seeder',
+      targets: {
+        emulate: { executor: 'nx:run-commands', options: {} },
+      },
+    });
+    seedConnectedWebsite(tree, [...CLIENT_GEN_TARGETS], true, [
+      { projects: [API_PROJECT, '@proj/seeder'], target: 'dev' },
+    ]);
+
+    await migration(tree);
+
+    expect(
+      readProjectConfiguration(tree, '@proj/website').targets.emulate.dependsOn,
+    ).toEqual(CLIENT_GEN_TARGETS);
+  });
+
   // The two migrations tie on run order if they are ever squashed into one
   // commit, and the one that runs first decides whether the website's
   // `emulate` names this API: the website migration leaves out a project with
   // no `emulate` target yet, and this one backfills the edge afterwards. The
   // property to hold is that the workspace ends up the same either way.
+  // The two migrations tie on run order if they are ever squashed into one
+  // commit, and the one that runs first decides whether the website's
+  // `emulate` names this API: the website migration leaves out a project with
+  // no `emulate` target yet, and this one backfills the edge afterwards. The
+  // property to hold is that the workspace ends up the same either way, and
+  // the same as a fresh generate.
   it('should reach the same workspace whichever order the website migration runs in', async () => {
     const websiteMigration = await importMigration(
       'add-react-website-emulate-target',
@@ -501,16 +734,49 @@ describe('add-py-api-emulate-target migration', () => {
     await migration(pyFirst);
     await websiteMigration(pyFirst);
 
+    // The order the release will use: `add-react-website-emulate-target`'s
+    // metadata.json was committed first, so `nx migrate` ranks it first.
     const websiteFirst = await seed();
     await websiteMigration(websiteFirst);
     await migration(websiteFirst);
 
     expect(allFiles(pyFirst)).toEqual(allFiles(websiteFirst));
-    // Not vacuous: the edge is what the order decides, and both have it.
+    for (const [order, tree] of [
+      ['py first', pyFirst],
+      ['website first', websiteFirst],
+    ] as const) {
+      const website = readProjectConfiguration(tree, '@proj/website');
+      // What `addTargetToLocalDev` writes for a connected website: `emulate`'s
+      // dependencies are `dev`'s, in `dev`'s order, with the target renamed. A
+      // migrated workspace has to reach that whichever order it got there by,
+      // so the edge is not merely present but in the generated position.
+      expect(website.targets.emulate.dependsOn, order).toEqual(
+        website.targets.dev.dependsOn.map((dependency) =>
+          typeof dependency === 'string'
+            ? dependency
+            : { ...dependency, target: 'emulate' },
+        ),
+      );
+      // Not vacuous: the edge is what the order decides, and both have it.
+      expect(website.targets.emulate.dependsOn, order).toContainEqual({
+        projects: [API_PROJECT],
+        target: 'emulate',
+      });
+      // `dev` itself is nobody's to rewrite.
+      expect(website.targets.dev.dependsOn, order).toEqual([
+        { projects: [API_PROJECT], target: 'dev' },
+        ...CLIENT_GEN_TARGETS,
+      ]);
+    }
+    // In the order the release will use, the target is serialised exactly the
+    // way the connection generator serialises it: both
+    // `addDependencyToTargetIfNotPresent` and this migration finish with
+    // `normalizeTargetKeyOrder`.
     expect(
-      readProjectConfiguration(pyFirst, '@proj/website').targets.emulate
-        .dependsOn,
-    ).toContainEqual({ projects: [API_PROJECT], target: 'emulate' });
+      Object.keys(
+        readProjectConfiguration(websiteFirst, '@proj/website').targets.emulate,
+      ),
+    ).toEqual(['executor', 'dependsOn', 'continuous', 'options']);
   });
 
   it('should keep a shared scripts package another generator created', async () => {
