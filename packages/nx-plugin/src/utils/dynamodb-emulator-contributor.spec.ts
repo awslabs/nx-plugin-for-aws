@@ -25,7 +25,14 @@ const TABLE = 'proj-my-table';
 const PROJECT = '@proj/my-table';
 const RUNTIME_CONFIG_KEY = 'MyTable';
 
-const GSIS = [
+/** A Global Secondary Index as `config.json` declares one. */
+interface IndexConfig {
+  indexName: string;
+  partitionKey: string;
+  sortKey?: string;
+}
+
+const GSIS: IndexConfig[] = [
   {
     indexName: 'gsi1pk-gsi1sk-index',
     partitionKey: 'gsi1pk',
@@ -180,7 +187,7 @@ afterAll(() => {
 
 /** The project's `config.json`, as both DynamoDB generators write it. */
 const writeConfig = (
-  globalSecondaryIndexes: typeof GSIS = GSIS,
+  globalSecondaryIndexes: IndexConfig[] = GSIS,
   tableName = TABLE,
 ): void => {
   writeFileSync(
@@ -376,6 +383,62 @@ describe('vended dynamodb emulator contributor', () => {
         Projection: { ProjectionType: 'ALL' },
       })),
     );
+  });
+
+  it('should create a partition-key-only index with no range key', async () => {
+    // A GSI without a sort key is a documented option in the guide, and it is
+    // the one shape of `config.json` the other cases never produce.
+    writeConfig([{ indexName: 'gsi3pk-index', partitionKey: 'gsi3pk' }]);
+    const service = fakeDynamoDB();
+
+    await run(service);
+
+    const [{ input }] = of(service.sent, 'CreateTable');
+    expect(input.GlobalSecondaryIndexes).toEqual([
+      {
+        IndexName: 'gsi3pk-index',
+        KeySchema: [{ AttributeName: 'gsi3pk', KeyType: 'HASH' }],
+        Projection: { ProjectionType: 'ALL' },
+      },
+    ]);
+    // Only the table's own sk is a RANGE key; the index declares none.
+    expect(
+      input.GlobalSecondaryIndexes[0].KeySchema.some(
+        (key: { KeyType: string }) => key.KeyType === 'RANGE',
+      ),
+    ).toBe(false);
+    expect(input.AttributeDefinitions).toEqual(
+      ['pk', 'sk', 'gsi3pk'].map((AttributeName) => ({
+        AttributeName,
+        AttributeType: 'S',
+      })),
+    );
+  });
+
+  it('should add a partition-key-only index to an existing table', async () => {
+    // The same shape down the UpdateTable path, which builds its own
+    // KeySchema and AttributeDefinitions rather than reusing CreateTable's.
+    const service = fakeDynamoDB();
+    await run(service);
+    writeConfig([
+      ...GSIS,
+      { indexName: 'gsi3pk-index', partitionKey: 'gsi3pk' },
+    ]);
+
+    await run(service);
+
+    const [{ input }] = of(service.sent, 'UpdateTable');
+    expect(input.AttributeDefinitions).toEqual([
+      { AttributeName: 'gsi3pk', AttributeType: 'S' },
+    ]);
+    expect(input.GlobalSecondaryIndexUpdates[0].Create.KeySchema).toEqual([
+      { AttributeName: 'gsi3pk', KeyType: 'HASH' },
+    ]);
+    expect(indexesOf(service)).toEqual([
+      'gsi1pk-gsi1sk-index',
+      'gsi2pk-gsi2sk-index',
+      'gsi3pk-index',
+    ]);
   });
 
   it('should publish the table name under the dynamodb namespace', async () => {
