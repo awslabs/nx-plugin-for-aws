@@ -13,8 +13,16 @@ import {
 import { declareDependencies } from '../../../utils/declared-dependencies.js';
 import { addDynamoDBEmulatorContributor } from '../../../utils/dynamodb-emulator-contributor.js';
 import { formatFilesInSubtree } from '../../../utils/format.js';
-import { SHARED_DYNAMODB_SCRIPTS_DEPENDENCIES } from '../../../utils/shared-dynamodb-scripts.js';
+import {
+  PACKAGES_DIR,
+  SHARED_SCRIPTS_DIR,
+} from '../../../utils/shared-constructs-constants.js';
+import {
+  SHARED_DYNAMODB_SCRIPTS_DEPENDENCIES,
+  sharedDynamoDBScriptsGenerator,
+} from '../../../utils/shared-dynamodb-scripts.js';
 import { SHARED_EMULATOR_SCRIPTS_DEPENDENCIES } from '../../../utils/shared-emulator-scripts.js';
+import { SHIPPED_CREATE_LOCAL_TABLE } from './shipped-create-local-table.js';
 
 /**
  * ts#dynamodb projects gained an AWS Emulator contributor: a file under
@@ -40,6 +48,13 @@ import { SHARED_EMULATOR_SCRIPTS_DEPENDENCIES } from '../../../utils/shared-emul
  * visibly. py#dynamodb projects are left alone; their contributor is a separate
  * change.
  *
+ * `create-local-table.ts` is brought to the generated form as well, because the
+ * same change moved its table logic into `table.ts` and a workspace left on the
+ * old self-contained copy would not match one generated today — including the
+ * unbounded wait for a table to become ready that this release bounds. It is
+ * replaced only when it is still byte-for-byte the copy a release vended; one a
+ * user has edited is left alone and reported.
+ *
  * How to write a migration:
  * - https://nx.dev/docs/kb/migration-generators
  * - What `nextSteps` means: https://nx.dev/docs/reference/devkit/MigrationReturnObject
@@ -52,6 +67,13 @@ import { SHARED_EMULATOR_SCRIPTS_DEPENDENCIES } from '../../../utils/shared-emul
  * generator id at all. `py#dynamodb` is deliberately not here.
  */
 const TS_DYNAMODB_GENERATOR_IDS = ['ts#dynamodb'];
+
+/**
+ * What today's `create-local-table.ts` imports and the shipped one does not, so
+ * a workspace already on the new shape is recognised without comparing it with
+ * anything.
+ */
+const TABLE_MODULE_IMPORT = "from './table";
 
 /**
  * Everything the files this adds need, declared here rather than taken from the
@@ -95,10 +117,63 @@ const configMatchesGeneratedShape = (tree: Tree, path: string): boolean => {
   );
 };
 
+/**
+ * The shared script whose table logic moved into `table.ts`. One per workspace,
+ * not one per project.
+ */
+const CREATE_LOCAL_TABLE = joinPathFragments(
+  PACKAGES_DIR,
+  SHARED_SCRIPTS_DIR,
+  'src',
+  'dynamodb',
+  'create-local-table.ts',
+);
+
+/**
+ * Line endings normalised, so a working copy checked out with
+ * `core.autocrlf=true` is recognised as the file it is rather than reported as
+ * edited.
+ */
+const normalised = (content: string): string => content.replace(/\r\n/g, '\n');
+
+/**
+ * Brings `create-local-table.ts` to the form today's generator writes, by
+ * deleting the old copy and letting the helper's `KeepExisting` pass vend the
+ * new one — which is how the migration gets the current template without
+ * holding a second copy of it.
+ *
+ * Only the untouched vended copy is replaced. Anything else is the user's, and
+ * replacing it would discard their work, so it is reported instead.
+ *
+ * Called only after at least one project has been through
+ * `addDynamoDBEmulatorContributor`, which vends the shared DynamoDB scripts, so
+ * the file is always there by now: it needs no existence check and `read`
+ * cannot be null.
+ */
+const syncCreateLocalTable = async (
+  tree: Tree,
+  nextSteps: string[],
+): Promise<void> => {
+  const content = tree.read(CREATE_LOCAL_TABLE, 'utf-8');
+  // Already the new shape, from a re-run or a workspace generated since.
+  if (content.includes(TABLE_MODULE_IMPORT)) {
+    return;
+  }
+  if (normalised(content) !== normalised(SHIPPED_CREATE_LOCAL_TABLE)) {
+    nextSteps.push(
+      `${CREATE_LOCAL_TABLE} has changed since it was generated, so it was left as it is. Today's version reads its table shape through ./table.ts, which the AWS Emulator contributor shares with it; reconcile your copy with that file if you want the two to stay in step.`,
+    );
+    return;
+  }
+  tree.delete(CREATE_LOCAL_TABLE);
+  await sharedDynamoDBScriptsGenerator(tree, DEPENDENCIES);
+};
+
 export default async function migration(
   tree: Tree,
 ): Promise<MigrationReturnObject> {
   const nextSteps: string[] = [];
+  let migrated = 0;
 
   for (const [projectName, project] of getProjects(tree)) {
     const generator = (project.metadata as { generator?: string } | undefined)
@@ -124,6 +199,11 @@ export default async function migration(
       { ...project, name: projectName } as ProjectConfiguration,
       DEPENDENCIES,
     );
+    migrated += 1;
+  }
+
+  if (migrated > 0) {
+    await syncCreateLocalTable(tree, nextSteps);
   }
 
   await formatFilesInSubtree(tree);
