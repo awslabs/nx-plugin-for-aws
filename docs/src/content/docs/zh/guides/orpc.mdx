@@ -1,0 +1,330 @@
+---
+title: oRPC API
+description: 生成类型安全的 oRPC API
+generator: ts#api
+when:
+  framework: [orpc]
+  infra: [rest-lambda, http-lambda]
+---
+
+import { FileTree, CardGrid, Tabs, TabItem } from '@astrojs/starlight/components';
+import Astro from '@astrojs/react';
+import ConnectionCard from '@components/connection-card.astro';
+import Link from '@components/link.astro';
+import RunGenerator from '@components/run-generator.astro';
+import GeneratorParameters from '@components/generator-parameters.astro';
+import NxCommands from '@components/nx-commands.astro';
+import Infrastructure from '@components/infrastructure.astro';
+import Snippet from '@components/snippet.astro';
+import OptionFilter from '@components/option-filter.astro';
+import InstallCommand from '@components/install-command.astro';
+import { TS_VERSIONS } from '../../../../../../packages/nx-plugin/src/utils/versions';
+import ArchitectureDiagram from '@components/architecture-diagram.astro';
+
+[oRPC](https://orpc.dev/) 为 TypeScript 提供端到端类型安全的 API，内置 OpenAPI 规范生成和标准 Fetch/AWS Lambda 适配器。TypeScript API 生成器创建一个带有 Zod 验证、AWS Lambda Powertools 可观测性以及 CDK 或 Terraform 基础设施的 oRPC 后端，以将其部署在 API Gateway 和 AWS Lambda 之后。
+
+:::caution[需要 ESM 工作区]
+`@orpc/*` 包仅作为 ES 模块（`"type": "module"`）发布，因此 oRPC 生成器**需要 ESM 工作区**并拒绝 CommonJS 工作区。使用 `@aws/nx-plugin` 创建的新工作区默认使用 ESM；旧版 CommonJS（`node16`）工作区必须先迁移到 ESM（在根 `package.json` 中添加 `"type": "module"`）才能生成 oRPC API，或使用 `framework: trpc`。
+:::
+
+## 用法
+
+### 生成 oRPC API
+
+<RunGenerator generator="ts#api" requiredParameters={{ framework: 'orpc' }} />
+
+### 选项
+
+<GeneratorParameters generator="ts#api" />
+
+:::tip[集成模式]
+`integrationPattern` 选项默认为 `isolated`，为每个过程创建一个 Lambda 函数，以便可以为每个操作定制 IAM 权限和扩展。如果您更喜欢单个 Lambda 处理程序服务所有过程，请选择 `shared`。
+:::
+
+## 生成器输出
+
+生成器在 `<directory>/<api-name>` 下创建一个 TypeScript 库：
+
+<FileTree>
+
+- **\<api-name>/**
+  - package.json 项目清单和依赖项
+  - project.json 项目配置和构建/打包目标
+  - rolldown.config.ts AWS Lambda 的打包配置
+  - tsconfig.json / tsconfig.lib.json / tsconfig.spec.json TypeScript 配置
+  - src/
+    - index.ts 包入口点，导出 `AppRouter`、模式和类型化客户端辅助函数
+    - init.ts oRPC 上下文（`os.$context<Context>()`）和 `publicProcedure` 中间件链
+    - router.ts 注册所有 API 过程的主路由器
+    - handler.ts AWS Lambda 入口点（REST API 使用 `@orpc/server/aws-lambda`，HTTP API 使用 `@orpc/server/fetch`）
+    - local-server.ts 本地 HTTP 开发服务器（`node:http` 适配器）
+    - openapi.ts 使用 `@orpc/openapi` 和 `@orpc/zod/zod4` 的 OpenAPI 3.1 文档生成器
+    - client/
+      - index.ts 类型安全的 oRPC 客户端工厂（`RPCLink`、`createORPCClient`、AWS SigV4 签名支持）
+    - middleware/
+      - index.ts 结合 Lambda 事件/上下文和 Powertools 插件的上下文接口
+      - logger.ts Powertools Logger 中间件
+      - metrics.ts Powertools Metrics 中间件（每个请求实例和冷启动捕获）
+      - tracer.ts Powertools Tracer 中间件
+      - error.ts 错误日志/指标中间件
+    - procedures/
+      - echo.ts 示例 `echo` 过程
+    - schema/
+      - index.ts 重新导出所有 Zod 模式
+      - echo.ts `echo` 的输入和输出 Zod 模式
+
+</FileTree>
+
+### 基础设施
+
+根据您选择的 `iac`，生成器在 `packages/common` 中创建可重用的 CDK 构造或 Terraform 模块：
+
+<Infrastructure>
+<Fragment slot="cdk">
+<FileTree>
+  - packages/common/constructs
+    - src/
+      - app/
+        - apis/
+          - \<api-name>.ts 用于部署 oRPC API 的 CDK 构造
+      - core/
+        - api/
+          - rest-api.ts / http-api.ts API Gateway 构造
+          - utils.ts 共享 API 构造实用程序
+          - orpc-utils.ts oRPC 路由器的元数据提取实用程序
+</FileTree>
+</Fragment>
+<Fragment slot="terraform">
+<FileTree>
+  - packages/common/terraform
+    - src/
+      - app/
+        - apis/
+          - \<api-name>/
+            - \<api-name>.tf 用于部署 oRPC API 的 Terraform 模块
+      - core/
+        - api/
+          - rest-api/ or http-api/ 核心 API Gateway 模块
+</FileTree>
+</Fragment>
+</Infrastructure>
+
+#### 架构
+
+<ArchitectureDiagram options={{ infra: 'rest-lambda' }} />
+
+<OptionFilter when={{ infra: 'rest-lambda' }} description="REST API 流式 Lambda 适配器">
+当 `infra` 为 `rest-lambda` 时，`src/handler.ts` 使用来自 `@orpc/server/aws-lambda` 的 `RPCHandler`，包装在 `awslambda.streamifyResponse` 中，并带有显式的 REST v1 到 v2 事件规范化器（`normalizeRestEventToV2`）。API Gateway REST API 路由使用 `ResponseTransferMode.STREAM`，支持常规 RPC 调用和服务器发送的流式响应。
+</OptionFilter>
+
+<OptionFilter when={{ infra: 'http-lambda' }} description="HTTP API 缓冲 Fetch Lambda 适配器">
+当 `infra` 为 `http-lambda` 时，`src/handler.ts` 使用来自 `@orpc/server/fetch` 的 `RPCHandler`，包装在用于 API Gateway HTTP API v2 的缓冲 Fetch `Request`/`Response` Lambda 适配器中。
+</OptionFilter>
+
+## 开发您的 oRPC API
+
+### 模式和过程
+
+模式在 `src/schema/` 中使用 [Zod](https://zod.dev/)，过程从 `src/init.ts` 中的 `publicProcedure` 构建：
+
+```ts
+import { publicProcedure } from '../init.js';
+import { EchoInputSchema, EchoOutputSchema } from '../schema/index.js';
+
+export const echo = publicProcedure
+  .input(EchoInputSchema)
+  .output(EchoOutputSchema)
+  .handler(({ input }) => ({
+    message: input.message,
+  }));
+```
+
+在 `src/router.ts` 中注册每个过程：
+
+```ts
+import { echo } from './procedures/echo.js';
+
+export const appRouter = {
+  echo,
+};
+
+export type AppRouter = typeof appRouter;
+```
+
+`RPCHandler` 通过路由器路径（例如 `/echo` 或 `/users/list`）提供过程服务，与生成的基础设施派生的 API Gateway 路由匹配。设置 `.route({ method: 'GET' })` 会将 API Gateway 方法更新为 `GET`（确保您的 `RPCLink` 配置了匹配的 `method`）。
+
+### OpenAPI 规范
+
+生成的 `src/openapi.ts` 导出使用 `OpenAPIGenerator`（`@orpc/openapi`）和 `ZodToJsonSchemaConverter`（`@orpc/zod/zod4`）构建的 `generateOpenApiSpec(serverUrl?)`：
+
+```ts
+import { generateOpenApiSpec } from './openapi.js';
+
+const spec = await generateOpenApiSpec('https://my-api.example.com');
+```
+
+## 自定义您的 oRPC API
+
+### 错误
+
+从 `@orpc/server` 抛出 `ORPCError` 以向客户端返回结构化错误：
+
+```ts
+import { ORPCError } from '@orpc/server';
+
+throw new ORPCError('NOT_FOUND', {
+  message: 'The requested resource could not be found',
+});
+```
+
+### 日志记录、指标和跟踪
+
+`publicProcedure` 将 AWS Lambda Powertools `logger`、`metrics` 和 `tracer` 注入到 `context` 中：
+
+```ts
+export const echo = publicProcedure
+  .input(EchoInputSchema)
+  .output(EchoOutputSchema)
+  .handler(async ({ input, context }) => {
+    context.logger.info('Handling echo request', { message: input.message });
+    context.metrics.addMetric('EchoCalls', 'Count', 1);
+    return { message: input.message };
+  });
+```
+
+<OptionFilter when={{ auth: 'iam', infra: ['rest-lambda', 'http-lambda'] }} description="IAM 认证 API 的自定义身份中间件">
+### 提取调用者身份（IAM）
+
+<Tabs syncKey="http-rest">
+<TabItem label="REST API" _filter={{ infra: 'rest-lambda' }}>
+```ts
+import { ORPCError, os } from '@orpc/server';
+import type { APIGatewayProxyEvent } from 'aws-lambda';
+
+export interface IIdentityContext {
+  event?: APIGatewayProxyEvent;
+  identity?: {
+    sub: string;
+  };
+}
+
+export const withIdentity = os.$context<IIdentityContext>().middleware(
+  async ({ context, next }) => {
+    const provider =
+      context.event?.requestContext?.identity?.cognitoAuthenticationProvider;
+    const sub = provider?.split(':').at(-1);
+    if (!sub) {
+      throw new ORPCError('FORBIDDEN', {
+        message: 'Unable to determine calling user',
+      });
+    }
+    return next({ context: { identity: { sub } } });
+  },
+);
+```
+</TabItem>
+<TabItem label="HTTP API" _filter={{ infra: 'http-lambda' }}>
+```ts
+import { ORPCError, os } from '@orpc/server';
+import type { APIGatewayProxyEventV2WithIAMAuthorizer } from 'aws-lambda';
+
+export interface IIdentityContext {
+  event?: APIGatewayProxyEventV2WithIAMAuthorizer;
+  identity?: {
+    identityId: string;
+  };
+}
+
+export const withIdentity = os.$context<IIdentityContext>().middleware(
+  async ({ context, next }) => {
+    const identityId =
+      context.event?.requestContext?.authorizer?.iam?.cognitoIdentity?.amr?.[0];
+    if (!identityId) {
+      throw new ORPCError('FORBIDDEN', {
+        message: 'Unable to determine calling user',
+      });
+    }
+    return next({ context: { identity: { identityId } } });
+  },
+);
+```
+</TabItem>
+</Tabs>
+</OptionFilter>
+
+## 部署您的 oRPC API
+
+<Infrastructure>
+<Fragment slot="cdk">
+```ts
+import { MyApi } from '@my-scope/common-constructs';
+
+const api = new MyApi(this, 'MyApi', {
+  integrations: MyApi.defaultIntegrations(this).build(),
+});
+```
+
+<Snippet name="api/cors-configuration-cdk-note" />
+</Fragment>
+<Fragment slot="terraform">
+```hcl
+module "asset_bucket" {
+  source = "../../common/terraform/src/core/asset-bucket"
+}
+
+module "my_api" {
+  source = "../../common/terraform/src/app/apis/my-api"
+
+  asset_bucket_name = module.asset_bucket.bucket_name
+}
+```
+
+<Snippet name="api/cors-configuration-terraform-note" />
+</Fragment>
+</Infrastructure>
+
+### 打包目标
+
+<Snippet name="ts-bundle" />
+
+## 本地 oRPC 服务器
+
+使用以下命令启动本地开发服务器：
+
+<NxCommands commands={['serve my-api']} />
+
+入口点是 `src/local-server.ts`，它会在您编辑过程或模式时自动重新加载。
+
+### 针对 AWS Emulator 运行
+
+`serve` 期望您的 API 连接的所有内容都已部署，因为 API 从 AWS AppConfig 读取其<Link path="guides/runtime-config">运行时配置</Link>。`emulate` 目标在您自己的机器上针对 [AWS Emulator](https://docs.aws.amazon.com/emulator/latest/userguide/what-is-service.html) 运行相同的服务器，因此无需先部署任何内容：
+
+<NxCommands commands={['emulate my-api']} />
+
+它启动模拟器（或附加到已经运行的模拟器），创建您的 API 读取的 AppConfig 应用程序，并在未设置 `LOCAL_DEV` 的情况下运行上述 `serve` 命令，因此您的 API 采用与部署时相同的代码路径。必须安装模拟器 — 请参阅 <Link path="guides/aws-emulator">AWS Emulator</Link> 指南了解相关信息以及模拟器不执行的操作。
+
+## 调用您的 oRPC API
+
+从另一个 TypeScript 包或后端使用 `src/client/index.ts` 中导出的客户端工厂：
+
+```ts
+import { createMyApiClient } from '@my-scope/my-api';
+
+const client = createMyApiClient({ url: 'https://my-api-url.example.com/' });
+
+const result = await client.echo({ message: 'Hello world!' });
+```
+
+如果您从 React 网站调用 API，请使用 <Link path="guides/connection/react-orpc">`connection` 生成器</Link>来连接 `@orpc/tanstack-query` 及其 `@tanstack/query-core` 对等依赖项。
+
+## 连接
+
+<CardGrid>
+  <ConnectionCard
+    title="React to oRPC"
+    description="从 React 网站调用 oRPC API"
+    href={`/nx-plugin-for-aws/${Astro.currentLocale || 'en'}/guides/connection/react-orpc`}
+    source="react"
+    target="orpc"
+  />
+</CardGrid>

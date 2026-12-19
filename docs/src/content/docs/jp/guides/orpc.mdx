@@ -1,0 +1,330 @@
+---
+title: oRPC API
+description: 型安全なoRPC APIを生成する
+generator: ts#api
+when:
+  framework: [orpc]
+  infra: [rest-lambda, http-lambda]
+---
+
+import { FileTree, CardGrid, Tabs, TabItem } from '@astrojs/starlight/components';
+import Astro from '@astrojs/react';
+import ConnectionCard from '@components/connection-card.astro';
+import Link from '@components/link.astro';
+import RunGenerator from '@components/run-generator.astro';
+import GeneratorParameters from '@components/generator-parameters.astro';
+import NxCommands from '@components/nx-commands.astro';
+import Infrastructure from '@components/infrastructure.astro';
+import Snippet from '@components/snippet.astro';
+import OptionFilter from '@components/option-filter.astro';
+import InstallCommand from '@components/install-command.astro';
+import { TS_VERSIONS } from '../../../../../../packages/nx-plugin/src/utils/versions';
+import ArchitectureDiagram from '@components/architecture-diagram.astro';
+
+[oRPC](https://orpc.dev/)は、TypeScript向けのエンドツーエンド型安全APIを提供し、OpenAPI仕様の生成と標準的なFetch/AWS Lambdaアダプターを組み込んでいます。TypeScript APIジェネレーターは、Zodバリデーション、AWS Lambda Powertoolsの可観測性、API GatewayとAWS Lambdaの背後にデプロイするためのCDKまたはTerraformインフラストラクチャを備えたoRPCバックエンドを作成します。
+
+:::caution[ESMワークスペースが必要]
+`@orpc/*`パッケージはES modules（`"type": "module"`）としてのみ提供されるため、oRPCジェネレーターは**ESMワークスペースが必要**であり、CommonJSワークスペースは拒否されます。`@aws/nx-plugin`で作成された新しいワークスペースはデフォルトでESMを使用します。レガシーのCommonJS（`node16`）ワークスペースは、oRPC APIを生成する前にESM（ルート`package.json`の`"type": "module"`）に移行するか、`framework: trpc`を使用する必要があります。
+:::
+
+## 使用方法
+
+### oRPC APIを生成する
+
+<RunGenerator generator="ts#api" requiredParameters={{ framework: 'orpc' }} />
+
+### オプション
+
+<GeneratorParameters generator="ts#api" />
+
+:::tip[統合パターン]
+`integrationPattern`オプションはデフォルトで`isolated`に設定されており、プロシージャごとに1つのLambda関数を作成するため、IAM権限とスケーリングを操作ごとに調整できます。すべてのプロシージャを提供する単一のLambdaハンドラーを希望する場合は、`shared`を選択してください。
+:::
+
+## ジェネレーターの出力
+
+ジェネレーターは`<directory>/<api-name>`の下にTypeScriptライブラリを作成します：
+
+<FileTree>
+
+- **\<api-name>/**
+  - package.json プロジェクトマニフェストと依存関係
+  - project.json プロジェクト設定とビルド/バンドルターゲット
+  - rolldown.config.ts AWS Lambda用のバンドル設定
+  - tsconfig.json / tsconfig.lib.json / tsconfig.spec.json TypeScript設定
+  - src/
+    - index.ts `AppRouter`、スキーマ、型付きクライアントヘルパーをエクスポートするパッケージエントリーポイント
+    - init.ts oRPCコンテキスト（`os.$context<Context>()`）と`publicProcedure`ミドルウェアチェーン
+    - router.ts すべてのAPIプロシージャを登録するメインルーター
+    - handler.ts AWS Lambdaエントリーポイント（REST APIの場合は`@orpc/server/aws-lambda`、HTTP APIの場合は`@orpc/server/fetch`）
+    - local-server.ts ローカルHTTP開発サーバー（`node:http`アダプター）
+    - openapi.ts `@orpc/openapi`と`@orpc/zod/zod4`を使用したOpenAPI 3.1ドキュメントジェネレーター
+    - client/
+      - index.ts 型安全なoRPCクライアントファクトリー（`RPCLink`、`createORPCClient`、AWS SigV4署名サポート）
+    - middleware/
+      - index.ts Lambdaイベント/コンテキストとPowertoolsプラグインを組み合わせたコンテキストインターフェース
+      - logger.ts Powertools Loggerミドルウェア
+      - metrics.ts Powertools Metricsミドルウェア（リクエストごとのインスタンスとコールドスタートキャプチャ）
+      - tracer.ts Powertools Tracerミドルウェア
+      - error.ts エラーロギング/メトリクスミドルウェア
+    - procedures/
+      - echo.ts サンプルの`echo`プロシージャ
+    - schema/
+      - index.ts すべてのZodスキーマを再エクスポート
+      - echo.ts `echo`の入力と出力のZodスキーマ
+
+</FileTree>
+
+### インフラストラクチャ
+
+選択した`iac`に応じて、ジェネレーターは`packages/common`に再利用可能なCDKコンストラクトまたはTerraformモジュールを作成します：
+
+<Infrastructure>
+<Fragment slot="cdk">
+<FileTree>
+  - packages/common/constructs
+    - src/
+      - app/
+        - apis/
+          - \<api-name>.ts oRPC APIをデプロイするためのCDKコンストラクト
+      - core/
+        - api/
+          - rest-api.ts / http-api.ts API Gatewayコンストラクト
+          - utils.ts 共有APIコンストラクトユーティリティ
+          - orpc-utils.ts oRPCルーター用のメタデータ抽出ユーティリティ
+</FileTree>
+</Fragment>
+<Fragment slot="terraform">
+<FileTree>
+  - packages/common/terraform
+    - src/
+      - app/
+        - apis/
+          - \<api-name>/
+            - \<api-name>.tf oRPC APIをデプロイするためのTerraformモジュール
+      - core/
+        - api/
+          - rest-api/ or http-api/ コアAPI Gatewayモジュール
+</FileTree>
+</Fragment>
+</Infrastructure>
+
+#### アーキテクチャ
+
+<ArchitectureDiagram options={{ infra: 'rest-lambda' }} />
+
+<OptionFilter when={{ infra: 'rest-lambda' }} description="REST APIストリーミングLambdaアダプター">
+`infra`が`rest-lambda`の場合、`src/handler.ts`は`@orpc/server/aws-lambda`の`RPCHandler`を使用し、明示的なREST v1-to-v2イベントノーマライザー（`normalizeRestEventToV2`）を使用して`awslambda.streamifyResponse`でラップされます。API Gateway REST APIルートは`ResponseTransferMode.STREAM`を使用し、通常のRPC呼び出しとサーバー送信ストリーミングレスポンスの両方をサポートします。
+</OptionFilter>
+
+<OptionFilter when={{ infra: 'http-lambda' }} description="HTTP APIバッファリングFetch Lambdaアダプター">
+`infra`が`http-lambda`の場合、`src/handler.ts`は`@orpc/server/fetch`の`RPCHandler`を使用し、API Gateway HTTP API v2用のバッファリングされたFetch `Request`/`Response` Lambdaアダプターでラップされます。
+</OptionFilter>
+
+## oRPC APIの開発
+
+### スキーマとプロシージャ
+
+スキーマは`src/schema/`で[Zod](https://zod.dev/)を使用し、プロシージャは`src/init.ts`の`publicProcedure`から構築されます：
+
+```ts
+import { publicProcedure } from '../init.js';
+import { EchoInputSchema, EchoOutputSchema } from '../schema/index.js';
+
+export const echo = publicProcedure
+  .input(EchoInputSchema)
+  .output(EchoOutputSchema)
+  .handler(({ input }) => ({
+    message: input.message,
+  }));
+```
+
+各プロシージャを`src/router.ts`に登録します：
+
+```ts
+import { echo } from './procedures/echo.js';
+
+export const appRouter = {
+  echo,
+};
+
+export type AppRouter = typeof appRouter;
+```
+
+`RPCHandler`はルーターパス（例：`/echo`または`/users/list`）でプロシージャを提供し、生成されたインフラストラクチャによって派生したAPI Gatewayルートと一致します。`.route({ method: 'GET' })`を設定すると、API Gatewayメソッドが`GET`に更新されます（`RPCLink`が一致する`method`で設定されていることを確認してください）。
+
+### OpenAPI仕様
+
+生成された`src/openapi.ts`は、`OpenAPIGenerator`（`@orpc/openapi`）と`ZodToJsonSchemaConverter`（`@orpc/zod/zod4`）で構築された`generateOpenApiSpec(serverUrl?)`をエクスポートします：
+
+```ts
+import { generateOpenApiSpec } from './openapi.js';
+
+const spec = await generateOpenApiSpec('https://my-api.example.com');
+```
+
+## oRPC APIのカスタマイズ
+
+### エラー
+
+`@orpc/server`の`ORPCError`をスローして、構造化されたエラーをクライアントに返します：
+
+```ts
+import { ORPCError } from '@orpc/server';
+
+throw new ORPCError('NOT_FOUND', {
+  message: 'The requested resource could not be found',
+});
+```
+
+### ロギング、メトリクス、トレーシング
+
+`publicProcedure`はAWS Lambda Powertoolsの`logger`、`metrics`、`tracer`を`context`に注入します：
+
+```ts
+export const echo = publicProcedure
+  .input(EchoInputSchema)
+  .output(EchoOutputSchema)
+  .handler(async ({ input, context }) => {
+    context.logger.info('Handling echo request', { message: input.message });
+    context.metrics.addMetric('EchoCalls', 'Count', 1);
+    return { message: input.message };
+  });
+```
+
+<OptionFilter when={{ auth: 'iam', infra: ['rest-lambda', 'http-lambda'] }} description="IAM認証API用のカスタムIDミドルウェア">
+### 呼び出し元IDの抽出（IAM）
+
+<Tabs syncKey="http-rest">
+<TabItem label="REST API" _filter={{ infra: 'rest-lambda' }}>
+```ts
+import { ORPCError, os } from '@orpc/server';
+import type { APIGatewayProxyEvent } from 'aws-lambda';
+
+export interface IIdentityContext {
+  event?: APIGatewayProxyEvent;
+  identity?: {
+    sub: string;
+  };
+}
+
+export const withIdentity = os.$context<IIdentityContext>().middleware(
+  async ({ context, next }) => {
+    const provider =
+      context.event?.requestContext?.identity?.cognitoAuthenticationProvider;
+    const sub = provider?.split(':').at(-1);
+    if (!sub) {
+      throw new ORPCError('FORBIDDEN', {
+        message: 'Unable to determine calling user',
+      });
+    }
+    return next({ context: { identity: { sub } } });
+  },
+);
+```
+</TabItem>
+<TabItem label="HTTP API" _filter={{ infra: 'http-lambda' }}>
+```ts
+import { ORPCError, os } from '@orpc/server';
+import type { APIGatewayProxyEventV2WithIAMAuthorizer } from 'aws-lambda';
+
+export interface IIdentityContext {
+  event?: APIGatewayProxyEventV2WithIAMAuthorizer;
+  identity?: {
+    identityId: string;
+  };
+}
+
+export const withIdentity = os.$context<IIdentityContext>().middleware(
+  async ({ context, next }) => {
+    const identityId =
+      context.event?.requestContext?.authorizer?.iam?.cognitoIdentity?.amr?.[0];
+    if (!identityId) {
+      throw new ORPCError('FORBIDDEN', {
+        message: 'Unable to determine calling user',
+      });
+    }
+    return next({ context: { identity: { identityId } } });
+  },
+);
+```
+</TabItem>
+</Tabs>
+</OptionFilter>
+
+## oRPC APIのデプロイ
+
+<Infrastructure>
+<Fragment slot="cdk">
+```ts
+import { MyApi } from '@my-scope/common-constructs';
+
+const api = new MyApi(this, 'MyApi', {
+  integrations: MyApi.defaultIntegrations(this).build(),
+});
+```
+
+<Snippet name="api/cors-configuration-cdk-note" />
+</Fragment>
+<Fragment slot="terraform">
+```hcl
+module "asset_bucket" {
+  source = "../../common/terraform/src/core/asset-bucket"
+}
+
+module "my_api" {
+  source = "../../common/terraform/src/app/apis/my-api"
+
+  asset_bucket_name = module.asset_bucket.bucket_name
+}
+```
+
+<Snippet name="api/cors-configuration-terraform-note" />
+</Fragment>
+</Infrastructure>
+
+### バンドルターゲット
+
+<Snippet name="ts-bundle" />
+
+## ローカルoRPCサーバー
+
+次のコマンドでローカル開発サーバーを起動します：
+
+<NxCommands commands={['serve my-api']} />
+
+エントリーポイントは`src/local-server.ts`で、プロシージャやスキーマを編集すると自動的にリロードされます。
+
+### AWS Emulatorに対して実行する
+
+`serve`は、APIが<Link path="guides/runtime-config">ランタイム設定</Link>をAWS AppConfigから読み取るため、APIが接続するすべてのものがデプロイされていることを期待します。`emulate`ターゲットは、代わりにあなたのマシン上の[AWS Emulator](https://docs.aws.amazon.com/emulator/latest/userguide/what-is-service.html)に対して同じサーバーを実行するため、最初にデプロイするものはありません：
+
+<NxCommands commands={['emulate my-api']} />
+
+これはエミュレーターを起動し（またはすでに実行中のものにアタッチし）、APIが読み取るAppConfigアプリケーションを作成し、`LOCAL_DEV`を設定せずに上記の`serve`コマンドを実行するため、APIはデプロイされたときと同じコードパスを取ります。エミュレーターをインストールする必要があります。詳細については、<Link path="guides/aws-emulator">AWS Emulator</Link>ガイドを参照してください。
+
+## oRPC APIの呼び出し
+
+別のTypeScriptパッケージまたはバックエンドから`src/client/index.ts`でエクスポートされたクライアントファクトリーを使用します：
+
+```ts
+import { createMyApiClient } from '@my-scope/my-api';
+
+const client = createMyApiClient({ url: 'https://my-api-url.example.com/' });
+
+const result = await client.echo({ message: 'Hello world!' });
+```
+
+ReactウェブサイトからAPIを呼び出す場合は、<Link path="guides/connection/react-orpc">`connection`ジェネレーター</Link>を使用して`@orpc/tanstack-query`とその`@tanstack/query-core`ピアを接続します。
+
+## 接続
+
+<CardGrid>
+  <ConnectionCard
+    title="React to oRPC"
+    description="ReactウェブサイトからoRPC APIを呼び出す"
+    href={`/nx-plugin-for-aws/${Astro.currentLocale || 'en'}/guides/connection/react-orpc`}
+    source="react"
+    target="orpc"
+  />
+</CardGrid>

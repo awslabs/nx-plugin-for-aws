@@ -91,6 +91,7 @@ export const TS_VERSIONS = {
   '@cloudscape-design/components': '3.0.1439',
   '@cloudscape-design/global-styles': '1.0.73',
   '@tanstack/react-query': '5.108.7',
+  '@tanstack/query-core': '5.108.7',
   '@tanstack/react-query-devtools': '5.108.7',
   '@trpc/tanstack-react-query': '11.36.14',
   '@trpc/client': '11.36.14',
@@ -220,6 +221,13 @@ export const EXACT_DEPENDENCY_PINS = [
     peers: ['@ag-ui/aws-strands', '@ag-ui/a2ui-toolkit'],
     reason:
       'a second @ag-ui/client copy fails every generated website with TS2322',
+  },
+  {
+    source: '@tanstack/react-query',
+    followers: ['@tanstack/query-core'],
+    peers: ['@orpc/tanstack-query'],
+    reason:
+      '@orpc/tanstack-query only peers @tanstack/query-core, so a pin react-query does not depend on installs a second copy that a website install with peers ignored then prunes',
   },
 ] as const satisfies readonly {
   source: ITsDepVersion;
