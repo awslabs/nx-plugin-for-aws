@@ -13,6 +13,7 @@ import {
 } from '@nx/devkit';
 import { declareDependencies } from '../../../utils/declared-dependencies.js';
 import { formatFilesInSubtree } from '../../../utils/format.js';
+import { kebabCase } from '../../../utils/names.js';
 import {
   normalizeTargetKeyOrder,
   type TargetDependency,
@@ -183,10 +184,33 @@ const mirrorIndex = (
 };
 
 /**
+ * The client-generation targets a connection to this API puts on a connected
+ * website's `dev`, or undefined when the API records no `apiName` to derive
+ * them from.
+ *
+ * `addOpenApiReactClient` builds both names from the API project's own
+ * `metadata.apiName` (`utils/connection/open-api/react.ts:117-118`, and
+ * `py/fast-api/react/generator.ts:54` for where the name comes from), so the
+ * same derivation finds them here. Nothing is invented from them: a name is
+ * carried over only when the project's `dev` target actually has it.
+ */
+const clientGenTargets = (
+  api: ProjectConfiguration | undefined,
+): string[] | undefined => {
+  const apiName = (api?.metadata as { apiName?: string } | undefined)?.apiName;
+  if (!apiName) {
+    return undefined;
+  }
+  const generate = `generate:${kebabCase(apiName)}-client`;
+  return [generate, `watch-${generate}`];
+};
+
+/**
  * Gives every project connected to one of these APIs the `emulate` edge its
  * `dev` target already has, so running the connected project's `emulate`
  * starts the API's too — the edge `connection` writes when both targets exist
- * at generation time.
+ * at generation time, together with the client-generation targets it writes
+ * beside that edge.
  *
  * `add-react-website-emulate-target` is what adds a website's `emulate` target,
  * and it mirrors `dev`'s edges onto it — but it leaves out any edge naming a
@@ -198,7 +222,13 @@ const mirrorIndex = (
  *   shipped (`21339bb09` is an ancestor of the v1.15.0, v1.15.1 and v1.16.0
  *   tags). `nx migrate` gates a migration on `installed < version`, so that
  *   workspace never runs it again and this pass is the only thing that will
- *   ever add the edge. That is the larger cohort, not the tie case below.
+ *   ever add the edge. That is the larger cohort, not the tie case below. A
+ *   website generated there has an `emulate` target with no `dependsOn` at all
+ *   (`ts/react-website/app/generator.ts`), and connecting it to a Python API
+ *   that had no `emulate` target put *nothing* on `emulate` — neither the edge
+ *   nor the client-generation targets (`connection/local-dev.ts`). Both halves
+ *   are restored here, or `nx emulate <website>` would start a website whose
+ *   generated client was never written, the client directory being gitignored.
  * - A workspace on an **earlier** version, which runs both. The website
  *   migration is stamped 1.15.0 and this one carries the pending release, and
  *   `nx migrate` sorts ascending by version, so the website migration goes
@@ -207,14 +237,19 @@ const mirrorIndex = (
  *   first, so it still goes first; and in the reverse order it would find the
  *   target this migration added and write the edge itself.
  *
- * Either way the edge lands where `mirrorIndex` puts it, which is where the
- * connection generator puts it.
+ * Either way each entry lands where `mirrorIndex` puts it, which is its own
+ * index in `dev` — so `emulate.dependsOn` ends up `dev.dependsOn` with the edge
+ * targets renamed, exactly as a fresh generate leaves it.
  *
  * Only an edge naming projects that *all* now have a continuous `emulate`
  * target is mirrored, matching both the connection generator and the website
  * migration: naming one that cannot run would give the user a broken target.
  */
-const mirrorEmulateDependencies = (tree: Tree, emulating: string[]): void => {
+const mirrorEmulateDependencies = (
+  tree: Tree,
+  emulating: string[],
+  nextSteps: string[],
+): void => {
   const projects = getProjects(tree);
   const canEmulate = (name: string): boolean =>
     Boolean(projects.get(name)?.targets?.[EMULATE_TARGET]?.continuous);
@@ -226,7 +261,11 @@ const mirrorEmulateDependencies = (tree: Tree, emulating: string[]): void => {
       JSON.stringify(project.targets[EMULATE_TARGET].dependsOn ?? []);
     const before = dependsOn();
     const dev = project.targets.dev?.dependsOn ?? [];
-    for (const [devIndex, dependency] of dev.entries()) {
+
+    // The APIs this run is responsible for whose `dev` edge belongs on
+    // `emulate`, and the client-generation targets their connections wrote.
+    const mirroredApis = new Set<string>();
+    for (const dependency of dev) {
       if (typeof dependency === 'string' || dependency.target !== 'dev') {
         continue;
       }
@@ -236,24 +275,73 @@ const mirrorEmulateDependencies = (tree: Tree, emulating: string[]): void => {
       // owns it.
       if (!named.some((name) => emulating.includes(name))) continue;
       if (!named.every(canEmulate)) continue;
+      for (const name of named) {
+        mirroredApis.add(name);
+      }
+    }
+    if (mirroredApis.size === 0) continue;
 
-      const target = project.targets[EMULATE_TARGET];
-      const existing = target.dependsOn ?? [];
-      if (existing.some((entry) => mirrors(entry, dependency))) continue;
+    const carry = new Set<string>();
+    const unnamed: string[] = [];
+    for (const name of mirroredApis) {
+      const targets = clientGenTargets(projects.get(name));
+      if (targets) {
+        for (const target of targets) {
+          carry.add(target);
+        }
+      } else {
+        unnamed.push(name);
+      }
+    }
+
+    /** What this `dev` dependency should be on `emulate`, if anything. */
+    const counterpart = (
+      dependency: TargetDependency,
+    ): TargetDependency | undefined => {
+      if (typeof dependency === 'string') {
+        return carry.has(dependency) ? dependency : undefined;
+      }
+      if (dependency.target !== 'dev') return undefined;
+      const named = dependencyProjects(dependency);
+      return named.length > 0 && named.every((name) => mirroredApis.has(name))
+        ? { ...dependency, target: EMULATE_TARGET }
+        : undefined;
+    };
+
+    // Held as an array from here on, so a target that arrived without a
+    // `dependsOn` is treated the same as one with an empty one.
+    let current = project.targets[EMULATE_TARGET].dependsOn ?? [];
+    for (const [devIndex, dependency] of dev.entries()) {
+      const wanted = counterpart(dependency);
+      if (!wanted) continue;
+      if (current.some((entry) => mirrors(entry, dependency))) continue;
       // Replaced rather than mutated, so a target that had no `dependsOn`
       // gains one only when there is something to put in it.
-      const next = [...existing];
-      next.splice(mirrorIndex(existing, dev, devIndex), 0, {
-        ...dependency,
-        target: EMULATE_TARGET,
-      });
+      const next = [...current];
+      next.splice(mirrorIndex(current, dev, devIndex), 0, wanted);
+      current = next;
       project.targets[EMULATE_TARGET] = normalizeTargetKeyOrder({
-        ...target,
+        ...project.targets[EMULATE_TARGET],
         dependsOn: next,
       });
     }
-    // Written only when the edge was genuinely missing, so a workspace that
-    // already has it keeps its `project.json` byte for byte.
+
+    // A connection whose client-generation targets could not be named is
+    // reported rather than guessed at, but only when `dev` carries a plain
+    // target `emulate` now lacks — otherwise there is nothing missing to tell
+    // the user about.
+    const missing = dev.filter(
+      (dependency) =>
+        typeof dependency === 'string' && !current.includes(dependency),
+    );
+    if (unnamed.length > 0 && missing.length > 0) {
+      nextSteps.push(
+        `Add ${missing.map((target) => `'${String(target)}'`).join(' and ')} to ${projectName}'s '${EMULATE_TARGET}' target by hand if it needs them before it starts — no 'apiName' is recorded by ${unnamed.join(' or ')}, so the targets its connection added to 'dev' could not be identified.`,
+      );
+    }
+
+    // Written only when something was genuinely missing, so a workspace that
+    // already has it all keeps its `project.json` byte for byte.
     if (dependsOn() !== before) {
       updateProjectConfiguration(tree, projectName, {
         ...project,
@@ -303,7 +391,7 @@ export default async function migration(
   }
 
   if (emulating.length > 0) {
-    mirrorEmulateDependencies(tree, emulating);
+    mirrorEmulateDependencies(tree, emulating, nextSteps);
   }
 
   await formatFilesInSubtree(tree);

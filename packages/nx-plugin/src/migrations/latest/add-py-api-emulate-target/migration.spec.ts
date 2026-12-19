@@ -569,11 +569,13 @@ describe('add-py-api-emulate-target migration', () => {
     ]);
   });
 
-  it('should give an emulate target with no dependencies at all its first one', async () => {
+  it('should carry the client generation across to an emulate target with no dependencies', async () => {
     await withoutEmulateTarget(tree);
-    // A website whose `emulate` target was written by hand, with no
-    // dependencies, and whose `dev` generates the client before it starts the
-    // API. The edge is the first thing in the array, so the array is created.
+    // A website generated on v1.15.0 or later, where the website generator
+    // writes `emulate` with no `dependsOn` at all, then connected to an API
+    // that had no `emulate` target — so the connection put the edge and the
+    // client generation on `dev` and nothing on `emulate`. Both halves come
+    // across here, in `dev`'s order.
     addProjectConfiguration(tree, '@proj/website', {
       name: '@proj/website',
       root: 'packages/website',
@@ -601,9 +603,153 @@ describe('add-py-api-emulate-target migration', () => {
 
     await migration(tree);
 
+    const website = readProjectConfiguration(tree, '@proj/website');
+    expect(website.targets.emulate.dependsOn).toEqual([
+      'generate:test-api-client',
+      { projects: [API_PROJECT], target: 'emulate' },
+    ]);
+    // `dev`'s own array is untouched, and `emulate`'s is now `dev`'s with the
+    // edge target renamed — what a fresh generate leaves.
+    expect(website.targets.emulate.dependsOn).toEqual(
+      website.targets.dev.dependsOn.map((dependency) =>
+        typeof dependency === 'string'
+          ? dependency
+          : { ...dependency, target: 'emulate' },
+      ),
+    );
+  });
+
+  it('should match a freshly generated workspace for the v1.15.0 cohort', async () => {
+    // The whole connection as `addTargetToLocalDev` writes it, on a website
+    // whose `emulate` the website generator left without dependencies: the
+    // edge and both client-generation targets on `dev`, nothing on `emulate`.
+    const connected = [
+      { projects: [API_PROJECT], target: 'dev' },
+      ...CLIENT_GEN_TARGETS,
+    ];
+    await withoutEmulateTarget(tree);
+    addProjectConfiguration(tree, '@proj/website', {
+      name: '@proj/website',
+      root: 'packages/website',
+      metadata: { generator: 'ts#react-website' } as unknown as never,
+      targets: {
+        dev: {
+          executor: 'nx:run-commands',
+          continuous: true,
+          dependsOn: connected,
+          options: { command: 'vite --mode local-dev', cwd: '{projectRoot}' },
+        },
+        emulate: {
+          executor: 'nx:run-commands',
+          continuous: true,
+          options: {
+            command:
+              'tsx ../common/scripts/src/emulator/emulate.ts vite --mode local-dev --host 127.0.0.1 --strictPort',
+            cwd: '{projectRoot}',
+          },
+        },
+      },
+    });
+
+    const { nextSteps } = await migration(tree);
+
+    // What the connection generator writes onto `emulate` when both ends have
+    // the target, which is what this cohort has to converge on: the same
+    // entries as `dev`, in the same order, with the edge target renamed. Only
+    // the edge would leave `nx emulate website` starting a website whose
+    // generated client was never written — the client directory is gitignored.
+    expect(
+      readProjectConfiguration(tree, '@proj/website').targets.emulate.dependsOn,
+    ).toEqual([
+      { projects: [API_PROJECT], target: 'emulate' },
+      ...CLIENT_GEN_TARGETS,
+    ]);
+    expect(nextSteps).toEqual([]);
+  });
+
+  it('should leave a plain dev target that is not part of the connection alone', async () => {
+    await withoutEmulateTarget(tree);
+    // A target the website runs before `dev` for reasons of its own. It is not
+    // one the connection added, so it stays off `emulate`, and the edge lands
+    // before it rather than after.
+    seedConnectedWebsite(tree, [], true, [
+      'build-my-theme',
+      { projects: [API_PROJECT], target: 'dev' },
+    ]);
+
+    await migration(tree);
+
     expect(
       readProjectConfiguration(tree, '@proj/website').targets.emulate.dependsOn,
     ).toEqual([{ projects: [API_PROJECT], target: 'emulate' }]);
+  });
+
+  it('should mirror only the edges whose projects all emulate', async () => {
+    await withoutEmulateTarget(tree);
+    // Three `dev` edges beside each other: this API, another project with no
+    // `emulate` target, and a hand-edited edge naming no project at all. Only
+    // the first belongs on `emulate`.
+    addProjectConfiguration(tree, '@proj/other', {
+      name: '@proj/other',
+      root: 'packages/other',
+      targets: { dev: { executor: 'nx:run-commands', options: {} } },
+    });
+    seedConnectedWebsite(tree, [...CLIENT_GEN_TARGETS], true, [
+      { projects: [API_PROJECT], target: 'dev' },
+      { projects: ['@proj/other'], target: 'dev' },
+      { target: 'dev' },
+      ...CLIENT_GEN_TARGETS,
+    ]);
+
+    await migration(tree);
+
+    expect(
+      readProjectConfiguration(tree, '@proj/website').targets.emulate.dependsOn,
+    ).toEqual([
+      { projects: [API_PROJECT], target: 'emulate' },
+      ...CLIENT_GEN_TARGETS,
+    ]);
+  });
+
+  it('should report the client generation it cannot name', async () => {
+    await withoutEmulateTarget(tree);
+    // An API whose metadata lost its `apiName`, so the names its connection
+    // used cannot be derived. The edge still goes on, and what could not be
+    // identified is reported rather than guessed at.
+    const api = readProjectConfiguration(tree, API_PROJECT);
+    delete (api.metadata as { apiName?: string }).apiName;
+    updateProjectConfiguration(tree, API_PROJECT, api);
+    addProjectConfiguration(tree, '@proj/website', {
+      name: '@proj/website',
+      root: 'packages/website',
+      metadata: { generator: 'ts#react-website' } as unknown as never,
+      targets: {
+        dev: {
+          executor: 'nx:run-commands',
+          continuous: true,
+          dependsOn: [
+            { projects: [API_PROJECT], target: 'dev' },
+            ...CLIENT_GEN_TARGETS,
+          ],
+          options: { command: 'vite --mode local-dev', cwd: '{projectRoot}' },
+        },
+        emulate: {
+          executor: 'nx:run-commands',
+          continuous: true,
+          options: { command: 'vite', cwd: '{projectRoot}' },
+        },
+      },
+    });
+
+    const { nextSteps } = await migration(tree);
+
+    expect(
+      readProjectConfiguration(tree, '@proj/website').targets.emulate.dependsOn,
+    ).toEqual([{ projects: [API_PROJECT], target: 'emulate' }]);
+    expect(nextSteps).toHaveLength(1);
+    expect(nextSteps[0]).toContain('@proj/website');
+    expect(nextSteps[0]).toContain('generate:test-api-client');
+    expect(nextSteps[0]).toContain(`no 'apiName'`);
   });
 
   it('should treat an edge that forwards arguments as a different edge', async () => {
