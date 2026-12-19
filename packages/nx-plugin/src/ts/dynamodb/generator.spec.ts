@@ -435,6 +435,40 @@ describe('ts#dynamodb generator', () => {
       );
     });
 
+    it('should import only what each module format uses', async () => {
+      // A CommonJS workspace renders the `__dirname` branch, so a `dirname`
+      // import would sit unused — and every generated workspace's
+      // `tsconfig.base.json` sets `noUnusedLocals`, which makes that a TS6133
+      // in the user's own `common/scripts` compile.
+      tree.write(
+        'package.json',
+        JSON.stringify({ name: '@proj/source', type: 'commonjs' }),
+      );
+
+      await tsDynamoDBGenerator(tree, defaultOptions);
+
+      const contributor = tree.read(CONTRIBUTOR, 'utf-8');
+      expect(contributor).toContain("import { join } from 'path';");
+      // `__dirname` contains the substring, so the import line is what to read.
+      expect(contributor).not.toContain('import { join, dirname }');
+      expect(contributor).not.toContain('fileURLToPath');
+      expect(contributor).toContain('const scriptDir = __dirname;');
+      // And the relative imports carry no extension in this format.
+      expect(contributor).toContain(`from '../../dynamodb/table'`);
+      expect(contributor).not.toContain(`from '../../dynamodb/table.js'`);
+    });
+
+    it('should resolve its own directory from the module URL in an ESM workspace', async () => {
+      await tsDynamoDBGenerator(tree, defaultOptions);
+
+      const contributor = tree.read(CONTRIBUTOR, 'utf-8');
+      expect(contributor).toContain("import { join, dirname } from 'path';");
+      expect(contributor).toContain(
+        'const scriptDir = dirname(fileURLToPath(import.meta.url));',
+      );
+      expect(contributor).not.toContain('__dirname');
+    });
+
     it('should vend the emulator contract the contributor imports', async () => {
       await tsDynamoDBGenerator(tree, defaultOptions);
 
