@@ -441,6 +441,25 @@ describe('vended dynamodb emulator contributor', () => {
     ]);
   });
 
+  it('should create a table with no indexes at all', async () => {
+    // A user who edits every GSI out of `config.json` reaches the one shape no
+    // other case produces. The key has to be absent rather than an empty
+    // array, which DynamoDB rejects.
+    writeConfig([]);
+    const service = fakeDynamoDB();
+
+    await run(service);
+
+    const [{ input }] = of(service.sent, 'CreateTable');
+    expect(input).not.toHaveProperty('GlobalSecondaryIndexes');
+    expect(input.AttributeDefinitions).toEqual([
+      { AttributeName: 'pk', AttributeType: 'S' },
+      { AttributeName: 'sk', AttributeType: 'S' },
+    ]);
+    expect(indexesOf(service)).toEqual([]);
+    expect(service.tables.get(TABLE)?.TableStatus).toBe('ACTIVE');
+  });
+
   it('should publish the table name under the dynamodb namespace', async () => {
     const emulatorContext = await run(fakeDynamoDB());
 
