@@ -134,8 +134,14 @@ const CREATE_LOCAL_TABLE = joinPathFragments(
  * Line endings normalised, so a working copy checked out with
  * `core.autocrlf=true` is recognised as the file it is rather than reported as
  * edited.
+ *
+ * Interpolated rather than used directly so that a `null` read — which the
+ * caller's invariant rules out, but only by argument — compares unequal and is
+ * reported rather than throwing a TypeError part-way through a migration. A
+ * `?? ''` here would do the same at the cost of a branch no test can reach.
  */
-const normalised = (content: string): string => content.replace(/\r\n/g, '\n');
+const normalised = (content: string): string =>
+  `${content}`.replace(/\r\n/g, '\n');
 
 /**
  * Whether this is still the copy a release vended, whatever the workspace's own
