@@ -2,6 +2,7 @@
  * Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
  * SPDX-License-Identifier: Apache-2.0
  */
+import { isDeepStrictEqual } from 'node:util';
 import {
   getProjects,
   type MigrationReturnObject,
@@ -81,10 +82,11 @@ const DEPENDENCIES = declareDependencies()({
  * generator throws on, so the two cannot drift: a project this says nothing
  * about is one `addEmulateTarget` will accept.
  *
- * A project with no `serve` target at all is reported separately from one whose
- * `serve` another executor runs, since telling a user their `serve` is on the
- * wrong executor when they have no `serve` sends them looking for something
- * that is not there.
+ * Three cases, reported separately because each sends the user somewhere
+ * different: no `serve` target at all, a `serve` with no executor recorded —
+ * which is a target spelled with `command` alone, and Nx infers
+ * `nx:run-commands` for it, so saying it is on the wrong executor would name
+ * the very executor Nx uses — and a `serve` some third executor runs.
  */
 const serveBlocker = (
   serve: TargetConfiguration | undefined,
@@ -92,7 +94,10 @@ const serveBlocker = (
   if (!serve) {
     return `it has no 'serve' target`;
   }
-  if (!serve.executor || !SERVE_EXECUTORS.includes(serve.executor)) {
+  if (!serve.executor) {
+    return `its 'serve' target records no executor, so this migration cannot tell that ${SERVE_EXECUTORS[0]} would run the command`;
+  }
+  if (!SERVE_EXECUTORS.includes(serve.executor)) {
     return `its 'serve' target is not run by ${SERVE_EXECUTORS.join(' or ')}`;
   }
   return emulateTargetBlocker(serve);
@@ -117,15 +122,17 @@ const dependencyProjects = (
 
 /**
  * Whether this `emulate` dependency is the mirror of that `dev` one: the same
- * plain target name, or the same projects with `emulate` in place of `dev`.
- * Projects are compared as a list whichever way each side spells them, so the
- * bare-string form and the one-element array form match.
+ * plain target name, or the same projects and `params` with `emulate` in place
+ * of `dev`. Projects are compared as a list whichever way each side spells
+ * them, so the bare-string form and the one-element array form match, and
+ * `params` is compared the way `targetDependencyEquals` compares it — an edge
+ * that forwards arguments is not the mirror of one that ignores them.
  */
 const mirrors = (emulate: TargetDependency, dev: TargetDependency): boolean => {
   if (typeof emulate === 'string' || typeof dev === 'string') {
     return emulate === dev;
   }
-  if (emulate.target !== EMULATE_TARGET) {
+  if (emulate.target !== EMULATE_TARGET || emulate.params !== dev.params) {
     return false;
   }
   const named = dependencyProjects(dev);
@@ -137,9 +144,21 @@ const mirrors = (emulate: TargetDependency, dev: TargetDependency): boolean => {
 };
 
 /**
+ * Whether `emulate` already carries this `dev` entry: either its mirror, or the
+ * entry itself copied across unchanged. `add-react-website-emulate-target`
+ * renames only the entries whose target is `dev`, so anything else on a
+ * website's `dev` — a `{ projects: [...], target: 'build' }` a user added —
+ * reaches `emulate` as it stands and still counts as carried over.
+ */
+const carriedOver = (
+  emulate: readonly TargetDependency[],
+  dev: TargetDependency,
+): boolean =>
+  emulate.some((entry) => mirrors(entry, dev) || isDeepStrictEqual(entry, dev));
+
+/**
  * Where the mirror of `dev.dependsOn[devIndex]` belongs in `emulate.dependsOn`:
- * after the mirrors of every earlier `dev` entry that `emulate` already
- * carries.
+ * after every earlier `dev` entry that `emulate` already carries.
  *
  * Appending would not do. `add-react-website-emulate-target` carries a
  * website's plain target names over to `emulate` and leaves out the project
@@ -156,7 +175,7 @@ const mirrorIndex = (
 ): number => {
   let index = 0;
   for (const earlier of dev.slice(0, devIndex)) {
-    if (emulate.some((entry) => mirrors(entry, earlier))) {
+    if (carriedOver(emulate, earlier)) {
       index += 1;
     }
   }
@@ -169,14 +188,27 @@ const mirrorIndex = (
  * starts the API's too — the edge `connection` writes when both targets exist
  * at generation time.
  *
- * This is what makes the migration safe in any order against
- * `add-react-website-emulate-target`, which adds a website's `emulate` target
- * and mirrors `dev`'s edges onto it. That migration leaves out any project
- * that has no `emulate` target yet, so a website migrated before this one is
- * left with no edge to its Python API. Running it the other way round, the
- * website migration finds the target this one added and writes the edge
- * itself, and this pass then finds it already there. Either way the edge lands
- * where `mirrorIndex` puts it, which is where the connection generator puts it.
+ * `add-react-website-emulate-target` is what adds a website's `emulate` target,
+ * and it mirrors `dev`'s edges onto it — but it leaves out any edge naming a
+ * project that has no `emulate` target yet, silently, so a website it has
+ * already run on names no Python API. This pass is what repairs that, and two
+ * cohorts need it:
+ *
+ * - A workspace **already on v1.15.0 or later**, which is where that migration
+ *   shipped (`21339bb09` is an ancestor of the v1.15.0, v1.15.1 and v1.16.0
+ *   tags). `nx migrate` gates a migration on `installed < version`, so that
+ *   workspace never runs it again and this pass is the only thing that will
+ *   ever add the edge. That is the larger cohort, not the tie case below.
+ * - A workspace on an **earlier** version, which runs both. The website
+ *   migration is stamped 1.15.0 and this one carries the pending release, and
+ *   `nx migrate` sorts ascending by version, so the website migration goes
+ *   first and this pass finds the edge missing. Were the two ever to share a
+ *   version, commit order would decide and the website migration was committed
+ *   first, so it still goes first; and in the reverse order it would find the
+ *   target this migration added and write the edge itself.
+ *
+ * Either way the edge lands where `mirrorIndex` puts it, which is where the
+ * connection generator puts it.
  *
  * Only an edge naming projects that *all* now have a continuous `emulate`
  * target is mirrored, matching both the connection generator and the website
