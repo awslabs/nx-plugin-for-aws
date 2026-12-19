@@ -417,7 +417,10 @@ describe('add-py-api-emulate-target migration', () => {
       readProjectConfiguration(tree, API_PROJECT).targets.emulate,
     ).toBeUndefined();
     expect(nextSteps).toHaveLength(1);
-    expect(nextSteps[0]).toContain('@nxlv/python:run-commands');
+    // Not "is not run by @nxlv/python:run-commands", which would name the very
+    // executor Nx infers for a target spelled with `command` alone.
+    expect(nextSteps[0]).toContain('records no executor');
+    expect(nextSteps[0]).not.toContain('is not run by');
   });
 
   it('should report a project whose serve target is gone', async () => {
@@ -603,6 +606,57 @@ describe('add-py-api-emulate-target migration', () => {
     ).toEqual([{ projects: [API_PROJECT], target: 'emulate' }]);
   });
 
+  it('should treat an edge that forwards arguments as a different edge', async () => {
+    await withoutEmulateTarget(tree);
+    // `params` decides whether a dependency forwards the caller's arguments,
+    // so an `emulate` edge that ignores them is not the mirror of a `dev` edge
+    // that forwards them, and the mirror is still added.
+    seedConnectedWebsite(
+      tree,
+      [{ projects: [API_PROJECT], target: 'emulate' }, ...CLIENT_GEN_TARGETS],
+      true,
+      [
+        { projects: [API_PROJECT], target: 'dev', params: 'forward' },
+        ...CLIENT_GEN_TARGETS,
+      ],
+    );
+
+    await migration(tree);
+
+    expect(
+      readProjectConfiguration(tree, '@proj/website').targets.emulate.dependsOn,
+    ).toEqual([
+      { projects: [API_PROJECT], target: 'emulate', params: 'forward' },
+      { projects: [API_PROJECT], target: 'emulate' },
+      ...CLIENT_GEN_TARGETS,
+    ]);
+  });
+
+  it('should count an earlier entry copied across unchanged when placing the edge', async () => {
+    await withoutEmulateTarget(tree);
+    // The website migration renames only the entries whose target is `dev`, so
+    // a dependency on another project's `build` reaches `emulate` as it
+    // stands. It still occupies a position, so the edge after it lands second.
+    seedConnectedWebsite(
+      tree,
+      [{ projects: ['@proj/other-api'], target: 'build' }],
+      true,
+      [
+        { projects: ['@proj/other-api'], target: 'build' },
+        { projects: [API_PROJECT], target: 'dev' },
+      ],
+    );
+
+    await migration(tree);
+
+    expect(
+      readProjectConfiguration(tree, '@proj/website').targets.emulate.dependsOn,
+    ).toEqual([
+      { projects: ['@proj/other-api'], target: 'build' },
+      { projects: [API_PROJECT], target: 'emulate' },
+    ]);
+  });
+
   it('should leave a connected project with no emulate target of its own alone', async () => {
     await withoutEmulateTarget(tree);
     // A website the website migration skipped — its vite config had diverged,
@@ -708,17 +762,13 @@ describe('add-py-api-emulate-target migration', () => {
     ).toEqual(CLIENT_GEN_TARGETS);
   });
 
-  // The two migrations tie on run order if they are ever squashed into one
-  // commit, and the one that runs first decides whether the website's
-  // `emulate` names this API: the website migration leaves out a project with
-  // no `emulate` target yet, and this one backfills the edge afterwards. The
-  // property to hold is that the workspace ends up the same either way.
-  // The two migrations tie on run order if they are ever squashed into one
-  // commit, and the one that runs first decides whether the website's
-  // `emulate` names this API: the website migration leaves out a project with
-  // no `emulate` target yet, and this one backfills the edge afterwards. The
-  // property to hold is that the workspace ends up the same either way, and
-  // the same as a fresh generate.
+  // The website migration runs first — it shipped in v1.15.0 and this one
+  // carries the pending release, and `nx migrate` sorts ascending by version —
+  // and it leaves out a project with no `emulate` target yet, which this one
+  // backfills afterwards. Were the two ever to share a version the order would
+  // fall to commit order, so both orders are run here. The property to hold is
+  // that the workspace ends up the same either way, and the same as a fresh
+  // generate.
   it('should reach the same workspace whichever order the website migration runs in', async () => {
     const websiteMigration = await importMigration(
       'add-react-website-emulate-target',
