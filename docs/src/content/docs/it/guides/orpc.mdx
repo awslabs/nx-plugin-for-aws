@@ -1,0 +1,330 @@
+---
+title: API oRPC
+description: Genera un'API oRPC type-safe
+generator: ts#api
+when:
+  framework: [orpc]
+  infra: [rest-lambda, http-lambda]
+---
+
+import { FileTree, CardGrid, Tabs, TabItem } from '@astrojs/starlight/components';
+import Astro from '@astrojs/react';
+import ConnectionCard from '@components/connection-card.astro';
+import Link from '@components/link.astro';
+import RunGenerator from '@components/run-generator.astro';
+import GeneratorParameters from '@components/generator-parameters.astro';
+import NxCommands from '@components/nx-commands.astro';
+import Infrastructure from '@components/infrastructure.astro';
+import Snippet from '@components/snippet.astro';
+import OptionFilter from '@components/option-filter.astro';
+import InstallCommand from '@components/install-command.astro';
+import { TS_VERSIONS } from '../../../../../../packages/nx-plugin/src/utils/versions';
+import ArchitectureDiagram from '@components/architecture-diagram.astro';
+
+[oRPC](https://orpc.dev/) fornisce API type-safe end-to-end per TypeScript con generazione integrata di specifiche OpenAPI e adattatori standard Fetch/AWS Lambda. Il generatore di API TypeScript crea un backend oRPC con validazione Zod, osservabilità AWS Lambda Powertools e infrastruttura CDK o Terraform per distribuirlo dietro API Gateway e AWS Lambda.
+
+:::caution[Workspace ESM Richiesti]
+I pacchetti `@orpc/*` sono distribuiti esclusivamente come moduli ES (`"type": "module"`), quindi il generatore oRPC **richiede un workspace ESM** e rifiuta i workspace CommonJS. I nuovi workspace creati con `@aws/nx-plugin` utilizzano ESM per impostazione predefinita; i workspace CommonJS legacy (`node16`) devono migrare a ESM (`"type": "module"` nel `package.json` radice) prima di generare un'API oRPC, oppure utilizzare `framework: trpc`.
+:::
+
+## Utilizzo
+
+### Generare un'API oRPC
+
+<RunGenerator generator="ts#api" requiredParameters={{ framework: 'orpc' }} />
+
+### Opzioni
+
+<GeneratorParameters generator="ts#api" />
+
+:::tip[Pattern di Integrazione]
+L'opzione `integrationPattern` è impostata di default su `isolated`, creando una funzione Lambda per procedura in modo che i permessi IAM e lo scaling possano essere personalizzati per operazione. Scegli `shared` se preferisci un singolo handler Lambda che serve tutte le procedure.
+:::
+
+## Output del Generatore
+
+Il generatore crea una libreria TypeScript in `<directory>/<api-name>`:
+
+<FileTree>
+
+- **\<api-name>/**
+  - package.json Project manifest and dependencies
+  - project.json Project configuration and build/bundle targets
+  - rolldown.config.ts Bundle configuration for AWS Lambda
+  - tsconfig.json / tsconfig.lib.json / tsconfig.spec.json TypeScript configuration
+  - src/
+    - index.ts Package entrypoint exporting `AppRouter`, schemas, and typed client helpers
+    - init.ts oRPC context (`os.$context<Context>()`) and `publicProcedure` middleware chain
+    - router.ts Main router registering all API procedures
+    - handler.ts AWS Lambda entrypoint (`@orpc/server/aws-lambda` for REST API, `@orpc/server/fetch` for HTTP API)
+    - local-server.ts Local HTTP development server (`node:http` adapter)
+    - openapi.ts OpenAPI 3.1 document generator using `@orpc/openapi` and `@orpc/zod/zod4`
+    - client/
+      - index.ts Type-safe oRPC client factory (`RPCLink`, `createORPCClient`, AWS SigV4 signing support)
+    - middleware/
+      - index.ts Context interface combining Lambda event/context and Powertools plugins
+      - logger.ts Powertools Logger middleware
+      - metrics.ts Powertools Metrics middleware (per-request instance and cold-start capture)
+      - tracer.ts Powertools Tracer middleware
+      - error.ts Error logging/metrics middleware
+    - procedures/
+      - echo.ts Example `echo` procedure
+    - schema/
+      - index.ts Re-exports all Zod schemas
+      - echo.ts Input and output Zod schemas for `echo`
+
+</FileTree>
+
+### Infrastruttura
+
+A seconda del tuo `iac` selezionato, il generatore crea costrutti CDK riutilizzabili o moduli Terraform in `packages/common`:
+
+<Infrastructure>
+<Fragment slot="cdk">
+<FileTree>
+  - packages/common/constructs
+    - src/
+      - app/
+        - apis/
+          - \<api-name>.ts CDK construct for deploying your oRPC API
+      - core/
+        - api/
+          - rest-api.ts / http-api.ts API Gateway construct
+          - utils.ts Shared API construct utilities
+          - orpc-utils.ts Metadata extraction utilities for oRPC routers
+</FileTree>
+</Fragment>
+<Fragment slot="terraform">
+<FileTree>
+  - packages/common/terraform
+    - src/
+      - app/
+        - apis/
+          - \<api-name>/
+            - \<api-name>.tf Terraform module for deploying your oRPC API
+      - core/
+        - api/
+          - rest-api/ or http-api/ Core API Gateway module
+</FileTree>
+</Fragment>
+</Infrastructure>
+
+#### Architettura
+
+<ArchitectureDiagram options={{ infra: 'rest-lambda' }} />
+
+<OptionFilter when={{ infra: 'rest-lambda' }} description="REST API streaming Lambda adapter">
+Quando `infra` è `rest-lambda`, `src/handler.ts` utilizza `RPCHandler` da `@orpc/server/aws-lambda` avvolto in `awslambda.streamifyResponse` con un normalizzatore di eventi esplicito da REST v1 a v2 (`normalizeRestEventToV2`). Le route API Gateway REST API utilizzano `ResponseTransferMode.STREAM`, supportando sia chiamate RPC regolari che risposte streaming server-sent.
+</OptionFilter>
+
+<OptionFilter when={{ infra: 'http-lambda' }} description="HTTP API buffered Fetch Lambda adapter">
+Quando `infra` è `http-lambda`, `src/handler.ts` utilizza `RPCHandler` da `@orpc/server/fetch` avvolto in un adattatore Lambda Fetch `Request`/`Response` bufferizzato per API Gateway HTTP API v2.
+</OptionFilter>
+
+## Sviluppare la tua API oRPC
+
+### Schemi e Procedure
+
+Gli schemi utilizzano [Zod](https://zod.dev/) in `src/schema/`, e le procedure sono costruite da `publicProcedure` in `src/init.ts`:
+
+```ts
+import { publicProcedure } from '../init.js';
+import { EchoInputSchema, EchoOutputSchema } from '../schema/index.js';
+
+export const echo = publicProcedure
+  .input(EchoInputSchema)
+  .output(EchoOutputSchema)
+  .handler(({ input }) => ({
+    message: input.message,
+  }));
+```
+
+Registra ogni procedura in `src/router.ts`:
+
+```ts
+import { echo } from './procedures/echo.js';
+
+export const appRouter = {
+  echo,
+};
+
+export type AppRouter = typeof appRouter;
+```
+
+`RPCHandler` serve le procedure tramite il percorso del router (ad esempio `/echo` o `/users/list`), corrispondente alle route API Gateway derivate dall'infrastruttura generata. Impostare `.route({ method: 'GET' })` aggiorna il metodo API Gateway a `GET` (assicurati che il tuo `RPCLink` sia configurato con un `method` corrispondente).
+
+### Specifica OpenAPI
+
+Il file `src/openapi.ts` generato esporta `generateOpenApiSpec(serverUrl?)` costruito con `OpenAPIGenerator` (`@orpc/openapi`) e `ZodToJsonSchemaConverter` (`@orpc/zod/zod4`):
+
+```ts
+import { generateOpenApiSpec } from './openapi.js';
+
+const spec = await generateOpenApiSpec('https://my-api.example.com');
+```
+
+## Personalizzare la tua API oRPC
+
+### Errori
+
+Lancia `ORPCError` da `@orpc/server` per restituire errori strutturati ai client:
+
+```ts
+import { ORPCError } from '@orpc/server';
+
+throw new ORPCError('NOT_FOUND', {
+  message: 'The requested resource could not be found',
+});
+```
+
+### Logging, Metriche e Tracing
+
+`publicProcedure` inietta AWS Lambda Powertools `logger`, `metrics` e `tracer` nel `context`:
+
+```ts
+export const echo = publicProcedure
+  .input(EchoInputSchema)
+  .output(EchoOutputSchema)
+  .handler(async ({ input, context }) => {
+    context.logger.info('Handling echo request', { message: input.message });
+    context.metrics.addMetric('EchoCalls', 'Count', 1);
+    return { message: input.message };
+  });
+```
+
+<OptionFilter when={{ auth: 'iam', infra: ['rest-lambda', 'http-lambda'] }} description="Custom identity middleware for IAM-authenticated APIs">
+### Estrarre l'Identità del Chiamante (IAM)
+
+<Tabs syncKey="http-rest">
+<TabItem label="REST API" _filter={{ infra: 'rest-lambda' }}>
+```ts
+import { ORPCError, os } from '@orpc/server';
+import type { APIGatewayProxyEvent } from 'aws-lambda';
+
+export interface IIdentityContext {
+  event?: APIGatewayProxyEvent;
+  identity?: {
+    sub: string;
+  };
+}
+
+export const withIdentity = os.$context<IIdentityContext>().middleware(
+  async ({ context, next }) => {
+    const provider =
+      context.event?.requestContext?.identity?.cognitoAuthenticationProvider;
+    const sub = provider?.split(':').at(-1);
+    if (!sub) {
+      throw new ORPCError('FORBIDDEN', {
+        message: 'Unable to determine calling user',
+      });
+    }
+    return next({ context: { identity: { sub } } });
+  },
+);
+```
+</TabItem>
+<TabItem label="HTTP API" _filter={{ infra: 'http-lambda' }}>
+```ts
+import { ORPCError, os } from '@orpc/server';
+import type { APIGatewayProxyEventV2WithIAMAuthorizer } from 'aws-lambda';
+
+export interface IIdentityContext {
+  event?: APIGatewayProxyEventV2WithIAMAuthorizer;
+  identity?: {
+    identityId: string;
+  };
+}
+
+export const withIdentity = os.$context<IIdentityContext>().middleware(
+  async ({ context, next }) => {
+    const identityId =
+      context.event?.requestContext?.authorizer?.iam?.cognitoIdentity?.amr?.[0];
+    if (!identityId) {
+      throw new ORPCError('FORBIDDEN', {
+        message: 'Unable to determine calling user',
+      });
+    }
+    return next({ context: { identity: { identityId } } });
+  },
+);
+```
+</TabItem>
+</Tabs>
+</OptionFilter>
+
+## Distribuire la tua API oRPC
+
+<Infrastructure>
+<Fragment slot="cdk">
+```ts
+import { MyApi } from '@my-scope/common-constructs';
+
+const api = new MyApi(this, 'MyApi', {
+  integrations: MyApi.defaultIntegrations(this).build(),
+});
+```
+
+<Snippet name="api/cors-configuration-cdk-note" />
+</Fragment>
+<Fragment slot="terraform">
+```hcl
+module "asset_bucket" {
+  source = "../../common/terraform/src/core/asset-bucket"
+}
+
+module "my_api" {
+  source = "../../common/terraform/src/app/apis/my-api"
+
+  asset_bucket_name = module.asset_bucket.bucket_name
+}
+```
+
+<Snippet name="api/cors-configuration-terraform-note" />
+</Fragment>
+</Infrastructure>
+
+### Target Bundle
+
+<Snippet name="ts-bundle" />
+
+## Server oRPC Locale
+
+Avvia il server di sviluppo locale con:
+
+<NxCommands commands={['serve my-api']} />
+
+Il punto di ingresso è `src/local-server.ts`, che si ricarica automaticamente mentre modifichi procedure o schemi.
+
+### Esecuzione con AWS Emulator
+
+`serve` si aspetta che tutto ciò a cui la tua API si connette sia distribuito, perché l'API legge la sua <Link path="guides/runtime-config">configurazione runtime</Link> da AWS AppConfig. Il target `emulate` esegue lo stesso server con [AWS Emulator](https://docs.aws.amazon.com/emulator/latest/userguide/what-is-service.html) sulla tua macchina invece, quindi non c'è nulla da distribuire prima:
+
+<NxCommands commands={['emulate my-api']} />
+
+Avvia l'emulatore (o si collega a uno già in esecuzione), crea l'applicazione AppConfig che la tua API legge ed esegue il comando `serve` sopra con `LOCAL_DEV` non impostato, quindi la tua API segue lo stesso percorso di codice che segue quando è distribuita. L'emulatore deve essere installato — vedi la guida <Link path="guides/aws-emulator">AWS Emulator</Link> per questo, e per cosa l'emulatore non fa.
+
+## Invocare la tua API oRPC
+
+Utilizza la factory client esportata in `src/client/index.ts` da un altro pacchetto TypeScript o backend:
+
+```ts
+import { createMyApiClient } from '@my-scope/my-api';
+
+const client = createMyApiClient({ url: 'https://my-api-url.example.com/' });
+
+const result = await client.echo({ message: 'Hello world!' });
+```
+
+Se stai chiamando la tua API da un sito web React, utilizza il <Link path="guides/connection/react-orpc">generatore `connection`</Link> per configurare `@orpc/tanstack-query` e il suo peer `@tanstack/query-core`.
+
+## Connessioni
+
+<CardGrid>
+  <ConnectionCard
+    title="React to oRPC"
+    description="Call an oRPC API from a React website"
+    href={`/nx-plugin-for-aws/${Astro.currentLocale || 'en'}/guides/connection/react-orpc`}
+    source="react"
+    target="orpc"
+  />
+</CardGrid>

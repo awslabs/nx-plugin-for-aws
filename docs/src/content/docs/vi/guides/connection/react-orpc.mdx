@@ -1,0 +1,101 @@
+---
+title: React đến oRPC
+description: Kết nối một trang web React với một API oRPC
+when:
+  sourceType: ts#react-website
+  targetType: ts#orpc-api
+---
+import { FileTree } from '@astrojs/starlight/components';
+import Link from '@components/link.astro';
+import RunGenerator from '@components/run-generator.astro';
+import GeneratorParameters from '@components/generator-parameters.astro';
+
+Nx Plugin for AWS cung cấp một trình tạo kết nối để tích hợp <Link path="guides/orpc">oRPC API</Link> của bạn với một trang web React. Nó cấu hình một `RPCLink` oRPC, `@orpc/tanstack-query`, ký SigV4 cho xác thực IAM, chèn bearer token Cognito cho xác thực Cognito, và proxy máy chủ phát triển cục bộ.
+
+Trang web cũng khai báo `@tanstack/query-core`. `@orpc/tanstack-query` yêu cầu nó như một peer dependency thay vì phụ thuộc vào nó, vì vậy trang web phải khai báo nó để import có thể được giải quyết.
+
+## Cách sử dụng
+
+### Chạy Trình tạo
+
+<RunGenerator generator="connection" />
+
+### Tùy chọn
+
+<GeneratorParameters generator="connection" />
+
+## Đầu ra của Trình tạo
+
+<FileTree>
+
+- src
+  - components
+    - \<ApiName>ClientProvider.tsx Thiết lập `RPCLink`, `createORPCClient`, và `createTanstackQueryUtils`
+    - QueryClientProvider.tsx TanStack React Query client provider
+  - hooks
+    - useSigV4.tsx SigV4 fetch wrapper hook (chỉ xác thực IAM)
+    - use\<ApiName>.tsx Xuất `use<ApiName>` (TanStack Query utils) và `use<ApiName>Client` (vanilla oRPC client)
+
+</FileTree>
+
+## Sử dụng Code được Tạo
+
+### Sử dụng TanStack Query Utils (`use<ApiName>`)
+
+`use<ApiName>` trả về các tiện ích `@orpc/tanstack-query` cho queries và mutations:
+
+```tsx
+import { useQuery, useMutation } from '@tanstack/react-query';
+import { useMyApi } from './hooks/useMyApi';
+
+function MyComponent() {
+  const orpc = useMyApi();
+
+  const { data, isLoading, error } = useQuery(
+    orpc.echo.queryOptions({ input: { message: 'Hello!' } }),
+  );
+
+  const mutation = useMutation(orpc.echo.mutationOptions());
+
+  if (isLoading) return <div>Loading...</div>;
+  if (error) return <div>Error: {error.message}</div>;
+
+  return (
+    <div>
+      <p>{data?.message}</p>
+      <button onClick={() => mutation.mutate({ message: 'Updated!' })}>
+        Call Echo
+      </button>
+    </div>
+  );
+}
+```
+
+### Sử dụng Vanilla Client (`use<ApiName>Client`)
+
+`use<ApiName>Client` trả về instance `RouterClient<AppRouter>` được định kiểu cho các lời gọi mệnh lệnh:
+
+```tsx
+import { useMyApiClient } from './hooks/useMyApi';
+
+function MyComponent() {
+  const client = useMyApiClient();
+
+  const handleClick = async () => {
+    const response = await client.echo({ message: 'Hello from client!' });
+    console.log(response.message);
+  };
+
+  return <button onClick={handleClick}>Call API</button>;
+}
+```
+
+### Xác thực Tùy chỉnh
+
+Nếu oRPC API của bạn sử dụng xác thực `Custom` (Lambda Authorizer), hãy cập nhật callback `headers` trong `<ApiName>ClientProvider.tsx` (được đánh dấu bằng `// TODO: Add headers required by your custom authorizer`) để cung cấp token hoặc API key headers của bạn.
+
+## Thông tin Thêm
+
+- [oRPC Client Documentation](https://orpc.dev/docs/client/client-side)
+- [oRPC TanStack Query Integration](https://orpc.dev/docs/integrations/tanstack-query)
+- [TanStack Query Documentation](https://tanstack.com/query/v5)
