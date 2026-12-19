@@ -56,8 +56,8 @@ import { kebabCase, toClassName } from '../../utils/names.js';
 import { getNpmScope } from '../../utils/npm-scope.js';
 import {
   addArtifactDependencyToTargets,
-  addComponentDevTarget,
   addComponentGeneratorMetadata,
+  addComponentTargetToProjectTarget,
   addDependencyToTargetIfNotPresent,
   getGeneratorInfo,
   type NxGeneratorInfo,
@@ -504,7 +504,7 @@ export const tsAgentGenerator = async (
   };
 
   // Aggregate `<agent>-dev` under the project-level `dev` target.
-  addComponentDevTarget(agentTargets, `${agentTargetPrefix}-dev`);
+  addComponentTargetToProjectTarget(agentTargets, `${agentTargetPrefix}-dev`);
 
   updateProjectConfiguration(tree, project.name, {
     ...project,
