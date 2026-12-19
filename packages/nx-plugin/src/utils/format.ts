@@ -409,6 +409,37 @@ function formatWithBiome(
 }
 
 /**
+ * One string formatted the way the workspace's own Biome config formats a file
+ * at `path`, without writing anything.
+ *
+ * For recognising a file the generators vended: a migration that compares a
+ * frozen copy of what a release shipped against what a workspace holds has to
+ * compare the two in the same shape, and `formatFilesInSubtree` renders with the
+ * workspace's config, not with the one the frozen copy was taken at. A
+ * workspace that sets its own `lineWidth`, `quoteStyle` or `indentWidth` holds
+ * an untouched file whose bytes differ from the frozen copy at the vended
+ * settings.
+ *
+ * Returns the content unchanged when Biome cannot format it, so a caller
+ * comparing the two decides on bytes it really has rather than on a silent
+ * failure.
+ */
+export function formatContent(
+  tree: Tree,
+  path: string,
+  content: string,
+): string {
+  try {
+    const biome = new Biome();
+    const { projectKey } = biome.openProject();
+    biome.applyConfiguration(projectKey, readBiomeConfig(tree));
+    return biome.formatContent(projectKey, content, { filePath: path }).content;
+  } catch {
+    return content;
+  }
+}
+
+/**
  * Read the ruff config for a file, by walking from its directory up to the
  * workspace root looking for `.ruff.toml`, `ruff.toml`, or a `pyproject.toml`
  * with a `[tool.ruff]` section — the same files, in the same order, that ruff

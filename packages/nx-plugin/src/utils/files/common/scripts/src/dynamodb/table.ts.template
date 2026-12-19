@@ -88,28 +88,43 @@ const keySchemaFor = (gsi: GlobalSecondaryIndexConfig) => [
     : []),
 ];
 
-/** The index names the table has now, whatever state each is in. */
-const indexNames = async (
+/** The index names the table has now, with the state each is in. */
+const indexStates = async (
   tblClient: DynamoDBClient,
   tblName: string,
-): Promise<Set<string>> => {
+): Promise<Map<string, string | undefined>> => {
   const { Table } = await tblClient.send(
     new DescribeTableCommand({ TableName: tblName }),
     { abortSignal: timeoutSignal() },
   );
-  return new Set(
+  return new Map(
     (Table?.GlobalSecondaryIndexes ?? []).map(
-      (g: GlobalSecondaryIndexDescription) => g.IndexName ?? '',
+      (g: GlobalSecondaryIndexDescription) => [g.IndexName ?? '', g.IndexStatus],
     ),
   );
 };
 
 /**
+ * Whether the index is on its way to, or already in, the state that was wanted.
+ * An index another process is still creating reports `CREATING`, and one it is
+ * still deleting reports `DELETING` — both are the outcome this process wanted,
+ * so neither is a reason to fail the target.
+ */
+const reachedWantedState = (
+  states: Map<string, string | undefined>,
+  indexName: string,
+  wanted: 'present' | 'absent',
+): boolean =>
+  wanted === 'present'
+    ? states.has(indexName) && states.get(indexName) !== IndexStatus.DELETING
+    : !states.has(indexName) || states.get(indexName) === IndexStatus.DELETING;
+
+/**
  * Makes one index change, accepting an outcome another process reached first.
  * Two processes converging on the same table want the same indexes, so one
  * whose UpdateTable is refused has nothing left to do — but only once the
- * index really is in the state it asked for. Returns whether it made the
- * change itself.
+ * index really is heading for the state it asked for. Returns whether it made
+ * the change itself.
  *
  * Either way it waits for the table to be ready before returning, because only
  * one index change at a time is allowed: the next one in the caller's loop
@@ -126,8 +141,15 @@ const changeIndex = async (
   try {
     await change();
   } catch (e) {
-    const present = (await indexNames(tblClient, tblName)).has(indexName);
-    if (present !== (wanted === 'present')) throw e;
+    // The read-back only decides whether to swallow `e`. If it fails too, `e`
+    // is still the error that says what went wrong, so it is the one thrown.
+    let states: Map<string, string | undefined>;
+    try {
+      states = await indexStates(tblClient, tblName);
+    } catch {
+      throw e;
+    }
+    if (!reachedWantedState(states, indexName, wanted)) throw e;
     made = false;
   }
   await waitForTableActive(tblClient, tblName);
@@ -150,7 +172,12 @@ export const ensureTable = async (
   tblClient: DynamoDBClient,
   tblName: string,
   gsIs: GlobalSecondaryIndexConfig[],
+  logPrefix = '',
 ): Promise<boolean> => {
+  // Several projects' `emulate` targets run at once and their output
+  // interleaves, so each line says which project it came from. Empty for
+  // `create-local-table`, where one project runs the script.
+  const log = (line: string) => console.log(`${logPrefix}${line}`);
   const gsiAttributeDefinitions = gsIs.flatMap(attributeDefinitionsFor);
   const attributeDefinitions = [
     { AttributeName: 'pk', AttributeType: ScalarAttributeType.S },
@@ -184,9 +211,9 @@ export const ensureTable = async (
         }),
         { abortSignal: timeoutSignal() },
       );
-      console.log(`Created table: ${tblName}`);
+      log(`Created table: ${tblName}`);
       for (const gsi of globalSecondaryIndexes) {
-        console.log(`Created GSI: ${gsi.IndexName}`);
+        log(`Created GSI: ${gsi.IndexName}`);
       }
       // Whatever runs next — the project's server, or the `dev` target's own
       // code — writes to this table straight away, so it has to be usable
@@ -232,7 +259,7 @@ export const ensureTable = async (
                 { abortSignal: timeoutSignal() },
               ),
           );
-          if (deleted) console.log(`Deleted GSI: ${indexName}`);
+          if (deleted) log(`Deleted GSI: ${indexName}`);
         }
 
         for (const gsi of gsIs) {
@@ -260,7 +287,7 @@ export const ensureTable = async (
                 { abortSignal: timeoutSignal() },
               ),
           );
-          if (created) console.log(`Created GSI: ${gsi.indexName}`);
+          if (created) log(`Created GSI: ${gsi.indexName}`);
         }
         return false;
       }

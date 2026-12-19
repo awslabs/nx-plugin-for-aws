@@ -18,7 +18,7 @@ import {
   resetCatalogSupportCache,
 } from '../../../utils/dependencies.js';
 import { DEFAULT_GLOBAL_SECONDARY_INDEXES } from '../../../utils/dynamodb-config.js';
-import { formatFilesInSubtree } from '../../../utils/format.js';
+import { formatContent, formatFilesInSubtree } from '../../../utils/format.js';
 import { ensureSharedScriptsProject } from '../../../utils/shared-scripts.js';
 import { createTreeUsingTsSolutionSetup } from '../../../utils/test.js';
 import migration from './migration.js';
@@ -218,12 +218,12 @@ describe('add-ts-dynamodb-emulator-contributor migration', () => {
   it('should seed the bytes v1.16.0 vended', async () => {
     await seedTable(tree);
 
-    // What the migration recognises as the untouched vended copy. If the
-    // fixture's formatted rendering and the migration's frozen literal ever
-    // part company, the migration silently stops recognising anything, so this
-    // pins the two together.
+    // What the migration recognises as the untouched vended copy: the frozen
+    // template put through this workspace's own formatter, which is what
+    // generation did. If the two ever part company the migration silently
+    // stops recognising anything, so this pins them together.
     expect(tree.read(CREATE_LOCAL_TABLE, 'utf-8')).toBe(
-      SHIPPED_CREATE_LOCAL_TABLE,
+      formatContent(tree, CREATE_LOCAL_TABLE, SHIPPED_CREATE_LOCAL_TABLE),
     );
   });
 
@@ -243,6 +243,41 @@ describe('add-ts-dynamodb-emulator-contributor migration', () => {
     );
     expect(migrated).not.toContain('const ensureTable = async');
     expect(migrated).not.toContain('CreateTableCommand');
+  });
+
+  it('should recognise the vended copy under a non-default biome config', async () => {
+    // `formatFilesInSubtree` renders with the workspace's own config, so a
+    // wider `lineWidth` gives an untouched file different bytes from the frozen
+    // literal — 177 lines against 200, differing from the first wrapped
+    // signature on. Telling this user they had edited it would be false.
+    tree.write(
+      'biome.json',
+      JSON.stringify({
+        formatter: { indentStyle: 'space', indentWidth: 4, lineWidth: 120 },
+        javascript: { formatter: { quoteStyle: 'double' } },
+      }),
+    );
+    await seedTable(tree);
+    const asVended = tree.read(CREATE_LOCAL_TABLE, 'utf-8');
+    // The seed really is a different rendering from the vended 80-column one,
+    // or this would prove nothing.
+    const atDefaults = createTreeUsingTsSolutionSetup();
+    expect(asVended).not.toBe(
+      formatContent(atDefaults, CREATE_LOCAL_TABLE, SHIPPED_CREATE_LOCAL_TABLE),
+    );
+
+    const { nextSteps } = await migration(tree);
+
+    expect(nextSteps).toEqual([]);
+    // Double quotes here, because that is what this workspace's config asks
+    // for — which is also why the migration's own check cannot be quoted.
+    expect(tree.read(CREATE_LOCAL_TABLE, 'utf-8')).toContain(
+      'from "./table.js"',
+    );
+
+    // And it stays recognised, so a second run is still a no-op.
+    const second = await migration(tree);
+    expect(second.nextSteps).toEqual([]);
   });
 
   it('should leave a create-local-table the user edited and report it', async () => {
@@ -324,7 +359,7 @@ describe('add-ts-dynamodb-emulator-contributor migration', () => {
     expect(tree.exists(CONTRIBUTORS)).toBe(false);
     // Nothing was migrated, so the shared script is left as it is too.
     expect(tree.read(CREATE_LOCAL_TABLE, 'utf-8')).toBe(
-      SHIPPED_CREATE_LOCAL_TABLE,
+      formatContent(tree, CREATE_LOCAL_TABLE, SHIPPED_CREATE_LOCAL_TABLE),
     );
   });
 
@@ -425,8 +460,7 @@ describe('add-ts-dynamodb-emulator-contributor migration', () => {
     expect(nextSteps).toEqual([
       `${CONFIG} no longer holds the runtimeConfigKey, localDev.tableName and tableConfig.globalSecondaryIndexes the AWS Emulator contributor reads, so the contributor that creates @proj/my-table's table could not be added. Restore those three values and re-run the ts#dynamodb generator for it if you want to run a connected project against AWS Emulator.`,
     ]);
-    // Nothing half-written: no contributor, and no scripts package created for
-    // one that is never added.
+    // Nothing half-written: the contributors directory gains nothing.
     expect(tree.exists(CONTRIBUTOR)).toBe(false);
   });
 
