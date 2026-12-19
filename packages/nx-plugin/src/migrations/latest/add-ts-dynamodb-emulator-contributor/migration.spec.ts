@@ -13,11 +13,16 @@ import {
 } from '@nx/devkit';
 import { tsDynamoDBGenerator } from '../../../ts/dynamodb/generator.js';
 import { resolveContainers } from '../../../utils/containers.js';
+import {
+  addDependenciesToPackageJson,
+  resetCatalogSupportCache,
+} from '../../../utils/dependencies.js';
 import { DEFAULT_GLOBAL_SECONDARY_INDEXES } from '../../../utils/dynamodb-config.js';
 import { formatFilesInSubtree } from '../../../utils/format.js';
 import { ensureSharedScriptsProject } from '../../../utils/shared-scripts.js';
 import { createTreeUsingTsSolutionSetup } from '../../../utils/test.js';
 import migration from './migration.js';
+import { SHIPPED_CREATE_LOCAL_TABLE } from './shipped-create-local-table.js';
 
 vi.mock('../../../utils/containers', () => ({
   resolveContainers: vi.fn(),
@@ -57,7 +62,16 @@ interface TableOptions {
   root?: string;
   generator?: string | null;
   config?: object | null;
+  /**
+   * Whether the workspace's package manager has catalogs. A pnpm workspace
+   * records the range in `pnpm-workspace.yaml` and writes `catalog:` into the
+   * manifest; npm and yarn classic write the range itself.
+   */
+  catalogs?: boolean;
 }
+
+/** The range v1.16.0 vended, so the migration's own add is a real upgrade. */
+const V1_16_0_DYNAMODB_CLIENT = '3.1189.0';
 
 /**
  * A DynamoDB project as v1.16.0 left one: the project, its `config.json`, and
@@ -73,6 +87,7 @@ const seedTable = async (
     name = 'my-table',
     root = `packages/${name}`,
     generator = 'ts#dynamodb',
+    catalogs = true,
     config = {
       runtimeConfigKey: 'MyTable',
       localDev: {
@@ -87,6 +102,23 @@ const seedTable = async (
       },
     },
   } = options;
+
+  // The documented opt-out, which is how a workspace that keeps direct ranges
+  // is configured — rather than removing a package-manager marker, which the
+  // launcher's own user agent overrides anyway.
+  if (!catalogs) {
+    tree.write(
+      'aws-nx-plugin.config.mts',
+      [
+        "import { AwsNxPluginConfig } from '@aws/nx-plugin';",
+        '',
+        'export default {',
+        '  packageManager: { catalogs: false },',
+        '} satisfies AwsNxPluginConfig;',
+        '',
+      ].join('\n'),
+    );
+  }
 
   addProjectConfiguration(tree, `@proj/${name}`, {
     name: `@proj/${name}`,
@@ -125,14 +157,17 @@ const seedTable = async (
     'packages/common/scripts/src/dynamodb',
     {},
   );
-  const scriptsPackageJson = readJson(tree, SCRIPTS_PACKAGE_JSON);
-  writeJson(tree, SCRIPTS_PACKAGE_JSON, {
-    ...scriptsPackageJson,
-    dependencies: {
-      ...scriptsPackageJson.dependencies,
-      '@aws-sdk/client-dynamodb': 'catalog:',
-    },
-  });
+  // Through the plugin's own helper, which writes the manifest reference and
+  // the workspace catalog entry together. A hand-written `catalog:` with no
+  // catalog entry is a state no real workspace is in, and devkit throws
+  // resolving it as soon as the migration adds the dependency again — which is
+  // what failed `Unit Tests (shard 2/10)` on the first head of this PR.
+  addDependenciesToPackageJson(
+    tree,
+    { '@aws-sdk/client-dynamodb': V1_16_0_DYNAMODB_CLIENT },
+    {},
+    SCRIPTS_PACKAGE_JSON,
+  );
   await formatFilesInSubtree(tree);
 };
 
@@ -180,16 +215,66 @@ describe('add-ts-dynamodb-emulator-contributor migration', () => {
     );
   });
 
-  it('should leave the release s own create-local-table alone', async () => {
+  it('should seed the bytes v1.16.0 vended', async () => {
     await seedTable(tree);
-    const asVended = tree.read(CREATE_LOCAL_TABLE, 'utf-8');
-    // The file this release vended is self-contained, so it keeps working
-    // beside the `table.ts` the migration adds.
-    expect(asVended).toContain('const ensureTable = async');
 
-    await migration(tree);
+    // What the migration recognises as the untouched vended copy. If the
+    // fixture's formatted rendering and the migration's frozen literal ever
+    // part company, the migration silently stops recognising anything, so this
+    // pins the two together.
+    expect(tree.read(CREATE_LOCAL_TABLE, 'utf-8')).toBe(
+      SHIPPED_CREATE_LOCAL_TABLE,
+    );
+  });
 
-    expect(tree.read(CREATE_LOCAL_TABLE, 'utf-8')).toBe(asVended);
+  it('should bring the release s create-local-table to the generated form', async () => {
+    await seedTable(tree);
+    expect(tree.read(CREATE_LOCAL_TABLE, 'utf-8')).toContain(
+      'const ensureTable = async',
+    );
+
+    const { nextSteps } = await migration(tree);
+
+    expect(nextSteps).toEqual([]);
+    const migrated = tree.read(CREATE_LOCAL_TABLE, 'utf-8');
+    // The table logic now lives in the module the contributor shares with it.
+    expect(migrated).toContain(
+      "import { ensureTable, readDynamoDBConfig } from './table.js'",
+    );
+    expect(migrated).not.toContain('const ensureTable = async');
+    expect(migrated).not.toContain('CreateTableCommand');
+  });
+
+  it('should leave a create-local-table the user edited and report it', async () => {
+    await seedTable(tree);
+    const edited = `${tree.read(CREATE_LOCAL_TABLE, 'utf-8')}\n// my own retry tuning\n`;
+    tree.write(CREATE_LOCAL_TABLE, edited);
+
+    const { nextSteps } = await migration(tree);
+
+    expect(tree.read(CREATE_LOCAL_TABLE, 'utf-8')).toBe(edited);
+    expect(nextSteps).toEqual([
+      `${CREATE_LOCAL_TABLE} has changed since it was generated, so it was left as it is. Today's version reads its table shape through ./table.ts, which the AWS Emulator contributor shares with it; reconcile your copy with that file if you want the two to stay in step.`,
+    ]);
+    // The contributor still arrives: the two are independent.
+    expect(tree.exists(CONTRIBUTOR)).toBe(true);
+  });
+
+  it('should recognise a copy checked out with CRLF line endings', async () => {
+    await seedTable(tree);
+    tree.write(
+      CREATE_LOCAL_TABLE,
+      (tree.read(CREATE_LOCAL_TABLE, 'utf-8') ?? '').replace(/\n/g, '\r\n'),
+    );
+
+    const { nextSteps } = await migration(tree);
+
+    // Not "has changed since it was generated": a Windows checkout holds the
+    // same file, and reporting it would be a false claim.
+    expect(nextSteps).toEqual([]);
+    expect(tree.read(CREATE_LOCAL_TABLE, 'utf-8')).toContain(
+      "from './table.js'",
+    );
   });
 
   it('should be idempotent', async () => {
@@ -237,6 +322,50 @@ describe('add-ts-dynamodb-emulator-contributor migration', () => {
     expect(nextSteps).toEqual([]);
     expect(tree.exists(CONTRIBUTOR)).toBe(false);
     expect(tree.exists(CONTRIBUTORS)).toBe(false);
+    // Nothing was migrated, so the shared script is left as it is too.
+    expect(tree.read(CREATE_LOCAL_TABLE, 'utf-8')).toBe(
+      SHIPPED_CREATE_LOCAL_TABLE,
+    );
+  });
+
+  it('should work on a workspace whose package manager has no catalogs', async () => {
+    // A workspace that has opted out keeps the range in the manifest, so the
+    // dependency the migration adds is compared as a plain version rather than
+    // resolved through a catalog.
+    await seedTable(tree, { catalogs: false });
+
+    const { nextSteps } = await migration(tree);
+
+    expect(nextSteps).toEqual([]);
+    expect(tree.exists(CONTRIBUTOR)).toBe(true);
+    const dependencies = readJson(tree, SCRIPTS_PACKAGE_JSON).dependencies;
+    expect(dependencies['@aws-sdk/client-dynamodb']).not.toBe('catalog:');
+    expect(dependencies['@aws-sdk/client-dynamodb']).toMatch(/^\d/);
+  });
+
+  /**
+   * `catalogsEnabled` reads `supportsCatalogs`, which caches per tree root and
+   * package manager, so the opt-out above must not leak into the next test.
+   */
+  afterEach(() => {
+    resetCatalogSupportCache();
+  });
+
+  it('should record the version in the catalog on a pnpm workspace', async () => {
+    await seedTable(tree);
+
+    await migration(tree);
+
+    // The reference and the catalog entry move together; a reference with no
+    // entry is what devkit refuses to resolve.
+    expect(
+      readJson(tree, SCRIPTS_PACKAGE_JSON).dependencies[
+        '@aws-sdk/client-dynamodb'
+      ],
+    ).toBe('catalog:');
+    expect(tree.read('pnpm-workspace.yaml', 'utf-8')).toContain(
+      '@aws-sdk/client-dynamodb',
+    );
   });
 
   it('should do nothing in a workspace with no dynamodb project', async () => {
@@ -301,6 +430,20 @@ describe('add-ts-dynamodb-emulator-contributor migration', () => {
     expect(tree.exists(CONTRIBUTOR)).toBe(false);
   });
 
+  it('should report a config.json that is not valid JSON', async () => {
+    await seedTable(tree);
+    tree.write(CONFIG, '{ "runtimeConfigKey": ');
+
+    const { nextSteps } = await migration(tree);
+
+    // The contributor would parse it at run time, so a file that cannot be
+    // parsed is reported here rather than vended against.
+    expect(nextSteps).toEqual([
+      `${CONFIG} no longer holds the runtimeConfigKey, localDev.tableName and tableConfig.globalSecondaryIndexes the AWS Emulator contributor reads, so the contributor that creates @proj/my-table's table could not be added. Restore those three values and re-run the ts#dynamodb generator for it if you want to run a connected project against AWS Emulator.`,
+    ]);
+    expect(tree.exists(CONTRIBUTOR)).toBe(false);
+  });
+
   it('should carry the user s own index list to the emulated table', async () => {
     // The index list is the user's, per the guide's "Adding/Removing Global
     // Secondary Indexes" step, and the contributor reads it at run time rather
@@ -320,7 +463,7 @@ describe('add-ts-dynamodb-emulator-contributor migration', () => {
     await migration(tree);
 
     expect(tree.read(CONTRIBUTOR, 'utf-8')).toContain(
-      'readDynamoDBConfig(join(scriptDir, CONFIG_PATH))',
+      'readDynamoDBConfig(configPath)',
     );
     expect(readJson(tree, CONFIG).tableConfig.globalSecondaryIndexes).toEqual([
       { indexName: 'gsi3pk-gsi3sk-index', partitionKey: 'gsi3pk' },
@@ -345,7 +488,7 @@ describe('add-ts-dynamodb-emulator-contributor migration', () => {
       return fresh;
     };
 
-    it.each([CONTRIBUTOR, TABLE_MODULE])(
+    it.each([CONTRIBUTOR, TABLE_MODULE, CREATE_LOCAL_TABLE])(
       'should leave %s byte-identical to a generated one',
       async (file) => {
         const fresh = await generateTable();
