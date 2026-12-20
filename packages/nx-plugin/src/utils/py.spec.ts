@@ -541,6 +541,31 @@ describe('addDependenciesToPyProjectToml', () => {
 
     expect(updatedToml.project.dependencies).toHaveLength(4);
   });
+
+  it('should preserve unparseable dependency lines without throwing', () => {
+    tree.write(
+      'test-project/pyproject.toml',
+      stringify({
+        project: {
+          name: 'test-project',
+          version: '0.1.0',
+          dependencies: ['boto3===1.44.23', 'fastapi>=0.100.0'],
+        },
+      }),
+    );
+
+    addDependenciesToPyProjectToml(tree, 'test-project', declaration, [
+      'fastapi',
+    ]);
+
+    const updatedToml = parse(
+      tree.read('test-project/pyproject.toml', 'utf-8'),
+    ) as UVPyprojectToml;
+
+    expect(updatedToml.project.dependencies).toHaveLength(2);
+    expect(updatedToml.project.dependencies[0]).toBe('boto3===1.44.23');
+    expect(updatedToml.project.dependencies[1]).toMatch(/^fastapi==/);
+  });
 });
 
 describe('addWorkspaceDependencyToPyProject', () => {
@@ -667,6 +692,54 @@ describe('addWorkspaceDependencyToPyProject', () => {
     addWorkspaceDependencyToPyProject(tree, dependent, dependency);
 
     expect(readToml().project.dependencies).toEqual([existing]);
+  });
+
+  it('should preserve an unparseable dependency line without throwing', () => {
+    const dependency = writeDependency(
+      'scope.my_lib',
+      'scope-my-lib',
+      'packages/my_lib',
+    );
+    tree.write(
+      'packages/consumer/pyproject.toml',
+      stringify({
+        project: {
+          name: 'scope-consumer',
+          version: '0.1.0',
+          dependencies: ['boto3===1.44.23'],
+        },
+      } as UVPyprojectToml),
+    );
+
+    addWorkspaceDependencyToPyProject(tree, dependent, dependency);
+
+    expect(readToml().project.dependencies).toEqual([
+      'boto3===1.44.23',
+      'scope-my-lib',
+    ]);
+  });
+
+  it('should not treat a non-ProjectName URL dependency as a duplicate match', () => {
+    const dependency = writeDependency(
+      'scope.my_lib',
+      'scope-my-lib',
+      'packages/my_lib',
+    );
+    const urlDep = 'scope-my-lib @ file:///tmp/my_lib';
+    tree.write(
+      'packages/consumer/pyproject.toml',
+      stringify({
+        project: {
+          name: 'scope-consumer',
+          version: '0.1.0',
+          dependencies: [urlDep],
+        },
+      } as UVPyprojectToml),
+    );
+
+    addWorkspaceDependencyToPyProject(tree, dependent, dependency);
+
+    expect(readToml().project.dependencies).toEqual([urlDep, 'scope-my-lib']);
   });
 });
 

@@ -14,11 +14,21 @@ import type { UVPyprojectToml } from './nxlv-python.js';
 import { readToml, updateToml } from './toml.js';
 import { type IPyDepVersion, PY_VERSIONS, withPyVersions } from './versions.js';
 
+// Tolerant wrapper around parsePipRequirementsLine, which returns null for
+// blank/comment lines and throws on lines it cannot parse (e.g. `===`).
+const tryParseRequirement = (dep: string) => {
+  try {
+    return parsePipRequirementsLine(dep);
+  } catch {
+    return undefined;
+  }
+};
+
 // Dedup key that normalizes names and extras per PEP 503 while distinguishing
 // bare packages from the same package with extras (e.g. `foo` vs `foo[bar]`),
 // so adding a bare dep doesn't drop a previously-added variant with extras.
 const depKey = (dep: string): string => {
-  const parsed = parsePipRequirementsLine(dep);
+  const parsed = tryParseRequirement(dep);
   if (parsed?.type !== 'ProjectName') {
     return dep;
   }
@@ -190,7 +200,7 @@ export const addWorkspaceDependencyToPyProject = (
     const deps = toml.project?.dependencies ?? [];
     if (
       !deps.some((d) => {
-        const parsed = parsePipRequirementsLine(d);
+        const parsed = tryParseRequirement(d);
         return (
           parsed?.type === 'ProjectName' &&
           normalizeDistributionName(parsed.name) === distributionName
