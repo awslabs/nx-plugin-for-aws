@@ -201,6 +201,14 @@ export const addWorkspaceDependencyToPyProject = (
     if (
       !deps.some((d) => {
         const parsed = tryParseRequirement(d);
+        if (parsed === undefined) {
+          // Match exact names with specifiers the parser rejects, such as ===.
+          return (
+            d === distributionName ||
+            d.startsWith(`${distributionName}>=`) ||
+            d.startsWith(`${distributionName}==`)
+          );
+        }
         return (
           parsed?.type === 'ProjectName' &&
           normalizeDistributionName(parsed.name) === distributionName

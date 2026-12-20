@@ -670,6 +670,7 @@ describe('addWorkspaceDependencyToPyProject', () => {
     'scope_my_lib',
     'Scope.My.Lib>=0.1.0',
     'scope-my-lib~=0.1',
+    'scope-my-lib===0.1.0',
     'scope-my-lib >=0.1.0',
     'scope-my-lib[extra]',
   ])('should not duplicate an existing dependency matching %s', (existing) => {
