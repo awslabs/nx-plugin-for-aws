@@ -32,9 +32,13 @@ import {
  * the kebab case a file name needs. The scope is stripped first because
  * `kebabCase` would fold it into the name — `@proj/my-table` becomes
  * `proj-my-table` — so every contributor file would carry the scope.
+ *
+ * Both naming conventions carry that scope: a TypeScript project is
+ * `@<scope>/<name>` and a Python one is `<scope>.<module_name>`, so each
+ * language's prefix is dropped and the file is named after the table.
  */
 const projectNameKebabCase = (project: ProjectConfiguration): string =>
-  kebabCase(project.name.replace(/^@[^/]*\//, ''));
+  kebabCase(project.name.replace(/^(@[^/]*\/|[^.]*\.)/, ''));
 
 /**
  * Vends the emulator contributor that creates this DynamoDB project's table in
