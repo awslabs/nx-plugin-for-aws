@@ -121,6 +121,30 @@ describe('PY_VERSION_HOLDS', () => {
     expect(notes[0].note).toContain('Lift when');
   });
 
+  it('holds both strands-agents pins at the pinned version when a newer one is available', () => {
+    const proposed: Record<string, string> = {
+      ...PY_VERSIONS,
+      'strands-agents': '==999.0.0',
+      'strands-agents[a2a]': '==999.0.0',
+    };
+
+    const notes = holdPinnedVersions(PY_VERSION_HOLDS, PY_VERSIONS, proposed);
+
+    // Both keys are held: holdPinnedVersions matches on the pin name, and the
+    // a2a extra is a separate key the a2a protocol vends on its own.
+    expect(proposed).toEqual(PY_VERSIONS);
+    expect(notes.map(({ name }) => name)).toEqual([
+      'strands-agents',
+      'strands-agents[a2a]',
+    ]);
+    for (const note of notes) {
+      expect(note.note).toContain(
+        `held at ${PY_VERSIONS['strands-agents']} (==999.0.0 available)`,
+      );
+      expect(note.note).toContain('Lift when');
+    }
+  });
+
   it('gives every hold a pinned package, a reason and a lift condition', () => {
     for (const { name, reason, liftWhen } of PY_VERSION_HOLDS) {
       expect(PY_VERSIONS[name]).toMatch(/^==/);
