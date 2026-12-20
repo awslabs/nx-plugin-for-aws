@@ -307,6 +307,40 @@ describe('addDependenciesToPyProjectToml', () => {
     );
   });
 
+  it('should replace existing dependencies that differ only by PEP 503 normalization', () => {
+    const initialToml = {
+      project: {
+        name: 'test-project',
+        version: '0.1.0',
+        dependencies: [
+          'FastAPI>=0.100.0',
+          'aws_lambda_powertools>=2.0.0',
+          'AWS.Lambda.Powertools[Tracer]>=2.0.0',
+        ],
+      },
+    };
+    tree.write('test-project/pyproject.toml', stringify(initialToml));
+
+    addDependenciesToPyProjectToml(tree, 'test-project', declaration, [
+      'fastapi',
+      'aws-lambda-powertools',
+      'aws-lambda-powertools[tracer]',
+    ]);
+
+    const updatedToml = parse(
+      tree.read('test-project/pyproject.toml', 'utf-8'),
+    ) as UVPyprojectToml;
+
+    expect(updatedToml.project.dependencies).toHaveLength(3);
+    expect(updatedToml.project.dependencies[0]).toMatch(/^fastapi==/);
+    expect(updatedToml.project.dependencies[1]).toMatch(
+      /^aws-lambda-powertools==/,
+    );
+    expect(updatedToml.project.dependencies[2]).toMatch(
+      /^aws-lambda-powertools\[tracer\]==/,
+    );
+  });
+
   it('should handle multiple dependencies with some replacements', () => {
     // Setup: Create pyproject.toml with mixed existing dependencies
     const initialToml = {
@@ -605,6 +639,34 @@ describe('addWorkspaceDependencyToPyProject', () => {
 
     const toml = readToml();
     expect(toml.project.dependencies).toEqual(['scope-my-lib']);
+  });
+
+  it.each([
+    'scope_my_lib',
+    'Scope.My.Lib>=0.1.0',
+    'scope-my-lib~=0.1',
+    'scope-my-lib >=0.1.0',
+    'scope-my-lib[extra]',
+  ])('should not duplicate an existing dependency matching %s', (existing) => {
+    const dependency = writeDependency(
+      'scope.my_lib',
+      'scope-my-lib',
+      'packages/my_lib',
+    );
+    tree.write(
+      'packages/consumer/pyproject.toml',
+      stringify({
+        project: {
+          name: 'scope-consumer',
+          version: '0.1.0',
+          dependencies: [existing],
+        },
+      } as UVPyprojectToml),
+    );
+
+    addWorkspaceDependencyToPyProject(tree, dependent, dependency);
+
+    expect(readToml().project.dependencies).toEqual([existing]);
   });
 });
 
