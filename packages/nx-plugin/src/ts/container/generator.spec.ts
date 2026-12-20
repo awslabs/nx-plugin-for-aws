@@ -6,7 +6,9 @@ import {
   addProjectConfiguration,
   logger,
   readJson,
+  readProjectConfiguration,
   type Tree,
+  updateProjectConfiguration,
   writeJson,
 } from '@nx/devkit';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -509,8 +511,17 @@ describe('ts#container generator', () => {
       tree
         .listChanges()
         .map((change) => change.path)
-        .filter((path) => path.startsWith('packages/common/')),
+        .filter(
+          (path) =>
+            path.startsWith('packages/common/constructs/') ||
+            path.startsWith('packages/common/terraform/'),
+        ),
     ).toEqual([]);
+    // The emulator scripts the `emulate` target runs are not infrastructure,
+    // and are vended whatever the infra option says.
+    expect(tree.exists('packages/common/scripts/src/emulator/emulate.ts')).toBe(
+      true,
+    );
   });
 
   it('should add the infrastructure when infra=none is re-run with infra=ecs', async () => {
@@ -629,5 +640,114 @@ describe('ts#container generator', () => {
     };
     expect(rootDependencies).toHaveProperty('tsx');
     expect(rootDependencies).toHaveProperty('rolldown');
+  });
+
+  describe('emulate targets', () => {
+    const WRAPPED =
+      'tsx ../../packages/common/scripts/src/emulator/emulate.ts tsx --watch ./src/container/index.ts';
+
+    /** The project's targets, as the generator wrote them to project.json. */
+    const targets = () => readProject(tree).targets;
+
+    it.each<[string, Partial<TsContainerGeneratorSchema>]>([
+      ['ecs', {}],
+      ['infra none', { infra: 'none' }],
+    ])(
+      "should wrap the service's serve command, leaving LOCAL_DEV unset (%s)",
+      async (_, options) => {
+        await run(options);
+
+        const emulate = targets()['container-emulate'];
+        expect(emulate.executor).toBe('nx:run-commands');
+        expect(emulate.continuous).toBe(true);
+        expect(emulate.options.commands).toEqual([WRAPPED]);
+        expect(emulate.options.cwd).toBe('{projectRoot}');
+        // `<name>-serve` is the container's local-dev target and sets
+        // LOCAL_DEV itself. Under the emulator the vended clients have to take
+        // their deployed branch instead, so the port carries over and the
+        // variable does not.
+        expect(emulate.options.env).toEqual({
+          PORT: targets()['container-serve'].options.env.PORT,
+        });
+        // The serve target keeps it: that is still how `dev` runs the service.
+        expect(targets()['container-serve'].options.env.LOCAL_DEV).toBe('true');
+      },
+    );
+
+    it('should aggregate the component emulate target under the project emulate', async () => {
+      await run();
+
+      expect(targets()['emulate']).toEqual({
+        continuous: true,
+        dependsOn: ['container-emulate'],
+      });
+    });
+
+    it('should vend the emulator scripts the target runs, with no infrastructure', async () => {
+      await run({ infra: 'none' });
+
+      expect(
+        tree.exists('packages/common/scripts/src/emulator/emulate.ts'),
+      ).toBe(true);
+    });
+
+    it('should append a second service rather than replace the first', async () => {
+      await run({ name: 'alpha' });
+      await run({ name: 'beta' });
+
+      const projectTargets = targets();
+      expect(projectTargets['alpha-emulate'].options.commands).toEqual([
+        'tsx ../../packages/common/scripts/src/emulator/emulate.ts tsx --watch ./src/alpha/index.ts',
+      ]);
+      expect(projectTargets['beta-emulate'].options.commands).toEqual([
+        'tsx ../../packages/common/scripts/src/emulator/emulate.ts tsx --watch ./src/beta/index.ts',
+      ]);
+      expect(projectTargets['emulate'].dependsOn).toEqual([
+        'alpha-emulate',
+        'beta-emulate',
+      ]);
+      // Each service keeps its own port, so both can run at once.
+      expect(projectTargets['alpha-emulate'].options.env.PORT).not.toBe(
+        projectTargets['beta-emulate'].options.env.PORT,
+      );
+    });
+
+    it('should keep an emulate dependency another generator added when re-run', async () => {
+      await run();
+      // What `connection/local-dev.ts` adds to an `emulate` target: another
+      // project's own `emulate`, so the two start together.
+      const project = readProjectConfiguration(tree, 'test-project');
+      project.targets['container-emulate'].dependsOn = [
+        { projects: ['@proj/other'], target: 'emulate' },
+      ];
+      updateProjectConfiguration(tree, 'test-project', project);
+
+      await run();
+
+      expect(targets()['container-emulate'].dependsOn).toEqual([
+        { projects: ['@proj/other'], target: 'emulate' },
+      ]);
+    });
+
+    // A connection generator's edge to a local data store goes on
+    // `<name>-serve`, and the `emulate` target must not inherit it: with
+    // LOCAL_DEV unset the vended clients read the emulator rather than that
+    // store. The strip itself is covered where a serve target carrying such an
+    // edge can be seeded — `utils/container-constructs/container-emulate.spec.ts`
+    // and the backfill migration's spec. This generator rewrites
+    // `<name>-serve` wholesale on every run, so the edge is gone before the
+    // emulate target is derived either way.
+    it('should leave the emulate target no dependencies of its own', async () => {
+      await run();
+
+      expect(targets()['container-emulate'].dependsOn).toBeUndefined();
+    });
+
+    it('should keep the targets sorted', async () => {
+      await run();
+
+      const names = Object.keys(targets());
+      expect(names).toEqual([...names].sort());
+    });
   });
 });
