@@ -329,6 +329,41 @@ describe('licenseSyncGenerator', () => {
     expect(tree.read('test.py', 'utf-8')).toBe(`# New Header\nx = 1`);
   });
 
+  it.each([
+    {
+      ext: 'md',
+      format: { blockStart: '<!--', blockEnd: '-->' },
+      content: `<!-->\n# Title\n`,
+      expected: `<!--\nNew Header\n-->\n# Title\n`,
+    },
+    {
+      ext: 'fs',
+      format: { lineStart: '// ' },
+      content: `(*)\nlet x = 1\n`,
+      expected: `// New Header\nlet x = 1\n`,
+    },
+  ])(
+    'should keep the content of a $ext file after a block comment whose start and end overlap',
+    async ({ ext, format, content, expected }) => {
+      await addLicenseConfig({
+        header: {
+          content: {
+            lines: ['New Header'],
+          },
+          format: {
+            [`**/*.${ext}`]: format,
+          },
+        },
+      });
+
+      tree.write(`test.${ext}`, content);
+
+      await licenseSyncGenerator(tree);
+
+      expect(tree.read(`test.${ext}`, 'utf-8')).toBe(expected);
+    },
+  );
+
   describe('shouldReplace', () => {
     // Written as source since updateAwsNxPluginConfig serialises to JSON, which would drop the function
     const addLicenseConfigWithShouldReplace = (
@@ -348,6 +383,7 @@ describe('licenseSyncGenerator', () => {
         format: {
           '**/*.ts': { lineStart: '// ' },
           '**/*.{py,sh}': { lineStart: '# ' },
+          '**/*.js': { blockStart: '/**', lineStart: ' * ', blockEnd: ' */' },
         },
         shouldReplace: ${shouldReplace},
       },
@@ -370,6 +406,18 @@ describe('licenseSyncGenerator', () => {
         file: 'test.ts',
         content: `/**\n * Some docs\n */\nconst x = 1;\n`,
         expected: `// Copyright Test Inc.\n\n/**\n * Some docs\n */\nconst x = 1;\n`,
+      },
+      {
+        description: 'comments with a block comment header',
+        file: 'test.js',
+        content: `/**\n * Some docs\n */\nconst x = 1;\n`,
+        expected: `/**\n * Copyright Test Inc.\n */\n\n/**\n * Some docs\n */\nconst x = 1;\n`,
+      },
+      {
+        description: 'comments with CRLF line endings',
+        file: 'test.ts',
+        content: `// Some docs\r\nconst x = 1;\r\n`,
+        expected: `// Copyright Test Inc.\n\r\n// Some docs\r\nconst x = 1;\r\n`,
       },
       {
         description: 'comments after a hashbang',
@@ -466,6 +514,17 @@ describe('licenseSyncGenerator', () => {
         expect(tree.read('test.ts', 'utf-8')).toBe(expected);
       },
     );
+
+    it('should name the file and config when it throws', async () => {
+      addLicenseConfigWithShouldReplace(
+        `() => { throw new Error('some problem'); }`,
+      );
+      tree.write('test.ts', `// Some docs\nconst x = 1;`);
+
+      await expect(licenseSyncGenerator(tree)).rejects.toThrow(
+        'The license header shouldReplace function threw an error for test.ts. Please check shouldReplace in aws-nx-plugin.config.mts: some problem',
+      );
+    });
 
     it('should not be called for files without an existing comment', async () => {
       addLicenseConfigWithShouldReplace(
