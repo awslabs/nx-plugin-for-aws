@@ -127,6 +127,22 @@ curl http://localhost:<port>/health
 
 The server also has a sample route that you replace with your own routes. `GET /echo?message=<x>` returns `{"message":"<x>"}`. The `message` parameter is required and may be at most 1024 characters long. A request without it, or with a longer value, gets status 422.
 
+### Running against the AWS Emulator
+
+The `<name>-serve` target sets `LOCAL_DEV=true`. Once you connect your service to a <Link path="guides/py-dynamodb">DynamoDB table</Link>, the vended client reads that variable and talks to the local DynamoDB container the connection starts, so the code path your deployed service takes is never exercised. The `<name>-emulate` target runs the same server with `LOCAL_DEV` unset, against [AWS Emulator](https://docs.aws.amazon.com/emulator/latest/userguide/what-is-service.html) on your own machine:
+
+<NxCommands commands={['run your-project:container-emulate']} />
+
+It starts the emulator (or attaches to one already running), creates the AWS AppConfig application your <Link path="guides/runtime-config">runtime configuration</Link> lives in, and runs the `<name>-serve` command above against it. Your service then reads its configuration, and the table that configuration names, from the emulator, so it takes the same code path it takes deployed with nothing deployed first.
+
+A <Link path="guides/py-rdb">database</Link> connection is the exception. The emulator serves the Amazon RDS API but runs no database engine, so a service that connects to the cluster its runtime configuration names finds nothing listening there. Run an rdb-connected service with `<name>-serve`, which starts the local database container.
+
+To start every component in the project that has an `emulate` target, use the project-level `emulate` target:
+
+<NxCommands commands={['emulate your-project']} />
+
+The emulator has to be installed first. See the <Link path="guides/aws-emulator">AWS Emulator</Link> guide for that, and for what the emulator does not do.
+
 ## Building and Scanning the Image
 
 The `<name>-docker` target builds an image of your service for the CPU architecture in the `architecture` option, `linux/arm64` or `linux/amd64`. It runs the matching bundle target first, `bundle-arm` or `bundle-x86`, which writes your code and its dependencies for that architecture to `dist/<project root>/bundle-arm` or `dist/<project root>/bundle-x86`. The aggregate `bundle` target depends on it. The `<name>-docker` target then copies that folder, the `Dockerfile` and the `.dockerignore` into `dist/<project root>/docker/<name>`, and builds the image with that folder as the build context (the files the image build can read). It uses the container engine your workspace is set up with, `docker` or [Finch](https://runfinch.com/). The target runs as part of the aggregate `docker` target, which builds every image in the project.

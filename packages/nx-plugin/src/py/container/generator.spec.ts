@@ -657,8 +657,17 @@ describe('py#container generator', () => {
       tree
         .listChanges()
         .map((change) => change.path)
-        .filter((path) => path.startsWith('packages/common/')),
+        .filter(
+          (path) =>
+            path.startsWith('packages/common/constructs/') ||
+            path.startsWith('packages/common/terraform/'),
+        ),
     ).toEqual([]);
+    // The emulator scripts the `emulate` target runs are not infrastructure,
+    // and are vended whatever the infra option says.
+    expect(tree.exists('packages/common/scripts/src/emulator/emulate.ts')).toBe(
+      true,
+    );
   });
 
   it('should record the contract metadata and metric', async () => {
@@ -677,5 +686,154 @@ describe('py#container generator', () => {
       },
     ]);
     expectHasMetricTags(tree, PY_CONTAINER_GENERATOR_INFO.metric);
+  });
+
+  describe('emulate targets', () => {
+    // The project root is `packages/my_proj`, so the vended scripts package is
+    // one level up rather than the two an `apps/<project>` root needs.
+    const EMULATOR_SCRIPT = 'tsx ../common/scripts/src/emulator/emulate.ts';
+    const WRAPPED = `${EMULATOR_SCRIPT} uv run python -m proj_my_proj.container.main`;
+
+    /** The project's targets, as the generator wrote them to project.json. */
+    const targets = () => readProject(tree).targets;
+
+    it.each([['ecs'], ['none']] as const)(
+      "should wrap the service's serve command, leaving LOCAL_DEV unset (infra %s)",
+      async (infra) => {
+        await pyContainerGenerator(tree, {
+          project: PROJECT,
+          infra,
+          iac: 'cdk',
+        });
+
+        const emulate = targets()['container-emulate'];
+        expect(emulate.executor).toBe('nx:run-commands');
+        expect(emulate.continuous).toBe(true);
+        // The command stays in the `commands` array `<name>-serve` spells it
+        // in: a target carrying both keys is one Nx refuses to run.
+        expect(emulate.options.commands).toEqual([WRAPPED]);
+        expect(emulate.options.command).toBeUndefined();
+        expect(emulate.options.cwd).toBe('{projectRoot}');
+        // `<name>-serve` is the container's local-dev target and sets
+        // LOCAL_DEV itself. Under the emulator the vended clients have to take
+        // their deployed branch instead, so the port carries over and the
+        // variable does not.
+        expect(emulate.options.env).toEqual({
+          PORT: targets()['container-serve'].options.env.PORT,
+        });
+        // The serve target keeps it: that is still how `dev` runs the service.
+        expect(targets()['container-serve'].options.env.LOCAL_DEV).toBe('true');
+      },
+    );
+
+    it('should aggregate the component emulate target under the project emulate', async () => {
+      await pyContainerGenerator(tree, { project: PROJECT, iac: 'cdk' });
+
+      expect(targets().emulate).toEqual({
+        continuous: true,
+        dependsOn: ['container-emulate'],
+      });
+    });
+
+    it('should vend the emulator scripts the target runs', async () => {
+      await pyContainerGenerator(tree, { project: PROJECT, iac: 'cdk' });
+
+      expect(
+        tree.exists('packages/common/scripts/src/emulator/emulate.ts'),
+      ).toBe(true);
+    });
+
+    it('should append a second service rather than replace the first', async () => {
+      await pyContainerGenerator(tree, {
+        project: PROJECT,
+        name: 'alpha',
+        iac: 'cdk',
+      });
+      await pyContainerGenerator(tree, {
+        project: PROJECT,
+        name: 'beta',
+        iac: 'cdk',
+      });
+
+      const projectTargets = targets();
+      expect(projectTargets['alpha-emulate'].options.commands).toEqual([
+        `${EMULATOR_SCRIPT} uv run python -m proj_my_proj.alpha.main`,
+      ]);
+      expect(projectTargets['beta-emulate'].options.commands).toEqual([
+        `${EMULATOR_SCRIPT} uv run python -m proj_my_proj.beta.main`,
+      ]);
+      expect(projectTargets.emulate.dependsOn).toEqual([
+        'alpha-emulate',
+        'beta-emulate',
+      ]);
+      // Each service keeps its own port, so both can run at once.
+      expect(projectTargets['alpha-emulate'].options.env.PORT).not.toBe(
+        projectTargets['beta-emulate'].options.env.PORT,
+      );
+    });
+
+    // A Python project can hold a py#api or py#mcp-server as well, each of
+    // which writes a project-level `emulate` that runs a command of its own.
+    // The service's target is aggregated under that runner rather than
+    // replacing it, so `nx emulate <project>` starts both.
+    it('should aggregate under a project emulate that runs a command of its own', async () => {
+      const project = readProject(tree);
+      project.targets.emulate = {
+        executor: '@nxlv/python:run-commands',
+        continuous: true,
+        options: {
+          command: `${EMULATOR_SCRIPT} uv run fastapi dev proj_my_proj/main.py --port 8000`,
+          cwd: '{projectRoot}',
+        },
+      };
+      updateProjectConfiguration(tree, PROJECT, project);
+
+      await pyContainerGenerator(tree, { project: PROJECT, iac: 'cdk' });
+
+      const emulate = targets().emulate;
+      expect(emulate.executor).toBe('@nxlv/python:run-commands');
+      expect(emulate.options.command).toBe(
+        `${EMULATOR_SCRIPT} uv run fastapi dev proj_my_proj/main.py --port 8000`,
+      );
+      expect(emulate.dependsOn).toEqual(['container-emulate']);
+    });
+
+    it('should keep an emulate dependency another generator added when re-run', async () => {
+      await pyContainerGenerator(tree, { project: PROJECT, iac: 'cdk' });
+      // What `connection/local-dev.ts` adds to an `emulate` target: another
+      // project's own `emulate`, so the two start together.
+      const project = readProject(tree);
+      project.targets['container-emulate'].dependsOn = [
+        { projects: ['proj.my_table'], target: 'emulate' },
+      ];
+      updateProjectConfiguration(tree, PROJECT, project);
+
+      await pyContainerGenerator(tree, { project: PROJECT, iac: 'cdk' });
+
+      expect(targets()['container-emulate'].dependsOn).toEqual([
+        { projects: ['proj.my_table'], target: 'emulate' },
+      ]);
+    });
+
+    // A connection generator's edge to a local data store goes on
+    // `<name>-serve`, and the `emulate` target must not inherit it: with
+    // LOCAL_DEV unset the vended clients read the emulator rather than that
+    // store. The strip itself is covered where a serve target carrying such an
+    // edge can be seeded — `utils/container-constructs/container-emulate.spec.ts`
+    // and the backfill migration's spec. This generator rewrites
+    // `<name>-serve` wholesale on every run, so the edge is gone before the
+    // emulate target is derived either way.
+    it('should leave the emulate target no dependencies of its own', async () => {
+      await pyContainerGenerator(tree, { project: PROJECT, iac: 'cdk' });
+
+      expect(targets()['container-emulate'].dependsOn).toBeUndefined();
+    });
+
+    it('should keep the targets sorted', async () => {
+      await pyContainerGenerator(tree, { project: PROJECT, iac: 'cdk' });
+
+      const names = Object.keys(targets());
+      expect(names).toEqual([...names].sort());
+    });
   });
 });
