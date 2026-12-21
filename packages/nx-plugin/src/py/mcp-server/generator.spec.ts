@@ -7,7 +7,9 @@ import { parse } from '@iarna/toml';
 import {
   addProjectConfiguration,
   joinPathFragments,
+  readProjectConfiguration,
   type Tree,
+  updateProjectConfiguration,
   writeJson,
 } from '@nx/devkit';
 import yaml from 'js-yaml';
@@ -1242,4 +1244,155 @@ dev-dependencies = []
       expect(tree.read(infraFile, 'utf-8')).toContain(hostEnv);
     },
   );
+
+  describe('emulate targets', () => {
+    /** The project's targets, as the generator wrote them to project.json. */
+    const targets = (): Record<string, any> =>
+      JSON.parse(tree.read('apps/test-project/project.json', 'utf-8')).targets;
+
+    it("should wrap the server's serve command, leaving LOCAL_DEV unset", async () => {
+      await pyMcpServerGenerator(tree, {
+        project: 'test-project',
+        infra: 'none',
+      });
+
+      const emulate = targets()['mcp-server-emulate'];
+      expect(emulate.executor).toBe('nx:run-commands');
+      expect(emulate.continuous).toBe(true);
+      // Written back into `commands`, the option the Python serve target spells
+      // its command in, rather than the singular `command`.
+      expect(emulate.options.commands).toEqual([
+        'tsx ../../packages/common/scripts/src/emulator/emulate.ts uv run uvicorn --reload proj_test_project.mcp_server.http:app --port 8000',
+      ]);
+      expect(emulate.options.command).toBeUndefined();
+      expect(emulate.options.cwd).toBe('{projectRoot}');
+      // The emulator stands in for the deployed account, so the vended clients
+      // must take their deployed branch rather than the local-container one.
+      expect(emulate.options.env).toEqual({ PORT: '8000' });
+      expect(emulate.options.env).not.toHaveProperty('LOCAL_DEV');
+    });
+
+    it('should aggregate the component emulate target under the project emulate', async () => {
+      await pyMcpServerGenerator(tree, {
+        project: 'test-project',
+        infra: 'none',
+      });
+
+      expect(targets().emulate).toEqual({
+        continuous: true,
+        dependsOn: ['mcp-server-emulate'],
+      });
+    });
+
+    it('should vend the emulator scripts the target runs', async () => {
+      await pyMcpServerGenerator(tree, {
+        project: 'test-project',
+        infra: 'none',
+      });
+
+      expect(
+        tree.exists('packages/common/scripts/src/emulator/emulate.ts'),
+      ).toBe(true);
+    });
+
+    it('should declare the dependencies the emulator scripts need', async () => {
+      await pyMcpServerGenerator(tree, {
+        project: 'test-project',
+        infra: 'none',
+      });
+
+      // `tsx` runs the orchestrator from the workspace root, so it belongs to
+      // the root manifest; the AppConfig client is imported by the scripts
+      // package itself.
+      expect(
+        JSON.parse(tree.read('package.json', 'utf-8')).devDependencies,
+      ).toHaveProperty('tsx');
+      expect(
+        JSON.parse(tree.read('packages/common/scripts/package.json', 'utf-8'))
+          .dependencies,
+      ).toHaveProperty('@aws-sdk/client-appconfig');
+    });
+
+    it('should append a second server rather than replace the first', async () => {
+      for (const name of ['alpha', 'beta']) {
+        await pyMcpServerGenerator(tree, {
+          project: 'test-project',
+          name,
+          infra: 'none',
+        });
+      }
+
+      const projectTargets = targets();
+      expect(projectTargets['alpha-emulate'].options.commands).toEqual([
+        'tsx ../../packages/common/scripts/src/emulator/emulate.ts uv run uvicorn --reload proj_test_project.alpha.http:app --port 8000',
+      ]);
+      expect(projectTargets['beta-emulate'].options.commands).toEqual([
+        'tsx ../../packages/common/scripts/src/emulator/emulate.ts uv run uvicorn --reload proj_test_project.beta.http:app --port 8001',
+      ]);
+      expect(projectTargets.emulate.dependsOn).toEqual([
+        'alpha-emulate',
+        'beta-emulate',
+      ]);
+      // Each server keeps its own port, so both can run at once.
+      expect(projectTargets['alpha-emulate'].options.env.PORT).not.toBe(
+        projectTargets['beta-emulate'].options.env.PORT,
+      );
+    });
+
+    it('should append the new targets, leaving the existing order alone', async () => {
+      await pyMcpServerGenerator(tree, {
+        project: 'test-project',
+        infra: 'none',
+      });
+
+      // This generator writes its targets in creation order and has never
+      // sorted them, unlike `ts#mcp-server`. The migration appends to match,
+      // so the order is worth pinning.
+      expect(Object.keys(targets())).toEqual([
+        'build',
+        'mcp-server-serve-stdio',
+        'mcp-server-serve',
+        'mcp-server-dev',
+        'mcp-server-inspect',
+        'mcp-server-inspect-stdio',
+        'dev',
+        'mcp-server-emulate',
+        'emulate',
+      ]);
+    });
+
+    it('should aggregate under a project emulate target that runs a command of its own', async () => {
+      // What a `py#api` project looks like: `py#fast-api` gives the project an
+      // `emulate` target that runs its own server, not an aggregator. Adding an
+      // MCP server to such a project hangs the server's emulate off it, exactly
+      // as it already hangs `<server>-dev` off the project's `dev`.
+      const apiEmulate = {
+        executor: '@nxlv/python:run-commands',
+        continuous: true,
+        dependsOn: ['install'],
+        options: {
+          command:
+            'tsx ../../packages/common/scripts/src/emulator/emulate.ts uv run fastapi dev proj_test_project/main.py --port 8000',
+          cwd: '{projectRoot}',
+        },
+      };
+      const project = readProjectConfiguration(tree, 'test-project');
+      updateProjectConfiguration(tree, 'test-project', {
+        ...project,
+        targets: { ...project.targets, emulate: apiEmulate },
+      });
+
+      await pyMcpServerGenerator(tree, {
+        project: 'test-project',
+        infra: 'none',
+      });
+
+      const emulate = targets().emulate;
+      // The API's own command and its dependencies survive.
+      expect(emulate.executor).toBe('@nxlv/python:run-commands');
+      expect(emulate.options).toEqual(apiEmulate.options);
+      // The MCP server joins it, after what was already there.
+      expect(emulate.dependsOn).toEqual(['install', 'mcp-server-emulate']);
+    });
+  });
 });

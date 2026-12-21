@@ -61,6 +61,11 @@ import {
   sharedConstructsGenerator,
 } from '../../utils/shared-constructs.js';
 import type { IacMetadata } from '../../utils/shared-constructs-constants.js';
+import {
+  addEmulateTarget,
+  EMULATE_TARGET,
+  SHARED_EMULATOR_SCRIPTS_DEPENDENCIES,
+} from '../../utils/shared-emulator-scripts.js';
 import { BASE_IMAGES } from '../../utils/versions.js';
 import type { PyMcpServerGeneratorSchema, PyMcpServerInfra } from './schema';
 
@@ -84,6 +89,7 @@ export const DEPENDENCIES = declareDependencies<PyMcpServerMetadata>()({
     ...ownedElsewhere(FS_DEPENDENCIES),
     ...ownedElsewhere(DOCKER_DEPENDENCIES),
     ...ownedElsewhere(SHARED_CONSTRUCTS_DEPENDENCIES),
+    ...ownedElsewhere(SHARED_EMULATOR_SCRIPTS_DEPENDENCIES),
   ],
   py: [
     { name: 'aws-lambda-powertools' },
@@ -402,6 +408,24 @@ export const pyMcpServerGenerator = async (
 
   // Aggregate `<mcp>-dev` under the project-level `dev` target.
   addComponentTargetToProjectTarget(mcpTargets, `${mcpTargetPrefix}-dev`);
+
+  // `<mcp>-emulate` runs the same server as `<mcp>-serve`, against AWS Emulator
+  // on this machine rather than a deployed account, and the project-level
+  // `emulate` starts every server in the project the way `dev` does.
+  await addEmulateTarget(
+    tree,
+    {
+      project: { ...project, targets: mcpTargets },
+      sourceTargetName: `${mcpTargetPrefix}-serve`,
+      targetName: `${mcpTargetPrefix}-emulate`,
+    },
+    DEPENDENCIES,
+  );
+  addComponentTargetToProjectTarget(
+    mcpTargets,
+    `${mcpTargetPrefix}-emulate`,
+    EMULATE_TARGET,
+  );
 
   updateProjectConfiguration(tree, project.name, {
     ...project,
