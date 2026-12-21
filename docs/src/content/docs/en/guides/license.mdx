@@ -78,6 +78,8 @@ The license sync generator performs three main tasks:
 
 When the sync generator is run, it will ensure that all source code files in your workspace (based on your configuration) contain the appropriate license header. The header is written as the first block comment or consecutive series of line comments in the file (besides the shebang/hashbang if present in a file).
 
+By default, this replaces any comment which is already at the top of the file, including comments which aren't license headers. See [Keeping Existing Comments](#keeping-existing-comments) to change this.
+
 #### 2. Synchronise LICENSE Files
 
 When the sync generator is run, it will ensure that the root `LICENSE` file corresponds to your configured license, as well as ensuring that all subprojects in your workspace also contain the correct `LICENSE` file.
@@ -244,6 +246,52 @@ export default {
   },
 } satisfies AwsNxPluginConfig;
 ```
+
+#### Keeping Existing Comments
+
+By default, the license header replaces the first comment in a file, such as a Python module docstring or an `eslint-disable` comment. Configure `shouldReplace` to choose which comments are replaced:
+
+```typescript title="aws-nx-plugin.config.mts" {13}
+export default {
+  license: {
+    source: {
+      header: {
+        content: {
+          lines: ['Copyright My Company, Incorporated.'],
+        },
+        format: {
+          '**/*.ts': {
+            lineStart: '// ',
+          },
+        },
+        shouldReplace: (comment) => /copyright/i.test(comment),
+      },
+    },
+  },
+} satisfies AwsNxPluginConfig;
+```
+
+`shouldReplace` is called with the full text of the comment, including its comment syntax:
+
+- Return `true` to replace the comment with the license header.
+- Return `false` to keep the comment. The license header is written above it, separated by an empty line.
+
+For example, with the configuration above:
+
+```diff lang="ts"
++// Copyright My Company, Incorporated.
++
+ // eslint-disable-next-line no-console
+ console.log('Hello');
+```
+
+A comment which already matches your configured license header is left as is, without calling `shouldReplace`.
+
+:::caution
+Make sure `shouldReplace` returns `true` for your own license headers, including previous versions. Otherwise, when you change your license header content or format, the new header is added above the old one.
+
+Running the `license` generator again rewrites `license.source`, so you will need to add `shouldReplace` back before the next sync.
+:::
 
 #### Excluding Files from Header Sync
 

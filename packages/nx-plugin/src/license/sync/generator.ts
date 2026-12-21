@@ -340,7 +340,11 @@ export const parseFile = (
       syntax.block &&
       trimmedLine.endsWith(syntax.block.end) &&
       !withinLineCommentSeries &&
-      (withinBlockComment || trimmedLine.startsWith(syntax.block.start))
+      (withinBlockComment ||
+        // The start and end may be the same (eg """ in python), so a line must fit both to close the block it opens
+        (trimmedLine.startsWith(syntax.block.start) &&
+          trimmedLine.length >=
+            syntax.block.start.length + syntax.block.end.length))
     ) {
       // Comment ends with the block end, so we've completed the header and therefore break out of the loop
       headerLines.push(lines[i]);
@@ -375,6 +379,12 @@ export const parseFile = (
     body: bodyLines.join('\n'),
   };
 };
+
+/**
+ * Whether two comments are the same, regardless of line endings
+ */
+const isSameComment = (a: string, b: string): boolean =>
+  a.replaceAll('\r', '') === b.replaceAll('\r', '');
 
 /**
  * Add a header to the given file according to the header content and license config
@@ -418,13 +428,27 @@ export default {
 
   const existingContent = tree.read(file, 'utf-8');
 
-  const { hashbang, body } = parseFile(existingContent, syntax);
+  const {
+    hashbang,
+    header: existingComment,
+    body: existingBody,
+  } = parseFile(existingContent, syntax);
 
-  const newContent = [
-    ...(hashbang ? [hashbang] : []),
-    renderHeader(contentLines, format),
-    body,
-  ].join('\n');
+  const header = renderHeader(contentLines, format);
+
+  // An existing comment that is already the header is never kept, otherwise every sync would add another header
+  const keepExistingComment =
+    existingComment &&
+    !isSameComment(existingComment, header) &&
+    config.shouldReplace &&
+    !config.shouldReplace(existingComment);
+
+  // The empty line ensures the header and the kept comment are parsed as separate comments
+  const body = keepExistingComment
+    ? ['', existingComment, existingBody].join('\n')
+    : existingBody;
+
+  const newContent = [...(hashbang ? [hashbang] : []), header, body].join('\n');
 
   // Sanity check that we wouldn't edit the hashbang or body, only the header
   const { hashbang: newHashbang, body: newBody } = parseFile(
