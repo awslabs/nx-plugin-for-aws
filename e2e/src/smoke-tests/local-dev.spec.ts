@@ -2630,7 +2630,8 @@ describe('smoke test - website-emulate', { timeout: 30 * 60 * 1000 }, () => {
       //    alone; from 1.0.1245 it names the address the emulator is served
       //    at, which the proxy rewrites like every other mention of it.
       //    oidc-client-ts does not compare the issuer with the id_token's
-      //    `iss`, so sign-in works either way; step 5 pins how the two relate.
+      //    `iss`, so sign-in works either way; step 5 pins that `iss`
+      //    separately, because the two do not always name the same host.
       const awsIssuer = `https://cognito-idp.${cognito.region}.amazonaws.com/${cognito.userPoolId}`;
       const emulatorIssuer = `https://127.0.0.1:${EMULATOR_PORT}/${cognito.userPoolId}`;
       const discovery = (await (
@@ -2721,16 +2722,15 @@ describe('smoke test - website-emulate', { timeout: 30 * 60 * 1000 }, () => {
           'utf-8',
         ),
       ) as { iss: string };
-      // The id_token is signed, so the proxy cannot rewrite its `iss`: it is
-      // the issuer as the emulator announced it, which the discovery document
-      // carries with only the emulator's origin moved onto this one.
+      // The id_token is signed, so the proxy cannot rewrite its `iss`: it names
+      // the issuer as the emulator announced it, either the AWS host or the
+      // emulator's own address. It need not agree with the discovery document's
+      // `issuer`, which step 1 pins on its own — 1.0.1332 serves the AWS host
+      // here and the emulator's address there, where 1.0.1245 to 1.0.1325
+      // served the emulator's address in both. oidc-client-ts 3.5.0 compares
+      // neither, so sign-in works whichever pairing a release serves; both
+      // assertions name this pool, so a wrong pool still fails.
       expect([awsIssuer, emulatorIssuer]).toContain(claims.iss);
-      expect(discovery.issuer).toBe(
-        claims.iss.replace(
-          `https://127.0.0.1:${EMULATOR_PORT}`,
-          `${origin}/__emu`,
-        ),
-      );
 
       // 6. The two calls useSigV4 makes for credentials, through the proxy.
       //    An identity pool with no roles attached refuses the second, so
