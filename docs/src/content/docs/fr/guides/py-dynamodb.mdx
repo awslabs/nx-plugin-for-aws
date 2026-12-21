@@ -8,6 +8,7 @@ import { FileTree, CardGrid } from '@astrojs/starlight/components';
 import Astro from '@astrojs/react';
 import ConnectionCard from '@components/connection-card.astro';
 import Link from '@components/link.astro';
+import NxCommands from '@components/nx-commands.astro';
 import RunGenerator from '@components/run-generator.astro';
 import GeneratorParameters from '@components/generator-parameters.astro';
 import Snippet from '@components/snippet.astro';
@@ -49,6 +50,13 @@ Les scripts de développement local sont partagés entre tous les projets Dynamo
     - table.ts Reads `config.json` and creates the table it describes
     - pull-image.ts Pulls the DynamoDB Local image
     - start-container.ts Starts the DynamoDB Local container
+</FileTree>
+
+Le générateur ajoute également un contributeur <Link path="guides/aws-emulator">AWS Emulator</Link> pour ce projet, qui crée sa table dans l'émulateur — voir [Exécution avec AWS Emulator](#exécution-avec-aws-emulator) :
+
+<FileTree>
+  - packages/common/scripts/src/emulator/contributors
+    - my-table-dynamodb.ts Creates this project's table in the emulator and publishes its name
 </FileTree>
 
 ### Infrastructure
@@ -425,6 +433,27 @@ Le `client.py` généré exporte deux utilitaires clés :
 ### Arrêter DynamoDB local
 
 <Snippet name="dynamodb/local-dev-windows" />
+
+### Exécution avec AWS Emulator
+
+`dev` exécute votre table dans un conteneur DynamoDB Local. [AWS Emulator](https://docs.aws.amazon.com/emulator/latest/userguide/what-is-service.html) est l'autre façon de travailler sans déployer : il sert la véritable API DynamoDB sur votre propre machine, de sorte qu'un projet lisant cette table emprunte le même chemin de code qu'il emprunte une fois déployé, y compris la recherche AppConfig qui résout le nom de la table.
+
+Ce projet n'a pas de cible `emulate`, car il n'y a pas de serveur à exécuter. Au lieu de cela, le générateur fournit un **contributeur d'émulateur** pour celui-ci, `packages/common/scripts/src/emulator/contributors/<your-table>-dynamodb.ts`. Chaque projet avec une cible `emulate` exécute chaque contributeur dans ce répertoire, donc l'exécution de la cible d'une API connectée est ce qui crée votre table :
+
+<NxCommands commands={['emulate my-api']} />
+
+```
+my_scope.my_table: table my-scope-my-table created in the emulator
+```
+
+Le contributeur lit votre `config.json` et crée la table via le même code que `create-local-table.ts` utilise, de sorte que la table émulée possède les clés et les index que vos tables locales et déployées ont. Il publie ensuite le nom de la table en tant que <Link path="guides/runtime-config">configuration d'exécution</Link> sous l'espace de noms `dynamodb`, indexé par `runtimeConfigKey` — ce que `get_table_name()` lit. L'ajout d'un GSI à `config.json` atteint la table émulée lors de la prochaine exécution.
+
+Deux choses à savoir :
+
+- L'émulateur conserve tout en mémoire, donc la table et ses éléments disparaissent lorsqu'il s'arrête, et la prochaine exécution crée une table vide.
+- `dev` et `emulate` écrivent dans des magasins différents. `dev` définit `LOCAL_DEV=true`, donc `BaseModel.Meta` pointe PynamoDB vers le conteneur ; `emulate` le laisse non défini, donc PynamoDB prend sa branche déployée et atteint l'émulateur via le point de terminaison et le certificat que la cible place dans l'environnement. Les éléments que vous écrivez sous l'un ne sont pas visibles sous l'autre.
+
+Consultez le guide <Link path="guides/aws-emulator">AWS Emulator</Link> pour installer l'émulateur et pour ce qu'il ne fait pas.
 
 ## Ajouter/Supprimer des index secondaires globaux
 

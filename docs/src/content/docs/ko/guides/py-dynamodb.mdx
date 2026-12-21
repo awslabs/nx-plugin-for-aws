@@ -8,6 +8,7 @@ import { FileTree, CardGrid } from '@astrojs/starlight/components';
 import Astro from '@astrojs/react';
 import ConnectionCard from '@components/connection-card.astro';
 import Link from '@components/link.astro';
+import NxCommands from '@components/nx-commands.astro';
 import RunGenerator from '@components/run-generator.astro';
 import GeneratorParameters from '@components/generator-parameters.astro';
 import Snippet from '@components/snippet.astro';
@@ -49,6 +50,13 @@ import ArchitectureDiagram from '@components/architecture-diagram.astro';
     - table.ts Reads `config.json` and creates the table it describes
     - pull-image.ts Pulls the DynamoDB Local image
     - start-container.ts Starts the DynamoDB Local container
+</FileTree>
+
+생성기는 또한 이 프로젝트를 위한 <Link path="guides/aws-emulator">AWS Emulator</Link> 기여자를 추가하여 에뮬레이터에서 테이블을 생성합니다 — [AWS Emulator에 대해 실행하기](#aws-emulator에-대해-실행하기)를 참조하세요:
+
+<FileTree>
+  - packages/common/scripts/src/emulator/contributors
+    - my-table-dynamodb.ts Creates this project's table in the emulator and publishes its name
 </FileTree>
 
 ### 인프라
@@ -425,6 +433,27 @@ DynamoDB 데이터 모델링에 대한 추가 정보는 [DynamoDB 데이터 모�
 ### 로컬 DynamoDB 중지
 
 <Snippet name="dynamodb/local-dev-windows" />
+
+### AWS Emulator에 대해 실행하기
+
+`dev`는 DynamoDB Local 컨테이너에서 테이블을 실행합니다. [AWS Emulator](https://docs.aws.amazon.com/emulator/latest/userguide/what-is-service.html)는 배포하지 않고 작업하는 다른 방법입니다: 자체 머신에서 실제 DynamoDB API를 제공하므로 이 테이블을 읽는 프로젝트는 배포된 것과 동일한 코드 경로를 사용하며, 테이블 이름을 확인하는 AppConfig 조회도 포함됩니다.
+
+이 프로젝트에는 실행할 서버가 없으므로 `emulate` 타겟이 없습니다. 대신 생성기는 이를 위한 **에뮬레이터 기여자**인 `packages/common/scripts/src/emulator/contributors/<your-table>-dynamodb.ts`를 제공합니다. `emulate` 타겟이 있는 모든 프로젝트는 해당 디렉토리의 모든 기여자를 실행하므로 연결된 API의 타겟을 실행하는 것이 테이블을 생성하는 것입니다:
+
+<NxCommands commands={['emulate my-api']} />
+
+```
+my_scope.my_table: table my-scope-my-table created in the emulator
+```
+
+기여자는 `config.json`을 읽고 `create-local-table.ts`가 사용하는 것과 동일한 코드를 통해 테이블을 생성하므로 에뮬레이트된 테이블은 로컬 및 배포된 테이블이 가진 키와 인덱스를 갖습니다. 그런 다음 테이블 이름을 `runtimeConfigKey`로 키가 지정된 `dynamodb` 네임스페이스 아래 <Link path="guides/runtime-config">런타임 구성</Link>으로 게시합니다. 이것이 `get_table_name()`이 읽는 것입니다. `config.json`에 GSI를 추가하면 다음 실행 시 에뮬레이트된 테이블에 도달합니다.
+
+알아야 할 두 가지 사항:
+
+- 에뮬레이터는 모든 것을 메모리에 보관하므로 중지되면 테이블과 항목이 사라지고 다음 실행 시 빈 테이블이 생성됩니다.
+- `dev`와 `emulate`는 서로 다른 저장소에 씁니다. `dev`는 `LOCAL_DEV=true`를 설정하므로 `BaseModel.Meta`가 PynamoDB를 컨테이너로 지정합니다. `emulate`는 설정하지 않으므로 PynamoDB는 배포된 분기를 사용하고 타겟이 환경에 넣은 엔드포인트와 인증서를 통해 에뮬레이터에 도달합니다. 한쪽에서 작성한 항목은 다른 쪽에서 보이지 않습니다.
+
+에뮬레이터 설치 및 에뮬레이터가 수행하지 않는 작업에 대해서는 <Link path="guides/aws-emulator">AWS Emulator</Link> 가이드를 참조하세요.
 
 ## 글로벌 보조 인덱스 추가/제거
 
