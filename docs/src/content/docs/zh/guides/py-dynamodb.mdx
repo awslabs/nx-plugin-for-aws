@@ -8,6 +8,7 @@ import { FileTree, CardGrid } from '@astrojs/starlight/components';
 import Astro from '@astrojs/react';
 import ConnectionCard from '@components/connection-card.astro';
 import Link from '@components/link.astro';
+import NxCommands from '@components/nx-commands.astro';
 import RunGenerator from '@components/run-generator.astro';
 import GeneratorParameters from '@components/generator-parameters.astro';
 import Snippet from '@components/snippet.astro';
@@ -49,6 +50,13 @@ import ArchitectureDiagram from '@components/architecture-diagram.astro';
     - table.ts Reads `config.json` and creates the table it describes
     - pull-image.ts Pulls the DynamoDB Local image
     - start-container.ts Starts the DynamoDB Local container
+</FileTree>
+
+生成器还为此项目添加了一个 <Link path="guides/aws-emulator">AWS Emulator</Link> 贡献器，它在模拟器中创建其表 —— 请参阅[针对 AWS Emulator 运行](#针对-aws-emulator-运行)：
+
+<FileTree>
+  - packages/common/scripts/src/emulator/contributors
+    - my-table-dynamodb.ts Creates this project's table in the emulator and publishes its name
 </FileTree>
 
 ### 基础设施
@@ -425,6 +433,27 @@ tags    = [i.tag_name for i in items if isinstance(i, ArticleTagModel)]
 ### 停止本地 DynamoDB
 
 <Snippet name="dynamodb/local-dev-windows" />
+
+### 针对 AWS Emulator 运行
+
+`dev` 在 DynamoDB Local 容器中运行您的表。[AWS Emulator](https://docs.aws.amazon.com/emulator/latest/userguide/what-is-service.html) 是另一种无需部署即可工作的方式：它在您自己的机器上提供真实的 DynamoDB API，因此读取此表的项目采用与部署时相同的代码路径，包括解析表名的 AppConfig 查找。
+
+此项目没有 `emulate` 目标，因为没有服务器要运行。相反，生成器为其提供了一个**模拟器贡献器**，`packages/common/scripts/src/emulator/contributors/<your-table>-dynamodb.ts`。每个具有 `emulate` 目标的项目都会运行该目录中的每个贡献器，因此运行连接的 API 的目标就是创建您的表：
+
+<NxCommands commands={['emulate my-api']} />
+
+```
+my_scope.my_table: table my-scope-my-table created in the emulator
+```
+
+贡献器读取您的 `config.json` 并通过 `create-local-table.ts` 使用的相同代码创建表，因此模拟的表具有本地和已部署表所具有的键和索引。然后它将表名作为<Link path="guides/runtime-config">运行时配置</Link>发布在 `dynamodb` 命名空间下，由 `runtimeConfigKey` 键入 —— 这就是 `get_table_name()` 读取的内容。将 GSI 添加到 `config.json` 会在下次运行时到达模拟的表。
+
+需要了解两件事：
+
+- 模拟器将所有内容保存在内存中，因此当它停止时表及其项目就会消失，下次运行会创建一个空表。
+- `dev` 和 `emulate` 写入不同的存储。`dev` 设置 `LOCAL_DEV=true`，因此 `BaseModel.Meta` 将 PynamoDB 指向容器；`emulate` 保持未设置状态，因此 PynamoDB 采用其已部署的分支，并通过目标放入环境中的端点和证书到达模拟器。您在一个下写入的项目在另一个下不可见。
+
+有关安装模拟器以及它不做什么的信息，请参阅 <Link path="guides/aws-emulator">AWS Emulator</Link> 指南。
 
 ## 添加/删除全局二级索引
 

@@ -1,5 +1,79 @@
 // Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
+exports[`py#dynamodb generator > emulator contributor > should vend a contributor naming this project s config 1`] = `
+"import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
+import { join, dirname } from 'path';
+import { fileURLToPath } from 'url';
+import { ensureTable, readDynamoDBConfig } from '../../dynamodb/table.js';
+import type { DynamoDBProjectConfig } from '../../dynamodb/table.js';
+import type { EmulatorContext, EmulatorContributor } from '../contributors.js';
+
+/**
+ * Creates proj.my_table's table in the emulator and publishes its name as
+ * runtime configuration, so a project connected to it resolves the same name it
+ * would from a deployed stack and finds a table there.
+ *
+ * The table shape comes from the project's own \`config.json\`, through the same
+ * \`ensureTable\` the project's \`dev\` target runs against DynamoDB Local — so the
+ * emulated table has the keys and indexes the local and deployed ones have.
+ */
+
+/** This project, and where its \`config.json\` sits relative to this file. */
+const PROJECT = 'proj.my_table';
+const CONFIG_PATH = '../../../../../my_table/config.json';
+
+const scriptDir = dirname(fileURLToPath(import.meta.url));
+
+const dynamodb: EmulatorContributor = {
+  name: 'my-table-dynamodb',
+  async contribute(context: EmulatorContext): Promise<void> {
+    const configPath = join(scriptDir, CONFIG_PATH);
+    let config: DynamoDBProjectConfig;
+    try {
+      config = readDynamoDBConfig(configPath);
+    } catch (e) {
+      // Every project's \`emulate\` target runs this, so an unreadable config
+      // fails all of them. Say which project and which file, because the
+      // underlying ENOENT or SyntaxError names neither.
+      throw new Error(
+        \`\${PROJECT}: could not read \${configPath}, so its table could not be created in the emulator. \${e instanceof Error ? e.message : String(e)}\`,
+      );
+    }
+    const {
+      runtimeConfigKey,
+      localDev: { tableName },
+      tableConfig: { globalSecondaryIndexes },
+    } = config;
+
+    // Node reads NODE_EXTRA_CA_CERTS when it starts, so this process is given
+    // the emulator's certificate directly. Endpoint, Region and credentials
+    // already point at the emulator, so the client names none of them.
+    const client = new DynamoDBClient({
+      requestHandler: { httpsAgent: { ca: context.caCertificate } },
+    });
+    const created = await ensureTable(
+      client,
+      tableName,
+      globalSecondaryIndexes,
+      \`\${PROJECT}: \`,
+    );
+    console.log(
+      \`\${PROJECT}: table \${tableName} \${created ? 'created in' : 'already present in'} the emulator\`,
+    );
+
+    // Merged rather than replaced: every table in the workspace publishes into
+    // the one \`dynamodb\` namespace, keyed by its own runtime config key.
+    context.runtimeConfig.dynamodb = {
+      ...context.runtimeConfig.dynamodb,
+      [runtimeConfigKey]: { tableName },
+    };
+  },
+};
+
+export default dynamodb;
+"
+`;
+
 exports[`py#dynamodb generator > should generate scripts for finch engine 1`] = `
 "{
   "runtimeConfigKey": "MyTable",
