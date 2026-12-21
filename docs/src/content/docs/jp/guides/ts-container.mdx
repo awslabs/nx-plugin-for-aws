@@ -127,6 +127,22 @@ curl http://localhost:<port>/health
 
 サーバーには、独自のルートに置き換えるサンプルルートもあります。`GET /hello?name=<x>`は`{"message":"Hello, <x>!"}`を返し、`name`のデフォルトは`world`です。その他のパスはステータス404を返します。
 
+### AWS Emulatorに対して実行する
+
+`<name>-serve`ターゲットは`LOCAL_DEV=true`を設定します。サービスを<Link path="guides/ts-dynamodb">DynamoDBテーブル</Link>に接続すると、提供されたクライアントはその変数を読み取り、接続が開始するローカルDynamoDBコンテナと通信するため、デプロイされたサービスが取るコードパスは決して実行されません。`<name>-emulate`ターゲットは、`LOCAL_DEV`を設定せずに同じサーバーを実行し、自分のマシン上の[AWS Emulator](https://docs.aws.amazon.com/emulator/latest/userguide/what-is-service.html)に対して実行します：
+
+<NxCommands commands={['run your-project:container-emulate']} />
+
+これはエミュレーターを起動し（またはすでに実行中のものにアタッチし）、<Link path="guides/runtime-config">ランタイム設定</Link>が存在するAWS AppConfigアプリケーションを作成し、上記の`<name>-serve`コマンドをそれに対して実行します。その後、サービスはエミュレーターから設定と、その設定が指定するテーブルを読み取るため、何もデプロイせずにデプロイされたときと同じコードパスを取ります。
+
+<Link path="guides/ts-rdb">データベース</Link>接続は例外です。エミュレーターはAmazon RDS APIを提供しますが、データベースエンジンは実行しないため、ランタイム設定が指定するクラスターに接続するサービスは、そこで何もリッスンしていないことを発見します。rdb接続されたサービスは、ローカルデータベースコンテナを起動する`<name>-serve`で実行してください。
+
+プロジェクト内の`emulate`ターゲットを持つすべてのコンポーネント（コンテナサービスと、その隣にある<Link path="guides/ts-mcp-server">MCPサーバー</Link>）を起動するには、プロジェクトレベルの`emulate`ターゲットを使用します：
+
+<NxCommands commands={['emulate your-project']} />
+
+エミュレーターは最初にインストールする必要があります。それについては、およびエミュレーターが行わないことについては、<Link path="guides/aws-emulator">AWS Emulator</Link>ガイドを参照してください。
+
 ## イメージのビルドとスキャン
 
 `<name>-docker`ターゲットは、`architecture`オプションで指定されたCPUアーキテクチャ（`linux/arm64`または`linux/amd64`）用のサービスのイメージをビルドします。最初に`bundle`ターゲットを実行するため、イメージにはバンドルされたサーバーが含まれます。次に、`Dockerfile`と`.dockerignore`をバンドル出力フォルダー`dist/<project root>/bundle/container/<name>`にコピーし、そのフォルダーをビルドコンテキスト（イメージビルドが読み取れるファイル）としてイメージをビルドします。ワークスペースで設定されているコンテナエンジン、`docker`または[Finch](https://runfinch.com/)を使用します。このターゲットは、プロジェクト内のすべてのイメージをビルドする集約`docker`ターゲットの一部として実行されます。

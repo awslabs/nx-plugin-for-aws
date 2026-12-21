@@ -127,6 +127,22 @@ curl http://localhost:<port>/health
 
 Server cũng có một route mẫu mà bạn thay thế bằng các route của riêng bạn. `GET /hello?name=<x>` trả về `{"message":"Hello, <x>!"}`, và `name` mặc định là `world`. Bất kỳ đường dẫn nào khác trả về status 404.
 
+### Chạy với AWS Emulator
+
+Target `<name>-serve` đặt `LOCAL_DEV=true`. Khi bạn kết nối dịch vụ của mình với <Link path="guides/ts-dynamodb">DynamoDB table</Link>, client được cung cấp đọc biến đó và giao tiếp với local DynamoDB container mà kết nối khởi động, vì vậy đường dẫn mã mà dịch vụ đã triển khai của bạn thực hiện không bao giờ được thực thi. Target `<name>-emulate` chạy cùng một server với `LOCAL_DEV` không được đặt, với [AWS Emulator](https://docs.aws.amazon.com/emulator/latest/userguide/what-is-service.html) trên máy của chính bạn:
+
+<NxCommands commands={['run your-project:container-emulate']} />
+
+Nó khởi động emulator (hoặc gắn vào một emulator đã chạy), tạo ứng dụng AWS AppConfig mà <Link path="guides/runtime-config">runtime configuration</Link> của bạn tồn tại trong đó, và chạy lệnh `<name>-serve` ở trên với nó. Dịch vụ của bạn sau đó đọc cấu hình của nó, và table mà cấu hình đó đặt tên, từ emulator, vì vậy nó thực hiện cùng một đường dẫn mã mà nó thực hiện khi được triển khai mà không cần triển khai trước.
+
+Kết nối <Link path="guides/ts-rdb">database</Link> là ngoại lệ. Emulator phục vụ Amazon RDS API nhưng không chạy database engine nào, vì vậy một dịch vụ kết nối với cluster mà runtime configuration của nó đặt tên sẽ không tìm thấy gì đang lắng nghe ở đó. Chạy dịch vụ được kết nối rdb với `<name>-serve`, khởi động local database container.
+
+Để khởi động mọi component trong dự án có target `emulate` — các container service của bạn, và bất kỳ <Link path="guides/ts-mcp-server">MCP server</Link> nào bên cạnh chúng — hãy sử dụng target `emulate` cấp dự án:
+
+<NxCommands commands={['emulate your-project']} />
+
+Emulator phải được cài đặt trước. Xem hướng dẫn <Link path="guides/aws-emulator">AWS Emulator</Link> để biết điều đó, và những gì emulator không làm.
+
 ## Build và Quét Image
 
 Target `<name>-docker` build một image của dịch vụ của bạn cho kiến trúc CPU trong tùy chọn `architecture`, `linux/arm64` hoặc `linux/amd64`. Nó chạy target `bundle` trước, vì vậy image chứa server đã được bundle. Sau đó nó sao chép `Dockerfile` và `.dockerignore` vào thư mục đầu ra bundle, `dist/<project root>/bundle/container/<name>`, và build image với thư mục đó làm build context (các file mà image build có thể đọc). Nó sử dụng container engine mà workspace của bạn được thiết lập, `docker` hoặc [Finch](https://runfinch.com/). Target chạy như một phần của target tổng hợp `docker`, build mọi image trong dự án.
