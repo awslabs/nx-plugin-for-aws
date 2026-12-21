@@ -56,6 +56,7 @@ import {
 import type { IacMetadata } from '../../utils/shared-constructs-constants.js';
 import {
   addEmulateTarget,
+  EMULATE_TARGET,
   SHARED_EMULATOR_SCRIPTS_DEPENDENCIES,
 } from '../../utils/shared-emulator-scripts.js';
 import type { TsTrpcApiGeneratorSchema } from './schema';
@@ -274,20 +275,31 @@ export async function tsTrpcApiGenerator(
 
   if (isEcs) {
     // The container's entry point is the API's server, so the project's own
-    // serve target runs it: ts#container's equivalent target is dropped rather
-    // than leaving two copies of the same server to start.
-    delete projectConfig.targets[`${containerName}-serve`];
-    // ts#container puts its serve target on the project's `dev` target on
-    // every run, so both that target and its dependsOn are there to read.
-    const devDependsOn = projectConfig.targets['dev'].dependsOn.filter(
-      (target) => target !== `${containerName}-serve`,
-    );
-    if (devDependsOn.length > 0) {
-      projectConfig.targets['dev'].dependsOn = devDependsOn;
-    } else {
-      // ts#container created `dev` only to run the target just removed, so it
-      // is rebuilt below from the serve target alone.
-      delete projectConfig.targets['dev'];
+    // serve target runs it: ts#container's equivalent targets are dropped
+    // rather than leaving two copies of the same server to start. The API's
+    // own `emulate`, written below, wraps that one server, so the container's
+    // `emulate` goes the same way as its `serve` and the project ends up with
+    // exactly one emulate path.
+    //
+    // ts#container writes both component targets and puts each under its
+    // project-level runner on every run, so each runner and its dependsOn are
+    // there to read.
+    for (const [componentTarget, projectTarget] of [
+      [`${containerName}-serve`, 'dev'],
+      [`${containerName}-${EMULATE_TARGET}`, EMULATE_TARGET],
+    ] as const) {
+      delete projectConfig.targets[componentTarget];
+      const runner = projectConfig.targets[projectTarget];
+      const dependsOn = (runner?.dependsOn ?? []).filter(
+        (target) => target !== componentTarget,
+      );
+      if (dependsOn.length > 0) {
+        runner.dependsOn = dependsOn;
+      } else {
+        // ts#container created the project-level target only to run the one
+        // just removed, so it is rebuilt below from the API's serve target.
+        delete projectConfig.targets[projectTarget];
+      }
     }
   }
 

@@ -1678,6 +1678,38 @@ export const echo = publicProcedure.query(() => ({ message: 'hi' }));
       expect(projectConfig.targets.emulate.options.env).not.toHaveProperty(
         'LOCAL_DEV',
       );
+      // ts#container's own emulate target would wrap a second copy of the same
+      // server, so the project is left with exactly one emulate path.
+      expect(
+        projectConfig.targets['test-api-container-emulate'],
+      ).toBeUndefined();
+      expect(projectConfig.targets.emulate.dependsOn).toBeUndefined();
+    });
+
+    // The same surgery as `dev` above, on the other runner: re-running the
+    // generator must drop ts#container's emulate target again without taking
+    // an edge another generator added to the project's `emulate` with it.
+    it('should keep an emulate dependency another component added when re-run', async () => {
+      await tsTrpcApiGenerator(tree, ecsOptions('iam'));
+
+      const withConnection = readProjectConfiguration(tree, '@proj/test-api');
+      withConnection.targets.emulate.dependsOn = [
+        { projects: ['@proj/my-table'], target: 'emulate' },
+      ];
+      updateProjectConfiguration(tree, '@proj/test-api', withConnection);
+
+      await tsTrpcApiGenerator(tree, ecsOptions('iam'));
+
+      const projectConfig = readProjectConfiguration(tree, '@proj/test-api');
+      expect(projectConfig.targets.emulate.dependsOn).toEqual([
+        { projects: ['@proj/my-table'], target: 'emulate' },
+      ]);
+      expect(
+        projectConfig.targets['test-api-container-emulate'],
+      ).toBeUndefined();
+      expect(projectConfig.targets.emulate.options.commands).toEqual([
+        'tsx ../../packages/common/scripts/src/emulator/emulate.ts tsx --watch src/test-api-container/index.ts',
+      ]);
     });
 
     // The project's own serve target replaces ts#container's, so its dev
