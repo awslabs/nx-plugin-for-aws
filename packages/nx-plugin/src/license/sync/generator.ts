@@ -340,7 +340,12 @@ export const parseFile = (
       syntax.block &&
       trimmedLine.endsWith(syntax.block.end) &&
       !withinLineCommentSeries &&
-      (withinBlockComment || trimmedLine.startsWith(syntax.block.start))
+      (withinBlockComment ||
+        // When the start and end are the same (eg """ in python), a line must fit both to close the block it opens
+        (trimmedLine.startsWith(syntax.block.start) &&
+          (syntax.block.start !== syntax.block.end ||
+            trimmedLine.length >=
+              syntax.block.start.length + syntax.block.end.length)))
     ) {
       // Comment ends with the block end, so we've completed the header and therefore break out of the loop
       headerLines.push(lines[i]);
@@ -374,6 +379,33 @@ export const parseFile = (
     header: headerLines.join('\n'),
     body: bodyLines.join('\n'),
   };
+};
+
+/**
+ * Whether two comments are the same, regardless of line endings
+ */
+const isSameComment = (a: string, b: string): boolean =>
+  a.replaceAll('\r', '') === b.replaceAll('\r', '');
+
+/**
+ * Whether the configured predicate chooses to keep the comment already at the top of the given file
+ */
+const shouldKeepComment = (
+  file: string,
+  comment: string,
+  config: LicenseHeaderConfig,
+): boolean => {
+  if (!config.shouldReplace) {
+    return false;
+  }
+  try {
+    return !config.shouldReplace(comment);
+  } catch (e) {
+    throw new Error(
+      `The license header shouldReplace function threw an error for ${file}. Please check shouldReplace in ${AWS_NX_PLUGIN_CONFIG_FILE_NAME}: ${e instanceof Error ? e.message : e}`,
+      { cause: e },
+    );
+  }
 };
 
 /**
@@ -418,13 +450,27 @@ export default {
 
   const existingContent = tree.read(file, 'utf-8');
 
-  const { hashbang, body } = parseFile(existingContent, syntax);
+  const {
+    hashbang,
+    header: existingComment,
+    body: existingBody,
+  } = parseFile(existingContent, syntax);
 
-  const newContent = [
-    ...(hashbang ? [hashbang] : []),
-    renderHeader(contentLines, format),
-    body,
-  ].join('\n');
+  const header = renderHeader(contentLines, format);
+
+  // An existing comment that is already the header is never kept, otherwise every sync would add another header
+  const keepExistingComment =
+    existingComment &&
+    !isSameComment(existingComment, header) &&
+    shouldKeepComment(file, existingComment, config);
+
+  // The empty line ensures the header and the kept comment are parsed as separate comments
+  const emptyLine = existingComment.endsWith('\r') ? '\r' : '';
+  const body = keepExistingComment
+    ? [emptyLine, existingComment, existingBody].join('\n')
+    : existingBody;
+
+  const newContent = [...(hashbang ? [hashbang] : []), header, body].join('\n');
 
   // Sanity check that we wouldn't edit the hashbang or body, only the header
   const { hashbang: newHashbang, body: newBody } = parseFile(

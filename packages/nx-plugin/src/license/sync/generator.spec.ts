@@ -9,6 +9,7 @@ import type { SyncGeneratorResult } from 'nx/src/utils/sync-generators';
 import os from 'os';
 import path from 'path';
 import {
+  AWS_NX_PLUGIN_CONFIG_FILE_NAME,
   ensureAwsNxPluginConfig,
   updateAwsNxPluginConfig,
 } from '../../utils/config/utils.js';
@@ -305,6 +306,238 @@ describe('licenseSyncGenerator', () => {
     expect(tree.read('test.ts', 'utf-8')).toBe(
       `// New Header\n/* some block comment */\nconst x = 1;\n// Another comment`,
     );
+  });
+
+  it('should replace the whole of a block comment which starts and ends with the same delimiter', async () => {
+    await addLicenseConfig({
+      header: {
+        content: {
+          lines: ['New Header'],
+        },
+        format: {
+          '**/*.py': {
+            lineStart: '# ',
+          },
+        },
+      },
+    });
+
+    tree.write('test.py', `"""\nOld Header\n"""\nx = 1`);
+
+    await licenseSyncGenerator(tree);
+
+    expect(tree.read('test.py', 'utf-8')).toBe(`# New Header\nx = 1`);
+  });
+
+  it.each([
+    {
+      ext: 'md',
+      format: { blockStart: '<!--', blockEnd: '-->' },
+      content: `<!-->\n# Title\n`,
+      expected: `<!--\nNew Header\n-->\n# Title\n`,
+    },
+    {
+      ext: 'fs',
+      format: { lineStart: '// ' },
+      content: `(*)\nlet x = 1\n`,
+      expected: `// New Header\nlet x = 1\n`,
+    },
+  ])(
+    'should keep the content of a $ext file after a block comment whose start and end overlap',
+    async ({ ext, format, content, expected }) => {
+      await addLicenseConfig({
+        header: {
+          content: {
+            lines: ['New Header'],
+          },
+          format: {
+            [`**/*.${ext}`]: format,
+          },
+        },
+      });
+
+      tree.write(`test.${ext}`, content);
+
+      await licenseSyncGenerator(tree);
+
+      expect(tree.read(`test.${ext}`, 'utf-8')).toBe(expected);
+    },
+  );
+
+  describe('shouldReplace', () => {
+    // Written as source since updateAwsNxPluginConfig serialises to JSON, which would drop the function
+    const addLicenseConfigWithShouldReplace = (
+      shouldReplace: string,
+      headerLine = 'Copyright Test Inc.',
+    ) =>
+      tree.write(
+        AWS_NX_PLUGIN_CONFIG_FILE_NAME,
+        `export default {
+  license: {
+    source: {
+      spdx: 'MIT',
+      copyrightHolder: 'foo',
+      copyrightYear: 2025,
+      header: {
+        content: { lines: ['${headerLine}'] },
+        format: {
+          '**/*.ts': { lineStart: '// ' },
+          '**/*.{py,sh}': { lineStart: '# ' },
+          '**/*.js': { blockStart: '/**', lineStart: ' * ', blockEnd: ' */' },
+        },
+        shouldReplace: ${shouldReplace},
+      },
+    },
+  },
+};`,
+      );
+
+    const REPLACE_COPYRIGHT = `(comment) => comment.includes('Copyright')`;
+
+    it.each([
+      {
+        description: 'line comments',
+        file: 'test.ts',
+        content: `// eslint-disable-next-line no-console\nconsole.log(1);\n`,
+        expected: `// Copyright Test Inc.\n\n// eslint-disable-next-line no-console\nconsole.log(1);\n`,
+      },
+      {
+        description: 'block comments',
+        file: 'test.ts',
+        content: `/**\n * Some docs\n */\nconst x = 1;\n`,
+        expected: `// Copyright Test Inc.\n\n/**\n * Some docs\n */\nconst x = 1;\n`,
+      },
+      {
+        description: 'comments with a block comment header',
+        file: 'test.js',
+        content: `/**\n * Some docs\n */\nconst x = 1;\n`,
+        expected: `/**\n * Copyright Test Inc.\n */\n\n/**\n * Some docs\n */\nconst x = 1;\n`,
+      },
+      {
+        description: 'comments with CRLF line endings',
+        file: 'test.ts',
+        content: `// Some docs\r\nconst x = 1;\r\n`,
+        expected: `// Copyright Test Inc.\n\r\n// Some docs\r\nconst x = 1;\r\n`,
+      },
+      {
+        description: 'comments after a hashbang',
+        file: 'test.sh',
+        content: `#!/bin/bash\n\n# Usage: test.sh\necho "hello"\n`,
+        expected: `#!/bin/bash\n\n# Copyright Test Inc.\n\n# Usage: test.sh\necho "hello"\n`,
+      },
+      {
+        description: 'python docstrings',
+        file: 'test.py',
+        content: `"""Some docs.\n\nMore docs.\n"""\nx = 1\n`,
+        expected: `# Copyright Test Inc.\n\n"""Some docs.\n\nMore docs.\n"""\nx = 1\n`,
+      },
+      {
+        description: 'python docstrings with delimiters on their own lines',
+        file: 'test.py',
+        content: `"""\nSome docs.\n"""\nx = 1\n`,
+        expected: `# Copyright Test Inc.\n\n"""\nSome docs.\n"""\nx = 1\n`,
+      },
+    ])(
+      'should keep existing $description below the header when it returns false',
+      async ({ file, content, expected }) => {
+        addLicenseConfigWithShouldReplace(REPLACE_COPYRIGHT);
+        tree.write(file, content);
+
+        await licenseSyncGenerator(tree);
+        expect(tree.read(file, 'utf-8')).toBe(expected);
+
+        const res = await licenseSyncGenerator(tree);
+        expect(tree.read(file, 'utf-8')).toBe(expected);
+        expect(getOutOfSyncMessage(res)).toBe('');
+      },
+    );
+
+    it('should replace the existing comment when it returns true', async () => {
+      addLicenseConfigWithShouldReplace(REPLACE_COPYRIGHT);
+      tree.write('test.ts', `// Copyright Old Inc.\nconst x = 1;`);
+
+      await licenseSyncGenerator(tree);
+
+      expect(tree.read('test.ts', 'utf-8')).toBe(
+        `// Copyright Test Inc.\nconst x = 1;`,
+      );
+    });
+
+    it('should receive the full text of the existing comment', async () => {
+      addLicenseConfigWithShouldReplace(
+        `(comment) => comment === '"""\\nSome docs.\\n"""'`,
+      );
+      tree.write('test.py', `"""\nSome docs.\n"""\nx = 1`);
+
+      await licenseSyncGenerator(tree);
+
+      expect(tree.read('test.py', 'utf-8')).toBe(
+        `# Copyright Test Inc.\nx = 1`,
+      );
+    });
+
+    it('should update the header and leave a kept comment in place when the header content changes', async () => {
+      addLicenseConfigWithShouldReplace(REPLACE_COPYRIGHT);
+      tree.write('test.ts', `// Some docs\nconst x = 1;`);
+      await licenseSyncGenerator(tree);
+
+      addLicenseConfigWithShouldReplace(
+        REPLACE_COPYRIGHT,
+        'Copyright New Inc.',
+      );
+      await licenseSyncGenerator(tree);
+
+      expect(tree.read('test.ts', 'utf-8')).toBe(
+        `// Copyright New Inc.\n\n// Some docs\nconst x = 1;`,
+      );
+    });
+
+    it.each([
+      {
+        description: 'LF',
+        content: `// Copyright Test Inc.\nconst x = 1;\n`,
+        expected: `// Copyright Test Inc.\nconst x = 1;\n`,
+      },
+      {
+        description: 'CRLF',
+        content: `// Copyright Test Inc.\r\nconst x = 1;\r\n`,
+        expected: `// Copyright Test Inc.\nconst x = 1;\r\n`,
+      },
+    ])(
+      'should not stack headers in files with $description line endings when it always returns false',
+      async ({ content, expected }) => {
+        addLicenseConfigWithShouldReplace('() => false');
+        tree.write('test.ts', content);
+
+        await licenseSyncGenerator(tree);
+
+        expect(tree.read('test.ts', 'utf-8')).toBe(expected);
+      },
+    );
+
+    it('should name the file and config when it throws', async () => {
+      addLicenseConfigWithShouldReplace(
+        `() => { throw new Error('some problem'); }`,
+      );
+      tree.write('test.ts', `// Some docs\nconst x = 1;`);
+
+      await expect(licenseSyncGenerator(tree)).rejects.toThrow(
+        'The license header shouldReplace function threw an error for test.ts. Please check shouldReplace in aws-nx-plugin.config.mts: some problem',
+      );
+    });
+
+    it('should not be called for files without an existing comment', async () => {
+      addLicenseConfigWithShouldReplace(
+        `() => { throw new Error('should not be called'); }`,
+      );
+      tree.write('test.ts', `const x = 1;`);
+
+      await licenseSyncGenerator(tree);
+
+      expect(tree.read('test.ts', 'utf-8')).toBe(
+        `// Copyright Test Inc.\nconst x = 1;`,
+      );
+    });
   });
 
   it('should read header content from a file', async () => {
