@@ -2682,8 +2682,39 @@ describe('smoke test - website-emulate', { timeout: 30 * 60 * 1000 }, () => {
       const form = await loginPage.text();
       collectCookies(loginPage, jar);
       expect(form).toContain('id="username"');
-      const action = /action="([^"]+)"/.exec(form)?.[1];
+      const formElement = /<form\b[\s\S]*?<\/form>/.exec(form)?.[0] ?? '';
+      expect(formElement, 'the sign-in page served no form').toBeTruthy();
+      const action = /action="([^"]+)"/.exec(formElement)?.[1];
       expect(action?.startsWith(`${origin}/__emu/`)).toBe(true);
+
+      // What a browser submits: every named `<input>` inside the form, with
+      // the credentials typed into the two it leaves empty. The page carries
+      // no script, so this is the whole of it. From 1.0.1358 one of them is a
+      // hidden single-use `_csrf` token, and a post without it answers 200 and
+      // re-renders the form reading "This sign-in form has expired"; pages
+      // before it carried no hidden control, so taking them from the page
+      // rather than naming them keeps either working.
+      const fields = new URLSearchParams();
+      for (const [input] of formElement.matchAll(/<input\b[^>]*>/g)) {
+        const name = /\bname="([^"]*)"/.exec(input)?.[1];
+        const type = /\btype="([^"]*)"/.exec(input)?.[1];
+        // A browser posts a checkbox or a radio only when it is checked.
+        const unchecked =
+          (type === 'checkbox' || type === 'radio') &&
+          !/\schecked(?=[\s=>/])/.test(input);
+        if (name && !unchecked) {
+          const value = /\bvalue="([^"]*)"/.exec(input)?.[1] ?? '';
+          fields.set(name, value.replaceAll('&amp;', '&'));
+        }
+      }
+      // Catches a parse that found neither credential control. One that missed
+      // only a hidden control gets past this and fails on the status below,
+      // whose message names the fields that were posted.
+      expect([...fields.keys()]).toEqual(
+        expect.arrayContaining(['username', 'password']),
+      );
+      fields.set('username', username);
+      fields.set('password', password);
 
       const submitted = await browserFetch(
         action!.replaceAll('&amp;', '&'),
@@ -2691,10 +2722,22 @@ describe('smoke test - website-emulate', { timeout: 30 * 60 * 1000 }, () => {
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-          body: new URLSearchParams({ username, password }).toString(),
+          body: fields.toString(),
         },
       );
-      expect(submitted.status).toBe(302);
+      // Anything but a redirect re-renders the page with the reason in it, so
+      // say what was posted and quote that reason: a control this missed reads
+      // "This sign-in form has expired", a credential the pool rejected
+      // "Incorrect username or password".
+      const rejection = (await submitted.text())
+        .replace(/<[^>]+>/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 300);
+      expect(
+        submitted.status,
+        `posting ${[...fields.keys()].join(', ')} answered: ${rejection}`,
+      ).toBe(302);
       collectCookies(submitted, jar);
       const code = new URL(
         submitted.headers.get('location')!,
