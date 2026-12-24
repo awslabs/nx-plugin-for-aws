@@ -22,6 +22,17 @@ RUNTIME_URL = os.environ.get("AGENTCORE_RUNTIME_URL", f"http://localhost:{PORT}/
 DEFAULT_MODES = ["text/plain"]
 
 
+def _text(content) -> str:
+    # ChatBedrockConverse returns content as a list of blocks, e.g. thinking then text.
+    if isinstance(content, str):
+        return content
+    return "".join(
+        block.get("text", "")
+        for block in content
+        if isinstance(block, dict) and block.get("type") == "text"
+    )
+
+
 class _GraphAgentExecutor(AgentExecutor):
     async def execute(self, context: RequestContext, event_queue: EventQueue) -> None:
         if context.message is None:
@@ -41,7 +52,7 @@ class _GraphAgentExecutor(AgentExecutor):
             {"messages": [{"role": "user", "content": context.get_user_input()}]},
             {"configurable": {"thread_id": session_id}},
         )
-        reply = result["messages"][-1].content
+        reply = _text(result["messages"][-1].content)
         await updater.add_artifact([Part(TextPart(kind="text", text=reply))])
         await updater.complete()
 
