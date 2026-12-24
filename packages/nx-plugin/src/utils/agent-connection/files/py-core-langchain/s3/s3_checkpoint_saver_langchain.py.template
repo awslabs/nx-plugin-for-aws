@@ -49,7 +49,9 @@ def _get_write_key(prefix: str, thread_id: str, checkpoint_ns: str, checkpoint_i
     return f"{_get_writes_prefix(prefix, thread_id, checkpoint_ns, checkpoint_id)}{task_id}_{idx}.json"
 
 
-def _serialize_checkpoint_data(checkpoint: Checkpoint, metadata: CheckpointMetadata, serde: SerializerProtocol) -> str:
+def _serialize_checkpoint_data(
+    checkpoint: Checkpoint, metadata: CheckpointMetadata, parent_checkpoint_id: str | None, serde: SerializerProtocol
+) -> str:
     checkpoint_type, serialized_checkpoint = serde.dumps_typed(checkpoint)
     checkpoint_b64 = base64.b64encode(serialized_checkpoint).decode("utf-8")
     metadata_type, serialized_metadata = serde.dumps_typed(metadata)
@@ -60,19 +62,22 @@ def _serialize_checkpoint_data(checkpoint: Checkpoint, metadata: CheckpointMetad
             "checkpoint": checkpoint_b64,
             "metadata_type": metadata_type,
             "metadata": metadata_b64,
+            "parent_checkpoint_id": parent_checkpoint_id,
         },
         indent=2,
     )
 
 
-def _deserialize_checkpoint_data(data: str, serde: SerializerProtocol) -> tuple[Checkpoint, CheckpointMetadata]:
+def _deserialize_checkpoint_data(
+    data: str, serde: SerializerProtocol
+) -> tuple[Checkpoint, CheckpointMetadata, str | None]:
     parsed = json.loads(data)
     checkpoint = serde.loads_typed((parsed["checkpoint_type"], base64.b64decode(parsed["checkpoint"])))
     metadata = cast(
         CheckpointMetadata,
         serde.loads_typed((parsed["metadata_type"], base64.b64decode(parsed["metadata"]))),
     )
-    return checkpoint, metadata
+    return checkpoint, metadata, parsed.get("parent_checkpoint_id")
 
 
 def _serialize_write_data(channel: str, value: Any, serde: SerializerProtocol) -> str:
@@ -124,17 +129,17 @@ class S3CheckpointSaver(BaseCheckpointSaver[str]):
             try:
                 response = self.s3_client.get_object(Bucket=self.bucket_name, Key=key)
                 checkpoint_data = response["Body"].read().decode("utf-8")
-                checkpoint, metadata = _deserialize_checkpoint_data(checkpoint_data, self.serde)
+                checkpoint, metadata, parent_checkpoint_id = _deserialize_checkpoint_data(checkpoint_data, self.serde)
 
                 pending_writes = self._get_writes(thread_id, checkpoint_ns, checkpoint_id)
 
                 parent_config = None
-                if "parents" in metadata and checkpoint_ns in metadata["parents"]:
+                if parent_checkpoint_id:
                     parent_config = RunnableConfig(
                         configurable={
                             "thread_id": thread_id,
                             "checkpoint_ns": checkpoint_ns,
-                            "checkpoint_id": metadata["parents"][checkpoint_ns],
+                            "checkpoint_id": parent_checkpoint_id,
                         }
                     )
 
@@ -186,12 +191,18 @@ class S3CheckpointSaver(BaseCheckpointSaver[str]):
         before: RunnableConfig | None = None,
         limit: int | None = None,
     ) -> Iterator[CheckpointTuple]:
+        if limit is not None and limit <= 0:
+            return
+
         if config is None:
             prefix = f"{self.prefix}checkpoints/"
         else:
             thread_id = str(config["configurable"]["thread_id"])
-            checkpoint_ns_safe = _normalize_checkpoint_ns(config["configurable"].get("checkpoint_ns", ""))
-            prefix = f"{self.prefix}checkpoints/{thread_id}/{checkpoint_ns_safe}/"
+            checkpoint_ns = config["configurable"].get("checkpoint_ns", "")
+            if checkpoint_id := get_checkpoint_id(config):
+                prefix = _get_checkpoint_key(self.prefix, thread_id, checkpoint_ns, checkpoint_id)
+            else:
+                prefix = f"{self.prefix}checkpoints/{thread_id}/{_normalize_checkpoint_ns(checkpoint_ns)}/"
 
         before_checkpoint_id = get_checkpoint_id(before) if before else None
 
@@ -210,8 +221,6 @@ class S3CheckpointSaver(BaseCheckpointSaver[str]):
                 checkpoints.append((parts[1], _denormalize_checkpoint_ns(parts[2]), key_checkpoint_id))
 
             checkpoints.sort(key=lambda x: x[2], reverse=True)
-            if limit:
-                checkpoints = checkpoints[:limit]
 
             for thread_id, checkpoint_ns, checkpoint_id in checkpoints:
                 checkpoint_tuple = self.get_tuple(
@@ -227,6 +236,10 @@ class S3CheckpointSaver(BaseCheckpointSaver[str]):
                     not filter or all(checkpoint_tuple.metadata.get(k) == v for k, v in filter.items())
                 ):
                     yield checkpoint_tuple
+                    if limit is not None:
+                        limit -= 1
+                        if limit == 0:
+                            return
         except ClientError as e:
             raise RuntimeError(f"Failed to list checkpoints: {e}") from e
 
@@ -242,7 +255,9 @@ class S3CheckpointSaver(BaseCheckpointSaver[str]):
         checkpoint_id = checkpoint["id"]
 
         full_metadata = get_checkpoint_metadata(config, metadata)
-        checkpoint_data = _serialize_checkpoint_data(checkpoint, full_metadata, self.serde)
+        checkpoint_data = _serialize_checkpoint_data(
+            checkpoint, full_metadata, get_checkpoint_id(config), self.serde
+        )
         key = _get_checkpoint_key(self.prefix, thread_id, checkpoint_ns, checkpoint_id)
 
         try:

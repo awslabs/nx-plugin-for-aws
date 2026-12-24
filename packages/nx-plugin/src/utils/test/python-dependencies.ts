@@ -72,3 +72,6 @@ export const PY_AGENT_LAZY_BUILD_VERIFIER_DEPENDENCIES: string[] =
     'langgraph-checkpoint-sqlite',
     'strands-agents',
   ]);
+
+export const PY_AGENT_S3_CHECKPOINT_SAVER_VERIFIER_DEPENDENCIES: string[] =
+  withPyVersions(PY_AGENT_DEPENDENCIES, ['boto3', 'langchain', 'langgraph']);

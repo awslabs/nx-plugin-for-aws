@@ -1,0 +1,161 @@
+/**
+ * Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+ * SPDX-License-Identifier: Apache-2.0
+ */
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import {
+  ensureLangchainS3CheckpointSaver,
+  getPythonAgentConnectionModuleName,
+  getPythonAgentConnectionProjectDir,
+} from '../../utils/agent-connection/agent-connection.js';
+import { isolatedEnv, writeTreeDir } from '../../utils/test/py-runtime.js';
+import { PY_AGENT_S3_CHECKPOINT_SAVER_VERIFIER_DEPENDENCIES } from '../../utils/test/python-dependencies.js';
+import { createTreeUsingTsSolutionSetup } from '../../utils/test.js';
+import { pyenvPythonVersion } from '../../utils/versions.js';
+
+const RUN_CHECKS = path.join(
+  import.meta.dirname,
+  's3-checkpoint-saver-check',
+  'run_checks.py',
+);
+
+interface CheckpointConfig {
+  thread_id: string;
+  checkpoint_ns: string;
+  checkpoint_id: string;
+}
+
+interface SavedCheckpoint {
+  config: CheckpointConfig;
+  parent: CheckpointConfig | null;
+}
+
+interface NamespaceReads {
+  latest: SavedCheckpoint;
+  byId: Record<string, SavedCheckpoint>;
+  list: SavedCheckpoint[];
+}
+
+interface SaverResults {
+  reads: Record<'root' | 'child:task', NamespaceReads>;
+  turns: { seen: string[][]; final: string[] };
+}
+
+type ModeResults = Record<'reference' | 's3', SaverResults>;
+
+interface Results {
+  released: { loaded: SavedCheckpoint; next: SavedCheckpoint };
+  sync: ModeResults;
+  async: ModeResults;
+}
+
+describe('generated S3CheckpointSaver', { timeout: 600_000 }, () => {
+  let results: Results;
+  let workDir: string;
+
+  beforeAll(() => {
+    const tree = createTreeUsingTsSolutionSetup();
+    ensureLangchainS3CheckpointSaver(tree);
+    workDir = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'py-s3-checkpoint-saver-')),
+    );
+    writeTreeDir(tree, getPythonAgentConnectionProjectDir(tree), workDir);
+
+    const output = execFileSync(
+      'uv',
+      [
+        'run',
+        '--no-project',
+        '--python',
+        pyenvPythonVersion(),
+        ...PY_AGENT_S3_CHECKPOINT_SAVER_VERIFIER_DEPENDENCIES.flatMap((dep) => [
+          '--with',
+          dep,
+        ]),
+        'python',
+        RUN_CHECKS,
+        workDir,
+        getPythonAgentConnectionModuleName(tree),
+      ],
+      {
+        cwd: workDir,
+        env: isolatedEnv(),
+        encoding: 'utf-8',
+        timeout: 540_000,
+      },
+    );
+    const line = output.split('\n').find((l) => l.startsWith('RESULTS '));
+    if (!line) {
+      throw new Error(`No results from the S3 checkpoint saver:\n${output}`);
+    }
+    results = JSON.parse(line.slice('RESULTS '.length));
+  }, 600_000);
+
+  afterAll(() => {
+    if (workDir) {
+      fs.rmSync(workDir, { recursive: true, force: true });
+    }
+  });
+
+  it('should load a checkpoint stored without a parent id and link the next one to it', () => {
+    const { loaded, next } = results.released;
+
+    expect(loaded.config.checkpoint_id).toBe('checkpoint-1');
+    expect(loaded.parent).toBeNull();
+    expect(next.parent?.checkpoint_id).toBe('checkpoint-1');
+  });
+
+  describe.each(['sync', 'async'] as const)('%s methods', (mode) => {
+    it.each(['root', 'child:task'] as const)(
+      'should return the previous checkpoint as the parent in the %s namespace',
+      (namespace) => {
+        const { list } = results[mode].s3.reads[namespace];
+
+        expect(
+          list.map(({ config, parent }) => [
+            config.checkpoint_id,
+            parent?.checkpoint_id ?? null,
+          ]),
+        ).toEqual([
+          ['checkpoint-4', 'checkpoint-1'],
+          ['checkpoint-3', 'checkpoint-2'],
+          ['checkpoint-2', 'checkpoint-1'],
+          ['checkpoint-1', null],
+        ]);
+      },
+    );
+
+    it.each(['root', 'child:task'] as const)(
+      'should read and list the %s namespace as InMemorySaver does',
+      (namespace) => {
+        const { reference, s3 } = results[mode];
+
+        expect(s3.reads[namespace]).toEqual(reference.reads[namespace]);
+      },
+    );
+
+    it('should keep DeltaChannel state between turns', () => {
+      const { turns } = results[mode].s3;
+
+      expect(turns.seen.at(-1)).toEqual([
+        'one',
+        'reply',
+        'two',
+        'reply',
+        'three',
+      ]);
+      expect(turns.final).toEqual([
+        'one',
+        'reply',
+        'two',
+        'reply',
+        'three',
+        'reply',
+      ]);
+    });
+  });
+});
