@@ -278,7 +278,10 @@ const migrateLangchainAgUi = async (
   await applyGritQL(
     tree,
     mainPath,
-    pyRewrite('request.app.state.agui_agent.run', 'get_agui_agent().run'),
+    pyRewrite(
+      'request.app.state.agui_agent.run',
+      'get_agui_agent().clone().run',
+    ),
   );
   // Once the build is deferred to the request, this blanket `except` is where
   // a failed build lands, so it logs rather than reporting only through the
