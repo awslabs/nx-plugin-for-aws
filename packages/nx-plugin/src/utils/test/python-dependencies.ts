@@ -72,3 +72,17 @@ export const PY_AGENT_LAZY_BUILD_VERIFIER_DEPENDENCIES: string[] =
     'langgraph-checkpoint-sqlite',
     'strands-agents',
   ]);
+
+export const PY_AGENT_OVERLAPPING_RUNS_VERIFIER_DEPENDENCIES: string[] =
+  withPyVersions(PY_AGENT_DEPENDENCIES, [
+    'ag-ui-langgraph',
+    'ag-ui-protocol',
+    'aiosqlite',
+    'aws-lambda-powertools',
+    'boto3',
+    'fastapi',
+    'langchain',
+    'langchain-aws',
+    'langgraph',
+    'langgraph-checkpoint-sqlite',
+  ]);

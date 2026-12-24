@@ -534,7 +534,7 @@ dev-dependencies = []
         '@cache\ndef get_agui_agent() -> LangGraphAgent:',
       );
       expect(mainContent).toContain('graph=get_cached_agent(),');
-      expect(mainContent).toContain('get_agui_agent().run(input_data)');
+      expect(mainContent).toContain('get_agui_agent().clone().run(input_data)');
 
       // That build runs inside the handler's blanket `except`, which encodes
       // the failure into a RUN_ERROR event and would otherwise swallow it. The
