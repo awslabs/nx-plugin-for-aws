@@ -684,6 +684,11 @@ dev-dependencies = []
       // (e.g. the chat CLI) render it.
       expect(mainContent).toContain('add_artifact');
       expect(mainContent).toContain('get_current_session_id');
+      // A reply can be a list of content blocks (e.g. thinking followed by
+      // text), which TextPart rejects, so only its text is published.
+      expect(mainContent).toContain(
+        'reply = _text(result["messages"][-1].content)',
+      );
 
       // The agent is resolved before the task is enqueued and started, so a
       // build failure answers the caller with an error instead of leaving a
