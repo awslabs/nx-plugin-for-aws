@@ -127,6 +127,22 @@ curl http://localhost:<port>/health
 
 サーバーには、独自のルートに置き換えるサンプルルートもあります。`GET /echo?message=<x>`は`{"message":"<x>"}`を返します。`message`パラメータは必須で、最大1024文字です。パラメータなし、または長い値のリクエストは、ステータス422を取得します。
 
+### AWS Emulatorに対する実行
+
+`<name>-serve`ターゲットは`LOCAL_DEV=true`を設定します。サービスを<Link path="guides/py-dynamodb">DynamoDBテーブル</Link>に接続すると、提供されたクライアントはその変数を読み取り、接続が開始するローカルDynamoDBコンテナと通信するため、デプロイされたサービスが取るコードパスは決して実行されません。`<name>-emulate`ターゲットは、`LOCAL_DEV`を設定せずに同じサーバーを実行し、自分のマシン上の[AWS Emulator](https://docs.aws.amazon.com/emulator/latest/userguide/what-is-service.html)に対して実行します：
+
+<NxCommands commands={['run your-project:container-emulate']} />
+
+これはエミュレーターを起動し（またはすでに実行中のものにアタッチし）、<Link path="guides/runtime-config">ランタイム設定</Link>が存在するAWS AppConfigアプリケーションを作成し、上記の`<name>-serve`コマンドをそれに対して実行します。サービスは、エミュレーターから設定と、その設定が指定するテーブルを読み取るため、何もデプロイせずにデプロイされたときと同じコードパスを取ります。
+
+<Link path="guides/py-rdb">データベース</Link>接続は例外です。エミュレーターはAmazon RDS APIを提供しますが、データベースエンジンは実行しないため、ランタイム設定が指定するクラスターに接続するサービスは、そこでリッスンしているものを見つけられません。rdb接続されたサービスは、ローカルデータベースコンテナを起動する`<name>-serve`で実行してください。
+
+`emulate`ターゲットを持つプロジェクト内のすべてのコンポーネントを起動するには、プロジェクトレベルの`emulate`ターゲットを使用します：
+
+<NxCommands commands={['emulate your-project']} />
+
+エミュレーターは最初にインストールする必要があります。それについて、およびエミュレーターが行わないことについては、<Link path="guides/aws-emulator">AWS Emulator</Link>ガイドを参照してください。
+
 ## イメージのビルドとスキャン
 
 `<name>-docker`ターゲットは、`architecture`オプションのCPUアーキテクチャ用のサービスのイメージをビルドします（`linux/arm64`または`linux/amd64`）。最初に一致するバンドルターゲット（`bundle-arm`または`bundle-x86`）を実行し、そのアーキテクチャ用のコードと依存関係を`dist/<project root>/bundle-arm`または`dist/<project root>/bundle-x86`に書き込みます。集約`bundle`ターゲットはそれに依存します。次に、`<name>-docker`ターゲットは、そのフォルダー、`Dockerfile`、`.dockerignore`を`dist/<project root>/docker/<name>`にコピーし、そのフォルダーをビルドコンテキスト（イメージビルドが読み取れるファイル）としてイメージをビルドします。ワークスペースが設定されているコンテナエンジン、`docker`または[Finch](https://runfinch.com/)を使用します。ターゲットは、プロジェクト内のすべてのイメージをビルドする集約`docker`ターゲットの一部として実行されます。
