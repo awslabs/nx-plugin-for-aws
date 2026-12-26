@@ -2,6 +2,7 @@ import uuid
 
 import uvicorn
 from bedrock_agentcore.runtime.models import PingStatus
+from langchain_core.messages import AIMessage
 from pydantic import BaseModel, Field
 from <%- agentConnectionModuleName %> import get_current_session_id, session_id_context
 
@@ -41,6 +42,10 @@ async def handle_invoke(agent, input: InvokeInput, session_id: str):
             stream_mode="messages",
         )
         async for message_chunk, _metadata in stream:
+            # "messages" mode also yields the ToolMessage each tool returns. Only
+            # the model's own reply is sent back, not the raw tool output.
+            if not isinstance(message_chunk, AIMessage):
+                continue
             text = _text(message_chunk.content)
             if text:
                 yield StreamChunk(content=text)
