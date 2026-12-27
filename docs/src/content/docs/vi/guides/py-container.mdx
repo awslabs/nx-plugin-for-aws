@@ -127,6 +127,22 @@ curl http://localhost:<port>/health
 
 Máy chủ cũng có một route mẫu mà bạn thay thế bằng các route của riêng mình. `GET /echo?message=<x>` trả về `{"message":"<x>"}`. Tham số `message` là bắt buộc và có thể dài tối đa 1024 ký tự. Một yêu cầu không có nó, hoặc với giá trị dài hơn, nhận status 422.
 
+### Chạy với AWS Emulator
+
+Target `<name>-serve` đặt `LOCAL_DEV=true`. Khi bạn kết nối dịch vụ của mình với <Link path="guides/py-dynamodb">bảng DynamoDB</Link>, client được cung cấp đọc biến đó và giao tiếp với container DynamoDB cục bộ mà kết nối khởi động, vì vậy đường dẫn mã mà dịch vụ đã triển khai của bạn thực hiện không bao giờ được thực thi. Target `<name>-emulate` chạy cùng một máy chủ với `LOCAL_DEV` không được đặt, với [AWS Emulator](https://docs.aws.amazon.com/emulator/latest/userguide/what-is-service.html) trên máy của chính bạn:
+
+<NxCommands commands={['run your-project:container-emulate']} />
+
+Nó khởi động emulator (hoặc gắn vào một emulator đã chạy), tạo ứng dụng AWS AppConfig mà <Link path="guides/runtime-config">runtime configuration</Link> của bạn tồn tại trong đó, và chạy lệnh `<name>-serve` ở trên với nó. Dịch vụ của bạn sau đó đọc cấu hình của nó, và bảng mà cấu hình đó đặt tên, từ emulator, vì vậy nó thực hiện cùng một đường dẫn mã mà nó thực hiện khi được triển khai mà không cần triển khai trước.
+
+Kết nối <Link path="guides/py-rdb">database</Link> là ngoại lệ. Emulator phục vụ Amazon RDS API nhưng không chạy công cụ cơ sở dữ liệu nào, vì vậy một dịch vụ kết nối với cluster mà runtime configuration của nó đặt tên không tìm thấy gì đang lắng nghe ở đó. Chạy dịch vụ được kết nối rdb với `<name>-serve`, khởi động container cơ sở dữ liệu cục bộ.
+
+Để khởi động mọi thành phần trong dự án có target `emulate`, hãy sử dụng target `emulate` cấp dự án:
+
+<NxCommands commands={['emulate your-project']} />
+
+Emulator phải được cài đặt trước. Xem hướng dẫn <Link path="guides/aws-emulator">AWS Emulator</Link> cho điều đó, và cho những gì emulator không làm.
+
 ## Xây dựng và quét Image
 
 Target `<name>-docker` xây dựng một image của dịch vụ của bạn cho kiến trúc CPU trong tùy chọn `architecture`, `linux/arm64` hoặc `linux/amd64`. Nó chạy bundle target tương ứng trước, `bundle-arm` hoặc `bundle-x86`, ghi mã của bạn và các dependency của nó cho kiến trúc đó vào `dist/<project root>/bundle-arm` hoặc `dist/<project root>/bundle-x86`. Target tổng hợp `bundle` phụ thuộc vào nó. Target `<name>-docker` sau đó sao chép thư mục đó, `Dockerfile` và `.dockerignore` vào `dist/<project root>/docker/<name>`, và xây dựng image với thư mục đó làm build context (các tệp mà quá trình xây dựng image có thể đọc). Nó sử dụng container engine mà workspace của bạn được thiết lập, `docker` hoặc [Finch](https://runfinch.com/). Target chạy như một phần của target tổng hợp `docker`, xây dựng mọi image trong dự án.
