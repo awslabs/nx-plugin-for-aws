@@ -11,18 +11,18 @@ import { execSync } from 'child_process';
 export const getGitIncludedFiles = (tree: Tree): string[] => {
   return [
     // Git tracked files
-    ...execSync('git ls-files --exclude-standard', {
+    ...execSync('git ls-files -z --exclude-standard', {
       encoding: 'utf-8',
       cwd: tree.root,
     })
-      .split('\n')
+      .split('\0')
       .filter((x) => x),
     // Untracked files that aren't ignored
-    ...execSync('git ls-files --others --exclude-standard', {
+    ...execSync('git ls-files -z --others --exclude-standard', {
       encoding: 'utf-8',
       cwd: tree.root,
     })
-      .split('\n')
+      .split('\0')
       .filter((x) => x),
   ].filter((f) => tree.exists(f));
 };
