@@ -73,7 +73,7 @@ export const PY_AGENT_LAZY_BUILD_VERIFIER_DEPENDENCIES: string[] =
     'strands-agents',
   ]);
 
-export const PY_AGENT_OVERLAPPING_RUNS_VERIFIER_DEPENDENCIES: string[] =
+export const PY_AGENT_LANGCHAIN_AG_UI_VERIFIER_DEPENDENCIES: string[] =
   withPyVersions(PY_AGENT_DEPENDENCIES, [
     'ag-ui-langgraph',
     'ag-ui-protocol',

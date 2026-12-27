@@ -10,7 +10,7 @@ import { getProjects } from '@nx/devkit';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { getPythonAgentConnectionModuleName } from '../../utils/agent-connection/agent-connection.js';
 import { isolatedEnv, writeTreeDir } from '../../utils/test/py-runtime.js';
-import { PY_AGENT_OVERLAPPING_RUNS_VERIFIER_DEPENDENCIES } from '../../utils/test/python-dependencies.js';
+import { PY_AGENT_LANGCHAIN_AG_UI_VERIFIER_DEPENDENCIES } from '../../utils/test/python-dependencies.js';
 import { createTreeUsingTsSolutionSetup } from '../../utils/test.js';
 import { pyenvPythonVersion } from '../../utils/versions.js';
 import { pyProjectGenerator } from '../project/generator.js';
@@ -93,7 +93,7 @@ describe('langchain AG-UI overlapping runs', { timeout: 600_000 }, () => {
         '--no-project',
         '--python',
         pyenvPythonVersion(),
-        ...PY_AGENT_OVERLAPPING_RUNS_VERIFIER_DEPENDENCIES.flatMap((dep) => [
+        ...PY_AGENT_LANGCHAIN_AG_UI_VERIFIER_DEPENDENCIES.flatMap((dep) => [
           '--with',
           dep,
         ]),
