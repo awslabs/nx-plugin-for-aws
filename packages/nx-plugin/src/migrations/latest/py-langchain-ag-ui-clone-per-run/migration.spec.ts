@@ -26,9 +26,11 @@ describe('py-langchain-ag-ui-clone-per-run migration', () => {
   const generateAgent = async (
     framework: 'langchain' | 'strands' = 'langchain',
     protocol: 'ag-ui' | 'http' | 'a2a' = 'ag-ui',
+    name?: string,
   ): Promise<string> => {
     await pyAgentGenerator(tree, {
       project: PROJECT,
+      name,
       framework,
       protocol,
       infra: 'none',
@@ -38,11 +40,11 @@ describe('py-langchain-ag-ui-clone-per-run migration', () => {
     return tree.read(MAIN, 'utf-8');
   };
 
-  const seed = (current: string, replacement: string): string => {
-    const contents = tree.read(MAIN, 'utf-8');
+  const seed = (current: string, replacement: string, main = MAIN): string => {
+    const contents = tree.read(main, 'utf-8');
     expect(contents).toContain(current);
     const seeded = contents.replace(current, replacement);
-    tree.write(MAIN, seeded);
+    tree.write(main, seeded);
     return seeded;
   };
 
@@ -62,6 +64,21 @@ describe('py-langchain-ag-ui-clone-per-run migration', () => {
     const result = await migration(tree);
 
     expect(tree.read(MAIN, 'utf-8')).toBe(generated);
+    expect(result.nextSteps).toEqual([]);
+  });
+
+  it('should bring every agent in a project to what the generator writes', async () => {
+    await generateAgent('langchain', 'ag-ui', 'first');
+    await generateAgent('langchain', 'ag-ui', 'second');
+    const mains = ['first', 'second'].map(
+      (name) => `packages/agents/proj_agents/${name}/main.py`,
+    );
+    const generated = mains.map((main) => tree.read(main, 'utf-8'));
+    for (const main of mains) seed(CLONED, SHARED, main);
+
+    const result = await migration(tree);
+
+    expect(mains.map((main) => tree.read(main, 'utf-8'))).toEqual(generated);
     expect(result.nextSteps).toEqual([]);
   });
 
