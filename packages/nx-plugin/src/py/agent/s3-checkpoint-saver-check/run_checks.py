@@ -29,6 +29,7 @@ NAMESPACES = ["", "child:task"]
 class FakeS3:
     def __init__(self) -> None:
         self.objects: dict[str, bytes] = {}
+        self.listed: list[str] = []
 
     def put_object(self, Bucket: str, Key: str, Body: str, ContentType: str) -> None:
         self.objects[Key] = Body.encode()
@@ -42,6 +43,7 @@ class FakeS3:
         return self
 
     def paginate(self, Bucket: str, Prefix: str) -> list[dict[str, Any]]:
+        self.listed.append(Prefix)
         return [{"Contents": [{"Key": key} for key in sorted(self.objects) if key.startswith(Prefix)]}]
 
 
@@ -58,7 +60,11 @@ def checkpoint_args(checkpoint_id: str, step: int) -> tuple[Any, Any, Any]:
 def describe(saved: Any) -> Any:
     if saved is None:
         return None
-    return {"config": saved.config["configurable"], "parent": saved.parent_config and saved.parent_config["configurable"]}
+    return {
+        "config": saved.config["configurable"],
+        "parent": saved.parent_config and saved.parent_config["configurable"],
+        "writes": saved.pending_writes,
+    }
 
 
 async def seed(saver: Any, use_async: bool) -> None:
@@ -67,6 +73,8 @@ async def seed(saver: Any, use_async: bool) -> None:
         for step, checkpoint_id in enumerate(IDS[:3]):
             args = checkpoint_args(checkpoint_id, step)
             config = await saver.aput(config, *args) if use_async else saver.put(config, *args)
+            writes = [("log", checkpoint_id)]
+            await saver.aput_writes(config, writes, "task") if use_async else saver.put_writes(config, writes, "task")
         fork = config_for(checkpoint_ns, IDS[0])
         args = checkpoint_args(IDS[3], 3)
         await saver.aput(fork, *args) if use_async else saver.put(fork, *args)
@@ -148,10 +156,23 @@ def read_released_checkpoint() -> dict[str, Any]:
     return {"loaded": loaded, "next": describe(saver.get_tuple(config_for("")))}
 
 
+async def read_filtered_writes(use_async: bool) -> list[str]:
+    client = FakeS3()
+    saver = S3CheckpointSaver("bucket", s3_client=client)
+    await seed(saver, use_async)
+    client.listed.clear()
+    options = {"filter": {"source": "input"}}
+    if use_async:
+        [_ async for _ in saver.alist(config_for(""), **options)]
+    else:
+        list(saver.list(config_for(""), **options))
+    return [prefix.split("/")[-2] for prefix in client.listed if "/writes/" in prefix]
+
+
 async def main() -> None:
     results: dict[str, Any] = {"released": read_released_checkpoint()}
     for mode, use_async in (("sync", False), ("async", True)):
-        results[mode] = {}
+        results[mode] = {"filteredWrites": await read_filtered_writes(use_async)}
         for name, create in (
             ("reference", InMemorySaver),
             ("s3", lambda: S3CheckpointSaver("bucket", s3_client=FakeS3())),

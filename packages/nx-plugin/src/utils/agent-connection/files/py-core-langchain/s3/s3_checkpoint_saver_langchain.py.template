@@ -121,6 +121,9 @@ class S3CheckpointSaver(BaseCheckpointSaver[str]):
             yield from page.get("Contents", [])
 
     def get_tuple(self, config: RunnableConfig) -> CheckpointTuple | None:
+        return self._find_tuple(config, filter=None)
+
+    def _find_tuple(self, config: RunnableConfig, filter: dict[str, Any] | None) -> CheckpointTuple | None:
         thread_id = str(config["configurable"]["thread_id"])
         checkpoint_ns = config["configurable"].get("checkpoint_ns", "")
 
@@ -130,6 +133,8 @@ class S3CheckpointSaver(BaseCheckpointSaver[str]):
                 response = self.s3_client.get_object(Bucket=self.bucket_name, Key=key)
                 checkpoint_data = response["Body"].read().decode("utf-8")
                 checkpoint, metadata, parent_checkpoint_id = _deserialize_checkpoint_data(checkpoint_data, self.serde)
+                if filter and not all(metadata.get(k) == v for k, v in filter.items()):
+                    return None
 
                 pending_writes = self._get_writes(thread_id, checkpoint_ns, checkpoint_id)
 
@@ -156,7 +161,7 @@ class S3CheckpointSaver(BaseCheckpointSaver[str]):
                 raise RuntimeError(f"Failed to get checkpoint: {e}") from e
 
         # No checkpoint_id given - resolve the latest one the same way list() does.
-        return next(self.list(config, limit=1), None)
+        return next(self.list(config, filter=filter, limit=1), None)
 
     # `builtins.list` is used here (rather than the bare `list` type) because this class
     # defines its own `list` method below, which shadows the builtin for annotations
@@ -223,18 +228,17 @@ class S3CheckpointSaver(BaseCheckpointSaver[str]):
             checkpoints.sort(key=lambda x: x[2], reverse=True)
 
             for thread_id, checkpoint_ns, checkpoint_id in checkpoints:
-                checkpoint_tuple = self.get_tuple(
+                checkpoint_tuple = self._find_tuple(
                     RunnableConfig(
                         configurable={
                             "thread_id": thread_id,
                             "checkpoint_ns": checkpoint_ns,
                             "checkpoint_id": checkpoint_id,
                         }
-                    )
+                    ),
+                    filter,
                 )
-                if checkpoint_tuple and (
-                    not filter or all(checkpoint_tuple.metadata.get(k) == v for k, v in filter.items())
-                ):
+                if checkpoint_tuple:
                     yield checkpoint_tuple
                     if limit is not None:
                         limit -= 1
@@ -255,9 +259,7 @@ class S3CheckpointSaver(BaseCheckpointSaver[str]):
         checkpoint_id = checkpoint["id"]
 
         full_metadata = get_checkpoint_metadata(config, metadata)
-        checkpoint_data = _serialize_checkpoint_data(
-            checkpoint, full_metadata, get_checkpoint_id(config), self.serde
-        )
+        checkpoint_data = _serialize_checkpoint_data(checkpoint, full_metadata, get_checkpoint_id(config), self.serde)
         key = _get_checkpoint_key(self.prefix, thread_id, checkpoint_ns, checkpoint_id)
 
         try:

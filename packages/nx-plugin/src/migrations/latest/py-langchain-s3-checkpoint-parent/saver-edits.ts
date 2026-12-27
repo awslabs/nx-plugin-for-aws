@@ -18,6 +18,21 @@ const pySaverEdit = (from: string, to: string, where = ''): SaverEdit => {
 const SERIALIZE_SIGNATURE =
   'language python\n`def _serialize_checkpoint_data(checkpoint: Checkpoint, metadata: CheckpointMetadata, $serde) -> str: $_`';
 
+const DESERIALIZE_CHECKPOINT =
+  'checkpoint, metadata = _deserialize_checkpoint_data(checkpoint_data, self.serde)';
+
+const GET_TUPLE = `language python
+\`def $name(self, $params) -> CheckpointTuple | None: $body\` where { $name <: \`get_tuple\`, $body <: contains \`${DESERIALIZE_CHECKPOINT}\``;
+
+const GET_TUPLE_THEN_FIND_TUPLE = `get_tuple(self, config: RunnableConfig) -> CheckpointTuple | None:
+    return self._find_tuple(config, filter=None)
+
+def _find_tuple`;
+
+const FILTER_BEFORE_WRITES = `checkpoint, metadata, parent_checkpoint_id = _deserialize_checkpoint_data(checkpoint_data, self.serde)
+if filter and not all(metadata.get(k) == v for k, v in filter.items()):
+    return None`;
+
 const LIST_PREFIX = `if config is None:
     prefix = f"{self.prefix}checkpoints/"
 else:
@@ -38,12 +53,14 @@ else:
     else:
         prefix = f"{self.prefix}checkpoints/{thread_id}/{_normalize_checkpoint_ns(checkpoint_ns)}/"`;
 
-const YIELD_THEN_COUNT = `if $matches:
+const YIELD_THEN_COUNT = `if checkpoint_tuple:
     yield checkpoint_tuple
     if limit is not None:
         limit -= 1
         if limit == 0:
             return`;
+
+export const SAVED_PARENT_ID = 'language python\n`"parent_checkpoint_id"`';
 
 export const SAVER_EDITS: SaverEdit[] = [
   {
@@ -63,9 +80,18 @@ export const SAVER_EDITS: SaverEdit[] = [
     'return checkpoint, metadata',
     '`return checkpoint, metadata, parsed.get("parent_checkpoint_id")`',
   ),
+  {
+    released: `${GET_TUPLE} }`,
+    rewrite: `${GET_TUPLE}, $name => raw\`${GET_TUPLE_THEN_FIND_TUPLE}\`, $params => \`config: RunnableConfig, filter: dict[str, Any] | None\` }`,
+  },
+  pySaverEdit(DESERIALIZE_CHECKPOINT, `raw\`${FILTER_BEFORE_WRITES}\``),
   pySaverEdit(
-    'checkpoint, metadata = _deserialize_checkpoint_data(checkpoint_data, self.serde)',
-    '`checkpoint, metadata, parent_checkpoint_id = _deserialize_checkpoint_data(checkpoint_data, self.serde)`',
+    'self.list(config, limit=1)',
+    '`self.list(config, filter=filter, limit=1)`',
+  ),
+  pySaverEdit(
+    'self.get_tuple(RunnableConfig($candidate))',
+    '`self._find_tuple(RunnableConfig($candidate), filter)`',
   ),
   pySaverEdit(
     '"parents" in metadata and checkpoint_ns in metadata["parents"]',
@@ -75,7 +101,7 @@ export const SAVER_EDITS: SaverEdit[] = [
   pySaverEdit(LIST_PREFIX, `raw\`${LIST_PREFIX_WITH_CHECKPOINT_ID}\``),
   pySaverEdit('if limit:\n    checkpoints = checkpoints[:limit]', '.'),
   pySaverEdit(
-    'if $matches:\n    yield checkpoint_tuple',
+    'if checkpoint_tuple and (not filter or all(checkpoint_tuple.metadata.get(k) == v for k, v in filter.items())):\n    yield checkpoint_tuple',
     `raw\`${YIELD_THEN_COUNT}\``,
   ),
   pySaverEdit(

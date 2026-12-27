@@ -32,12 +32,25 @@ interface CheckpointConfig {
 interface SavedCheckpoint {
   config: CheckpointConfig;
   parent: CheckpointConfig | null;
+  writes: [taskId: string, channel: string, value: string][];
 }
 
 interface NamespaceReads {
   latest: SavedCheckpoint;
   byId: Record<string, SavedCheckpoint>;
+  missing: SavedCheckpoint | null;
   list: SavedCheckpoint[];
+  filter: SavedCheckpoint[];
+  filterThenLimit: SavedCheckpoint[];
+  filterBeforeAndLimit: SavedCheckpoint[];
+  limit: SavedCheckpoint[];
+  limitAboveCount: SavedCheckpoint[];
+  limitZero: SavedCheckpoint[];
+  limitNegative: SavedCheckpoint[];
+  checkpointId: SavedCheckpoint[];
+  checkpointIdMissing: SavedCheckpoint[];
+  checkpointIdFilteredOut: SavedCheckpoint[];
+  checkpointIdNotBefore: SavedCheckpoint[];
 }
 
 interface SaverResults {
@@ -45,7 +58,11 @@ interface SaverResults {
   turns: { seen: string[][]; final: string[] };
 }
 
-type ModeResults = Record<'reference' | 's3', SaverResults>;
+interface ModeResults {
+  reference: SaverResults;
+  s3: SaverResults;
+  filteredWrites: string[];
+}
 
 interface Results {
   released: { loaded: SavedCheckpoint; next: SavedCheckpoint };
@@ -138,17 +155,18 @@ describe('generated S3CheckpointSaver', { timeout: 600_000 }, () => {
       },
     );
 
-    it('should keep DeltaChannel state between turns', () => {
-      const { turns } = results[mode].s3;
-
-      expect(turns.seen.at(-1)).toEqual([
-        'one',
-        'reply',
-        'two',
-        'reply',
-        'three',
+    it('should fetch pending writes only for checkpoints that match the filter', () => {
+      expect(results[mode].filteredWrites).toEqual([
+        'checkpoint-3',
+        'checkpoint-1',
       ]);
-      expect(turns.final).toEqual([
+    });
+
+    it('should keep DeltaChannel state between turns as InMemorySaver does', () => {
+      const { reference, s3 } = results[mode];
+
+      expect(s3.turns).toEqual(reference.turns);
+      expect(s3.turns.final).toEqual([
         'one',
         'reply',
         'two',
