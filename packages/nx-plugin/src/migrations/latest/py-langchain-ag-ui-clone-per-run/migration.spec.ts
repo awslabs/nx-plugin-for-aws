@@ -88,20 +88,23 @@ describe('py-langchain-ag-ui-clone-per-run migration', () => {
     expect(tree.read(MAIN, 'utf-8')).toBe(expected);
   });
 
-  it('should match a protocol recorded in upper case', async () => {
-    const generated = await generateAgent();
-    seed(CLONED, SHARED);
-    const project = readProjectConfiguration(tree, PROJECT);
-    const { components } = project.metadata as {
-      components: ComponentMetadata[];
-    };
-    for (const component of components) component.protocol = 'AG-UI';
-    updateProjectConfiguration(tree, PROJECT, project);
+  it.each([{ protocol: 'AG-UI' }, { generator: 'py#strands-agent' }])(
+    'should match an agent recorded with %o',
+    async (recorded) => {
+      const generated = await generateAgent();
+      seed(CLONED, SHARED);
+      const project = readProjectConfiguration(tree, PROJECT);
+      const { components } = project.metadata as {
+        components: ComponentMetadata[];
+      };
+      for (const component of components) Object.assign(component, recorded);
+      updateProjectConfiguration(tree, PROJECT, project);
 
-    await migration(tree);
+      await migration(tree);
 
-    expect(tree.read(MAIN, 'utf-8')).toBe(generated);
-  });
+      expect(tree.read(MAIN, 'utf-8')).toBe(generated);
+    },
+  );
 
   it('should change nothing on a second run', async () => {
     await generateAgent();

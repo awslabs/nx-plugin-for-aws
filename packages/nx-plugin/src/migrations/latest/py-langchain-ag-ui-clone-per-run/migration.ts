@@ -12,14 +12,14 @@ import { applyGritQL, matchGritQL } from '../../../utils/ast.js';
 import { formatFilesInSubtree } from '../../../utils/format.js';
 import type { ComponentMetadata } from '../../../utils/nx.js';
 
-const PY_AGENT_GENERATOR = 'py#agent';
+const PY_AGENT_GENERATORS = ['py#agent', 'py#strands-agent'];
 
 const SHARED_AGENTS = ['get_agui_agent()', 'request.app.state.agui_agent'];
 
 const python = (pattern: string) => `language python\n${pattern}`;
 
 const isLangchainAgUi = (component: ComponentMetadata): boolean =>
-  component.generator === PY_AGENT_GENERATOR &&
+  PY_AGENT_GENERATORS.includes(component.generator) &&
   component.framework === 'langchain' &&
   (component.protocol ?? '').toLowerCase() === 'ag-ui';
 

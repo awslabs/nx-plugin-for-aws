@@ -19,6 +19,7 @@ import { formatFilesInSubtree } from '../../../utils/format.js';
 import { toClassName } from '../../../utils/names.js';
 import type { ComponentMetadata } from '../../../utils/nx.js';
 import { createTreeUsingTsSolutionSetup } from '../../../utils/test.js';
+import { importMigration } from '../../../utils/test-migration.js';
 import migration from './migration.js';
 import {
   AGUI_BUILDER_OPEN,
@@ -459,6 +460,7 @@ describe('agent-runtime-config-lazy', () => {
       await regressAll(tree, files, edits);
 
       const { nextSteps } = await migration(tree);
+      await (await importMigration('py-langchain-ag-ui-clone-per-run'))(tree);
 
       expect(snapshotOf(tree, files)).toEqual(generated);
       // A transform that applied cleanly leaves the user nothing to do, so it
@@ -479,6 +481,7 @@ describe('agent-runtime-config-lazy', () => {
       await regressAll(tree, files, edits);
 
       await migration(tree);
+      await (await importMigration('py-langchain-ag-ui-clone-per-run'))(tree);
 
       expect(snapshotOf(tree, files)).toEqual(generated);
     });
@@ -590,6 +593,7 @@ describe('agent-runtime-config-lazy', () => {
         }));
 
         const { nextSteps } = await migration(tree);
+        await (await importMigration('py-langchain-ag-ui-clone-per-run'))(tree);
 
         expect(snapshotOf(tree, agent.files)).toEqual(generated);
         expect(nextSteps).toEqual([]);
