@@ -954,6 +954,36 @@ describe('fastapi project generator', () => {
       expect(
         projectConfig.targets['test-api-container-emulate'],
       ).toBeUndefined();
+      // py#container's own emulate target would wrap a second copy of the same
+      // server, so the project is left with exactly one emulate path.
+      expect(projectConfig.targets.emulate.dependsOn).toBeUndefined();
+    });
+
+    // The same surgery as `serve` and `dev` above, on the other runner:
+    // re-running the generator must drop py#container's emulate target again
+    // without taking an edge another generator added to the project's
+    // `emulate` with it.
+    it('should keep an emulate dependency another component added when re-run', async () => {
+      await pyFastApiProjectGenerator(tree, ecsOptions('iam'));
+
+      const withConnection = readProjectConfiguration(tree, 'proj.test_api');
+      withConnection.targets.emulate.dependsOn = [
+        { projects: ['proj.my_table'], target: 'emulate' },
+      ];
+      updateProjectConfiguration(tree, 'proj.test_api', withConnection);
+
+      await pyFastApiProjectGenerator(tree, ecsOptions('iam'));
+
+      const projectConfig = readProjectConfiguration(tree, 'proj.test_api');
+      expect(projectConfig.targets.emulate.dependsOn).toEqual([
+        { projects: ['proj.my_table'], target: 'emulate' },
+      ]);
+      expect(
+        projectConfig.targets['test-api-container-emulate'],
+      ).toBeUndefined();
+      expect(projectConfig.targets.emulate.options.command).toBe(
+        'tsx ../../packages/common/scripts/src/emulator/emulate.ts uv run python -m proj_test_api.test_api_container.main',
+      );
     });
 
     it('should keep generating the OpenAPI spec the routes come from', async () => {
