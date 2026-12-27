@@ -73,6 +73,115 @@ describe('dev', () => {
       ]);
     });
 
+    it('should mirror the dependency onto emulate when both projects have a continuous emulate target', async () => {
+      // What a connected workspace looks like once both ends have the target:
+      // a React website whose `emulate` runs its dev server against the
+      // emulator, and an API whose own `emulate` wraps its `serve` command.
+      tree.write(
+        'apps/frontend/project.json',
+        JSON.stringify({
+          name: 'frontend',
+          root: 'apps/frontend',
+          sourceRoot: 'apps/frontend/src',
+          targets: {
+            dev: { executor: 'nx:run-commands', options: {} },
+            emulate: {
+              executor: 'nx:run-commands',
+              continuous: true,
+              options: {},
+            },
+          },
+        }),
+      );
+      tree.write(
+        'apps/backend/project.json',
+        JSON.stringify({
+          name: 'backend',
+          root: 'apps/backend',
+          sourceRoot: 'apps/backend/src',
+          targets: {
+            dev: {
+              executor: '@nxlv/python:run-commands',
+              continuous: true,
+              options: {},
+            },
+            emulate: {
+              executor: '@nxlv/python:run-commands',
+              continuous: true,
+              options: {},
+            },
+          },
+        }),
+      );
+
+      await addTargetToLocalDev(tree, 'frontend', 'backend', {
+        ...options,
+        additionalDependencyTargets: ['generate:test-api-client'],
+      });
+
+      const updatedProject = JSON.parse(
+        tree.read('apps/frontend/project.json', 'utf-8'),
+      );
+      // Each target keeps its own array, in the same order, so running
+      // `emulate` on the website starts the API's `emulate` rather than its
+      // `dev`.
+      expect(updatedProject.targets['emulate'].dependsOn).toEqual([
+        { projects: ['backend'], target: 'emulate' },
+        'generate:test-api-client',
+      ]);
+      expect(updatedProject.targets['dev'].dependsOn).toEqual([
+        { projects: ['backend'], target: 'dev' },
+        'generate:test-api-client',
+      ]);
+    });
+
+    it('should leave emulate alone when the target project has no emulate target', async () => {
+      // An API with no `emulate` target of its own — a generator that has not
+      // gained one yet. Naming it would give the user a target that cannot
+      // run, so only the `dev` edge is written.
+      tree.write(
+        'apps/frontend/project.json',
+        JSON.stringify({
+          name: 'frontend',
+          root: 'apps/frontend',
+          sourceRoot: 'apps/frontend/src',
+          targets: {
+            dev: { executor: 'nx:run-commands', options: {} },
+            emulate: {
+              executor: 'nx:run-commands',
+              continuous: true,
+              options: {},
+            },
+          },
+        }),
+      );
+      tree.write(
+        'apps/backend/project.json',
+        JSON.stringify({
+          name: 'backend',
+          root: 'apps/backend',
+          sourceRoot: 'apps/backend/src',
+          targets: {
+            dev: {
+              executor: '@nx/node:execute',
+              continuous: true,
+              options: {},
+            },
+          },
+        }),
+      );
+
+      await addTargetToLocalDev(tree, 'frontend', 'backend', options);
+
+      const updatedProject = JSON.parse(
+        tree.read('apps/frontend/project.json', 'utf-8'),
+      );
+      expect(updatedProject.targets['emulate'].dependsOn).toBeUndefined();
+      expect(updatedProject.targets['dev'].dependsOn).toEqual([
+        { projects: ['backend'], target: 'dev' },
+      ]);
+    });
+
     it('should append to existing dependsOn array', async () => {
       // Setup source project with dev target that already has dependencies
       tree.write(

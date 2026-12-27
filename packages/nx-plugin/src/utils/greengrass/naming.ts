@@ -27,9 +27,7 @@ export const RESERVED_COMPONENT_NAME_PREFIX = 'aws.greengrass.';
 
 /** Why a `ComponentName` failed validation. */
 export type ComponentNameIssueReason =
-  | 'invalid-characters'
-  | 'too-long'
-  | 'reserved-prefix';
+  'invalid-characters' | 'too-long' | 'reserved-prefix';
 
 export interface ComponentNameIssue {
   readonly reason: ComponentNameIssueReason;

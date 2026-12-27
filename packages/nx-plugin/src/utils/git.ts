@@ -48,9 +48,10 @@ export const isWithinGitRepo = (tree: Tree): boolean => {
  * Update a .gitignore file. Will create a new .gitignore file if it does not exist
  *
  * A trailing newline is kept rather than handed to `doUpdate` as an empty
- * pattern. Duplicate patterns are removed, but blank lines are kept where they
- * are. When the update adds and removes nothing the file is left untouched, so
- * re-running a caller is a no-op.
+ * pattern. A file that uses CRLF keeps CRLF; one that mixes both is normalized
+ * to CRLF when a pattern changes. Duplicate patterns are removed, but blank
+ * lines are kept where they are. When the update adds and removes nothing the
+ * file is left untouched, so re-running a caller is a no-op.
  */
 export const updateGitIgnore = (
   tree: Tree,
@@ -59,11 +60,14 @@ export const updateGitIgnore = (
 ) => {
   const gitIgnorePath = joinPathFragments(dir, '.gitignore');
   const existing = tree.read(gitIgnorePath, 'utf-8');
+  const eol = existing?.includes('\r\n') ? '\r\n' : '\n';
   const hasTrailingNewline = existing?.endsWith('\n') ?? false;
   const existingPatterns =
     existing === null
       ? []
-      : (hasTrailingNewline ? existing.slice(0, -1) : existing).split('\n');
+      : (hasTrailingNewline ? existing.replace(/\r?\n$/, '') : existing).split(
+          /\r?\n/,
+        );
   const seen = new Set<string>();
   const newPatterns = doUpdate([...existingPatterns]).filter((p) => {
     if (p.trim() === '') {
@@ -89,6 +93,6 @@ export const updateGitIgnore = (
 
   tree.write(
     gitIgnorePath,
-    newPatterns.join('\n') + (hasTrailingNewline ? '\n' : ''),
+    newPatterns.join(eol) + (hasTrailingNewline ? eol : ''),
   );
 };

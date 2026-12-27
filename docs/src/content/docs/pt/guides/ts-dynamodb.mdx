@@ -11,6 +11,7 @@ import Link from '@components/link.astro';
 import RunGenerator from '@components/run-generator.astro';
 import GeneratorParameters from '@components/generator-parameters.astro';
 import Snippet from '@components/snippet.astro';
+import NxCommands from '@components/nx-commands.astro';
 import ArchitectureDiagram from '@components/architecture-diagram.astro';
 
 Este gerador cria um novo projeto TypeScript DynamoDB apoiado pelo [Amazon DynamoDB](https://aws.amazon.com/dynamodb/), usando [ElectroDB](https://electrodb.dev/) para modelagem de entidades com segurança de tipo. Ele gera o código da aplicação e a infraestrutura necessária para provisionar e gerenciar uma tabela DynamoDB usando AWS CDK ou Terraform, com suporte para design de tabela única e desenvolvimento local integrado via DynamoDB Local.
@@ -46,8 +47,16 @@ Os scripts de desenvolvimento local são compartilhados entre todos os projetos 
 <FileTree>
   - packages/common/scripts/src/dynamodb
     - create-local-table.ts Creates the DynamoDB table in the local DynamoDB Local instance
+    - table.ts Reads `config.json` and creates the table it describes
     - pull-image.ts Pulls the DynamoDB Local image
     - start-container.ts Starts the DynamoDB Local container
+</FileTree>
+
+O gerador também adiciona um contribuidor <Link path="guides/aws-emulator">AWS Emulator</Link> para este projeto, que cria sua tabela no emulador — veja [Executando contra o AWS Emulator](#executando-contra-o-aws-emulator):
+
+<FileTree>
+  - packages/common/scripts/src/emulator/contributors
+    - my-table-dynamodb.ts Creates this project's table in the emulator and publishes its name
 </FileTree>
 
 ### Infraestrutura
@@ -132,6 +141,28 @@ O `src/client.ts` gerado exporta dois utilitários principais:
 ### Parando o DynamoDB Local
 
 <Snippet name="dynamodb/local-dev-windows" />
+
+### Executando contra o AWS Emulator
+
+`dev` executa sua tabela em um contêiner DynamoDB Local. [AWS Emulator](https://docs.aws.amazon.com/emulator/latest/userguide/what-is-service.html) é a outra maneira de trabalhar sem implantar: ele serve a API real do DynamoDB em sua própria máquina, então um projeto lendo esta tabela segue o mesmo caminho de código que segue quando implantado, incluindo a busca no AppConfig que resolve o nome da tabela.
+
+Este projeto não tem um target `emulate`, porque não há servidor para executar. Em vez disso, o gerador fornece um **contribuidor de emulador** para ele, `packages/common/scripts/src/emulator/contributors/<your-table>-dynamodb.ts`. Todo projeto com um target `emulate` executa todos os contribuidores nesse diretório, então executar o target de uma API conectada é o que cria sua tabela:
+
+<NxCommands commands={['emulate my-api']} />
+
+```
+@my-scope/my-table: table my-scope-my-table created in the emulator
+Local TRPC server listening on 127.0.0.1:2022
+```
+
+O contribuidor lê seu `config.json` e cria a tabela através do mesmo código que `create-local-table.ts` usa, então a tabela emulada tem as chaves e índices que suas tabelas local e implantada têm. Ele então publica o nome da tabela como <Link path="guides/runtime-config">configuração de tempo de execução</Link> sob o namespace `dynamodb`, identificado por `runtimeConfigKey` — que é o que `resolveTableName()` lê. Adicionar um GSI ao `config.json` alcança a tabela emulada na próxima execução.
+
+Duas coisas para saber:
+
+- O emulador mantém tudo na memória, então a tabela e seus itens desaparecem quando ele para, e a próxima execução cria uma vazia.
+- `dev` e `emulate` escrevem em armazenamentos diferentes. `dev` define `LOCAL_DEV=true` e o cliente fornecido fala com o contêiner; `emulate` deixa indefinido e o cliente fala com o emulador. Itens que você escreve em um não são visíveis no outro.
+
+Veja o guia <Link path="guides/aws-emulator">AWS Emulator</Link> para instalar o emulador e para o que ele não faz.
 
 ## Adicionando/Removendo Índices Secundários Globais
 

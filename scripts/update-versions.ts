@@ -674,8 +674,8 @@ const main = async () => {
       updatedTsVersions,
       updatedPyVersions,
     );
-    // After the lockstep, which can only hold a group back: this may move the
-    // @ag-ui group up to what the CopilotKit being written depends on.
+    // After the lockstep, which can only hold a group back: this may move a
+    // rule's followers up to what the source being written depends on.
     const exactDependencyNotes = await pinToExactDependencies(
       EXACT_DEPENDENCY_PINS,
       LOCKSTEP_GROUPS,
@@ -683,7 +683,7 @@ const main = async () => {
       updatedTsVersions,
       npmManifestField,
     );
-    // Fails the run rather than write a CopilotKit the @ag-ui pins don't match.
+    // Fails the run rather than write a source its followers' pins don't match.
     const exactDependencyFiles = await writeExactDependencySources(
       tree,
       EXACT_DEPENDENCY_PINS,

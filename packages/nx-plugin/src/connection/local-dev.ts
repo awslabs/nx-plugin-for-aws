@@ -13,6 +13,7 @@ import {
   addDependencyToTargetIfNotPresent,
   readProjectConfigurationUnqualified,
 } from '../utils/nx.js';
+import { EMULATE_TARGET } from '../utils/shared-emulator-scripts.js';
 
 export interface LocalDevOptions {
   apiName: string;
@@ -57,6 +58,29 @@ export const addTargetToLocalDev = async (
   for (const additional of options.additionalDependencyTargets ?? []) {
     addDependencyToTargetIfNotPresent(sourceProject, 'dev', additional);
   }
+
+  // The same edge for `emulate`, so starting the website against the emulator
+  // starts the API against it too. Each target keeps its own array, so neither
+  // changes what the other depends on. A target project with no `emulate`
+  // target of its own is left out rather than named and then failing to run.
+  if (
+    sourceProject.targets?.[EMULATE_TARGET] &&
+    targetProject.targets?.[EMULATE_TARGET]?.continuous
+  ) {
+    addDependencyToTargetIfNotPresent(sourceProject, EMULATE_TARGET, {
+      projects: [targetProject.name],
+      target: EMULATE_TARGET,
+    });
+    // Code generation the dev server reads is needed just the same.
+    for (const additional of options.additionalDependencyTargets ?? []) {
+      addDependencyToTargetIfNotPresent(
+        sourceProject,
+        EMULATE_TARGET,
+        additional,
+      );
+    }
+  }
+
   updateProjectConfiguration(tree, sourceProject.name, sourceProject);
 
   // Add an override to runtime-config.json for the dev target to use the local url

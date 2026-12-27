@@ -1,0 +1,233 @@
+<%_ if (infra === 'rest-lambda' || infra === 'none') { _%>
+import { RPCHandler } from '@orpc/server/aws-lambda';
+import { CORSPlugin } from '@orpc/server/plugins';
+import type { <%- apiGatewayEventType %> } from 'aws-lambda';
+import type { Context } from './init<% if (esm) { %>.js<% } %>';
+import { appRouter } from './router<% if (esm) { %>.js<% } %>';
+
+type OrpcApiGatewayEventV2 = Parameters<
+  InstanceType<typeof RPCHandler<Context>>['handle']
+>[0];
+
+const rpcHandler = new RPCHandler<Context>(appRouter, {
+  plugins: [
+    new CORSPlugin({
+      origin: (_origin, { context }) => getAllowedOrigin(context.event),
+      allowMethods: ['*'],
+    }),
+  ],
+});
+
+export const handler = awslambda.streamifyResponse<<%- apiGatewayEventType %>>(
+  async (event, responseStream, lambdaContext) => {
+    const v2Event = normalizeRestEventToV2(event);
+    const { matched } = await rpcHandler.handle(v2Event, responseStream, {
+      context: {
+        event,
+        lambdaContext,
+      },
+    });
+
+    if (!matched) {
+      const origin = getAllowedOrigin(event);
+      const stream = awslambda.HttpResponseStream.from(responseStream, {
+        statusCode: 404,
+        headers: {
+          'content-type': 'application/json',
+          'access-control-allow-origin': origin,
+          'access-control-allow-methods': '*',
+        },
+      });
+      stream.write(JSON.stringify({ message: 'Not Found' }));
+      stream.end();
+    }
+  },
+);
+
+/**
+ * Normalizes API Gateway REST API v1 events to the v2 shape expected by
+ * `@orpc/server/aws-lambda`.
+ */
+const normalizeRestEventToV2 = (
+  event: <%- apiGatewayEventType %>,
+): OrpcApiGatewayEventV2 => {
+  const headers: Record<string, string | undefined> = {};
+  for (const [key, value] of Object.entries(event.headers ?? {})) {
+    headers[key.toLowerCase()] = value;
+  }
+  for (const [key, values] of Object.entries(event.multiValueHeaders ?? {})) {
+    if (!values?.length) continue;
+    const normalizedKey = key.toLowerCase();
+    headers[normalizedKey] =
+      normalizedKey === 'cookie' ? values.join('; ') : values.join(', ');
+  }
+
+  const queryParams = new URLSearchParams();
+  if (event.multiValueQueryStringParameters) {
+    for (const [key, values] of Object.entries(
+      event.multiValueQueryStringParameters,
+    )) {
+      for (const value of values ?? []) {
+        queryParams.append(key, value);
+      }
+    }
+  } else if (event.queryStringParameters) {
+    for (const [key, value] of Object.entries(event.queryStringParameters)) {
+      if (value !== undefined) {
+        queryParams.set(key, value);
+      }
+    }
+  }
+
+  const cookieHeader =
+    event.multiValueHeaders?.cookie ??
+    event.multiValueHeaders?.Cookie ??
+    (headers.cookie ? [headers.cookie] : undefined);
+
+  return {
+    version: '2.0',
+    routeKey: `${event.httpMethod} ${event.resource}`,
+    rawPath: event.path || '/',
+    rawQueryString: queryParams.toString(),
+    ...(cookieHeader ? { cookies: cookieHeader } : {}),
+    headers,
+    queryStringParameters: event.queryStringParameters ?? undefined,
+    requestContext: {
+      domainName: event.requestContext.domainName ?? 'localhost',
+      http: {
+        method: event.httpMethod,
+        path: event.path || '/',
+        protocol: event.requestContext.protocol ?? 'HTTP/1.1',
+      },
+    },
+    body: event.body ?? undefined,
+    pathParameters: event.pathParameters ?? undefined,
+    isBase64Encoded: Boolean(event.isBase64Encoded),
+    stageVariables: event.stageVariables ?? undefined,
+  };
+};
+
+/**
+ * Restricts CORS origins to localhost and the domains specified in
+ * the ALLOWED_ORIGINS environment variable if set, or * otherwise.
+ * Customise using `restrictCorsTo` in your API CDK construct
+ */
+const getAllowedOrigin = (event: <%- apiGatewayEventType %> | undefined) => {
+  const origin = event?.headers?.origin ?? event?.headers?.Origin;
+  const allowedOrigins = process.env.ALLOWED_ORIGINS?.split(',') ?? [];
+  const isLocalHost =
+    origin && new Set(['localhost', '127.0.0.1']).has(new URL(origin).hostname);
+  const isAllowedOrigin = origin && allowedOrigins.includes(origin);
+  let corsOrigin = '*';
+  if (allowedOrigins.length > 0 && !isLocalHost) {
+    corsOrigin = isAllowedOrigin ? origin : allowedOrigins[0];
+  }
+  return corsOrigin;
+};
+<%_ } else { _%>
+import { RPCHandler } from '@orpc/server/fetch';
+import type {
+  <%- apiGatewayEventType %>,
+  APIGatewayProxyStructuredResultV2,
+  Context as LambdaContext,
+} from 'aws-lambda';
+import type { Context } from './init<% if (esm) { %>.js<% } %>';
+import { appRouter } from './router<% if (esm) { %>.js<% } %>';
+
+// CORS headers for HTTP APIs are managed at the API Gateway v2 level.
+const rpcHandler = new RPCHandler<Context>(appRouter);
+
+const isTextContentType = (contentType: string | null): boolean =>
+  !contentType ||
+  contentType.startsWith('text/') ||
+  contentType.startsWith('application/json') ||
+  contentType.startsWith('application/x-www-form-urlencoded') ||
+  /\+(json|xml)\b/i.test(contentType);
+
+export const handler = async (
+  event: <%- apiGatewayEventType %>,
+  lambdaContext: LambdaContext,
+): Promise<APIGatewayProxyStructuredResultV2> => {
+  const stage = event.requestContext?.stage;
+  const rawPath =
+    stage &&
+    stage !== '$default' &&
+    (event.rawPath === `/${stage}` || event.rawPath.startsWith(`/${stage}/`))
+      ? event.rawPath.slice(stage.length + 1) || '/'
+      : event.rawPath || '/';
+
+  const queryString = event.rawQueryString
+    ? event.rawQueryString
+    : event.queryStringParameters
+      ? new URLSearchParams(
+          Object.entries(event.queryStringParameters).filter(
+            (entry): entry is [string, string] => entry[1] !== undefined,
+          ),
+        ).toString()
+      : '';
+  const query = queryString ? `?${queryString}` : '';
+  const domainName = event.requestContext?.domainName ?? 'localhost';
+  const url = `https://${domainName}${rawPath}${query}`;
+
+  const headers = new Headers();
+  for (const [key, value] of Object.entries(event.headers ?? {})) {
+    if (value !== undefined) {
+      headers.set(key, value);
+    }
+  }
+  if (event.cookies?.length) {
+    const existingCookie = headers.get('cookie');
+    headers.set(
+      'cookie',
+      [existingCookie, ...event.cookies].filter(Boolean).join('; '),
+    );
+  }
+
+  const method = event.requestContext.http.method;
+  const body =
+    event.body !== undefined && method !== 'GET' && method !== 'HEAD'
+      ? event.isBase64Encoded
+        ? new Uint8Array(Buffer.from(event.body, 'base64'))
+        : event.body
+      : undefined;
+
+  const request = new Request(url, { method, headers, body });
+  const result = await rpcHandler.handle(request, {
+    context: {
+      event,
+      lambdaContext,
+    },
+  });
+
+  if (!result.matched) {
+    return {
+      statusCode: 404,
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ message: 'Not Found' }),
+    };
+  }
+
+  const responseHeaders: Record<string, string> = {};
+  result.response.headers.forEach((value, key) => {
+    if (key.toLowerCase() !== 'set-cookie') {
+      responseHeaders[key] = value;
+    }
+  });
+  const cookies = result.response.headers.getSetCookie();
+  const isText = isTextContentType(result.response.headers.get('content-type'));
+
+  return {
+    statusCode: result.response.status,
+    headers: responseHeaders,
+    ...(cookies.length > 0 ? { cookies } : {}),
+    ...(isText
+      ? { body: await result.response.text(), isBase64Encoded: false }
+      : {
+          body: Buffer.from(await result.response.arrayBuffer()).toString(
+            'base64',
+          ),
+          isBase64Encoded: true,
+        }),
+  };
+};
+<%_ } _%>

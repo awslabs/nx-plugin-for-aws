@@ -21,6 +21,12 @@ export interface VersionHold<Name extends IVersionedDep = IVersionedDep> {
 const ADOT_DEPENDENCY_LIFT_WHEN =
   'the vended ADOT distribution stops requiring these packages at an exact version, since a vended pin that differs from the one ADOT requires makes every generated pyproject.toml unsatisfiable';
 
+const STRANDS_SESSION_MANAGER_REASON =
+  'strands-agents 1.70.0 deprecates FileSessionManager and S3SessionManager, which the vended session.py imports, so ty check exits 1 and every Strands py#agent project fails typecheck and the build that depends on it';
+
+const STRANDS_SESSION_MANAGER_LIFT_WHEN =
+  'the vended session.py has moved to SnapshotSessionManager with LocalFileStorage / S3Storage, with a migration, and the dungeon-game tutorial and e2e/src/files/dungeon-adventure/2/procedures/actions.ts.template updated for the new S3 key layout';
+
 /** Python pins the version update keeps at their current version. */
 export const PY_VERSION_HOLDS: readonly VersionHold<IPyDepVersion>[] = [
   {
@@ -50,6 +56,18 @@ export const PY_VERSION_HOLDS: readonly VersionHold<IPyDepVersion>[] = [
     reason:
       'the generated ADOT distribution requires opentelemetry-sdk-extension-aws 2.1.0',
     liftWhen: ADOT_DEPENDENCY_LIFT_WHEN,
+  },
+  {
+    name: 'strands-agents',
+    reason: STRANDS_SESSION_MANAGER_REASON,
+    liftWhen: STRANDS_SESSION_MANAGER_LIFT_WHEN,
+  },
+  {
+    // The a2a extra is the same distribution, and a separate pin name, so it
+    // needs its own hold or the a2a protocol's generations move on their own.
+    name: 'strands-agents[a2a]',
+    reason: STRANDS_SESSION_MANAGER_REASON,
+    liftWhen: STRANDS_SESSION_MANAGER_LIFT_WHEN,
   },
   {
     name: 'ty',

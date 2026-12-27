@@ -57,8 +57,8 @@ import { kebabCase, toClassName, toSnakeCase } from '../../utils/names.js';
 import { getNpmScope } from '../../utils/npm-scope.js';
 import {
   addArtifactDependencyToTargets,
-  addComponentDevTarget,
   addComponentGeneratorMetadata,
+  addComponentTargetToProjectTarget,
   addDependencyToTargetIfNotPresent,
   getGeneratorInfo,
   type NxGeneratorInfo,
@@ -682,7 +682,7 @@ export const pyAgentGenerator = async (
   };
 
   // Aggregate `<agent>-dev` under the project-level `dev` target.
-  addComponentDevTarget(agentTargets, `${agentTargetPrefix}-dev`);
+  addComponentTargetToProjectTarget(agentTargets, `${agentTargetPrefix}-dev`);
 
   updateProjectConfiguration(tree, project.name, {
     ...project,

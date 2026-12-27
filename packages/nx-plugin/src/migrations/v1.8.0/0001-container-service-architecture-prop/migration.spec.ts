@@ -401,6 +401,9 @@ describe('container-service-architecture-prop migration', () => {
    * `architecture` to the core construct. Against the version v1.7.0 vended
    * that does not compile, and the failure is in `common/constructs`, so
    * everything downstream of the shared constructs fails with it.
+   *
+   * It builds two TS programs that load aws-cdk-lib's types: about 50 s
+   * alone with coverage, 118-126 s in the unsharded weekly suite, so 300 s.
    */
   it('should let a service added after the upgrade compile', async () => {
     const compileDir = join(
@@ -456,5 +459,5 @@ describe('container-service-architecture-prop migration', () => {
     } finally {
       rmSync(compileDir, { recursive: true, force: true });
     }
-  }, 120_000);
+  }, 300_000);
 });

@@ -259,3 +259,18 @@ describe('AG-UI compatibility', () => {
     }
   });
 });
+
+describe('TanStack Query compatibility', () => {
+  it('has the version update keep @tanstack/query-core on the exact version react-query depends on', () => {
+    // @orpc/tanstack-query only peers @tanstack/query-core, so a pin that
+    // differs from the one @tanstack/react-query depends on installs a second
+    // copy, which the generated website's own npm install then prunes.
+    expect(EXACT_DEPENDENCY_PINS).toContainEqual(
+      expect.objectContaining({
+        source: '@tanstack/react-query',
+        followers: ['@tanstack/query-core'],
+        peers: ['@orpc/tanstack-query'],
+      }),
+    );
+  });
+});

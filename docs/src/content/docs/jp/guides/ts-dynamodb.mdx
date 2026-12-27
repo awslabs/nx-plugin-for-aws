@@ -11,6 +11,7 @@ import Link from '@components/link.astro';
 import RunGenerator from '@components/run-generator.astro';
 import GeneratorParameters from '@components/generator-parameters.astro';
 import Snippet from '@components/snippet.astro';
+import NxCommands from '@components/nx-commands.astro';
 import ArchitectureDiagram from '@components/architecture-diagram.astro';
 
 このジェネレーターは、[Amazon DynamoDB](https://aws.amazon.com/dynamodb/) をバックエンドとする新しい TypeScript DynamoDB プロジェクトを作成します。型安全なエンティティモデリングには [ElectroDB](https://electrodb.dev/) を使用します。AWS CDK または Terraform を使用して DynamoDB テーブルをプロビジョニングおよび管理するために必要なアプリケーションコードとインフラストラクチャを生成し、シングルテーブル設計のサポートと DynamoDB Local によるローカル開発機能を備えています。
@@ -46,8 +47,16 @@ import ArchitectureDiagram from '@components/architecture-diagram.astro';
 <FileTree>
   - packages/common/scripts/src/dynamodb
     - create-local-table.ts Creates the DynamoDB table in the local DynamoDB Local instance
+    - table.ts Reads `config.json` and creates the table it describes
     - pull-image.ts Pulls the DynamoDB Local image
     - start-container.ts Starts the DynamoDB Local container
+</FileTree>
+
+ジェネレーターはまた、このプロジェクトのための <Link path="guides/aws-emulator">AWS Emulator</Link> コントリビューターを追加します。これはエミュレーター内にテーブルを作成します — [AWS Emulator に対する実行](#aws-emulator-に対する実行)を参照してください：
+
+<FileTree>
+  - packages/common/scripts/src/emulator/contributors
+    - my-table-dynamodb.ts Creates this project's table in the emulator and publishes its name
 </FileTree>
 
 ### インフラストラクチャ
@@ -132,6 +141,28 @@ export const createExampleEntity = async () =>
 ### ローカル DynamoDB の停止
 
 <Snippet name="dynamodb/local-dev-windows" />
+
+### AWS Emulator に対する実行
+
+`dev` は DynamoDB Local コンテナ内でテーブルを実行します。[AWS Emulator](https://docs.aws.amazon.com/emulator/latest/userguide/what-is-service.html) は、デプロイせずに作業するもう一つの方法です：自分のマシン上で実際の DynamoDB API を提供するため、このテーブルを読み取るプロジェクトは、テーブル名を解決する AppConfig ルックアップを含め、デプロイ時と同じコードパスを通ります。
+
+このプロジェクトには `emulate` ターゲットがありません。実行するサーバーがないためです。代わりに、ジェネレーターはそのための**エミュレーターコントリビューター**である `packages/common/scripts/src/emulator/contributors/<your-table>-dynamodb.ts` を提供します。`emulate` ターゲットを持つすべてのプロジェクトは、そのディレクトリ内のすべてのコントリビューターを実行するため、接続された API のターゲットを実行することでテーブルが作成されます：
+
+<NxCommands commands={['emulate my-api']} />
+
+```
+@my-scope/my-table: table my-scope-my-table created in the emulator
+Local TRPC server listening on 127.0.0.1:2022
+```
+
+コントリビューターは `config.json` を読み取り、`create-local-table.ts` が使用するのと同じコードを通じてテーブルを作成するため、エミュレートされたテーブルはローカルおよびデプロイされたテーブルが持つキーとインデックスを持ちます。その後、テーブル名を `dynamodb` 名前空間の下に <Link path="guides/runtime-config">ランタイム構成</Link>として公開し、`runtimeConfigKey` でキー付けします — これが `resolveTableName()` が読み取るものです。`config.json` に GSI を追加すると、次回の実行時にエミュレートされたテーブルに反映されます。
+
+知っておくべき2つのこと：
+
+- エミュレーターはすべてをメモリに保持するため、停止するとテーブルとそのアイテムは消え、次回の実行時には空のテーブルが作成されます。
+- `dev` と `emulate` は異なるストアに書き込みます。`dev` は `LOCAL_DEV=true` を設定し、提供されたクライアントはコンテナと通信します。`emulate` はそれを未設定のままにし、クライアントはエミュレーターと通信します。一方で書き込んだアイテムは、もう一方では表示されません。
+
+エミュレーターのインストール方法と、エミュレーターが行わないことについては、<Link path="guides/aws-emulator">AWS Emulator</Link> ガイドを参照してください。
 
 ## グローバルセカンダリインデックスの追加/削除
 

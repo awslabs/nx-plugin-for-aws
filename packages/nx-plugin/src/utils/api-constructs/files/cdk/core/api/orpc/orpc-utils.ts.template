@@ -1,0 +1,66 @@
+import { toHttpPath } from '@orpc/client/standard';
+import { fallbackContractConfig } from '@orpc/contract';
+import {
+  AnyProcedure,
+  AnyRouter,
+  Lazy,
+  traverseContractProcedures,
+} from '@orpc/server';
+import { HttpMethod } from 'aws-cdk-lib/aws-apigatewayv2';
+import { OperationDetails } from './utils<% if (esm) { %>.js<% } %>';
+
+/**
+ * Helper type that recursively extracts procedure names from an oRPC router.
+ * This type traverses the router structure and builds fully qualified procedure names
+ * with dot notation for nested routers.
+ *
+ * @template T - The oRPC router type
+ * @template Prefix - The current path prefix for nested procedures
+ */
+type _Procedures<T extends AnyRouter, Prefix extends string = ''> =
+  T extends AnyProcedure
+    ? Prefix extends `${infer P}.`
+      ? P
+      : Prefix
+    : {
+        [K in keyof T]: K extends string
+          ? T[K] extends Lazy<infer U extends AnyRouter>
+            ? _Procedures<U, `${Prefix}${K}.`>
+            : T[K] extends AnyRouter
+              ? _Procedures<T[K], `${Prefix}${K}.`>
+              : never
+          : never;
+      }[keyof T];
+
+/**
+ * Extracts all procedure names from an oRPC router as a union of string literals.
+ *
+ * @template TRouter - The oRPC router type
+ */
+export type Procedures<TRouter extends AnyRouter> = _Procedures<TRouter>;
+
+/**
+ * Converts an oRPC router to a map of API operations.
+ * Traverses the router structure and builds operation details for each procedure
+ * using its RPC HTTP path and configured HTTP method (defaulting to POST).
+ *
+ * @param router - The oRPC router to convert
+ * @returns A map of procedure names to their API operation details
+ */
+export const routerToOperations = <TRouter extends AnyRouter>(
+  router: TRouter,
+): Record<Procedures<TRouter>, OperationDetails> => {
+  const operations: Record<string, OperationDetails> = {};
+  traverseContractProcedures({ router, path: [] }, ({ path, contract }) => {
+    const operationName = path.join('.');
+    const method = fallbackContractConfig(
+      'defaultMethod',
+      contract['~orpc'].route.method,
+    );
+    operations[operationName] = {
+      path: toHttpPath(path),
+      method: method as HttpMethod,
+    };
+  });
+  return operations as Record<Procedures<TRouter>, OperationDetails>;
+};

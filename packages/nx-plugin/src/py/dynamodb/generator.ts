@@ -25,6 +25,7 @@ import {
   writeDynamoDBConfig,
 } from '../../utils/dynamodb-config.js';
 import { addDynamoDBInfra } from '../../utils/dynamodb-constructs/dynamodb-constructs.js';
+import { addDynamoDBEmulatorContributor } from '../../utils/dynamodb-emulator-contributor.js';
 import { formatFilesInSubtree } from '../../utils/format.js';
 import { resolveIac } from '../../utils/iac.js';
 import { installDependencies } from '../../utils/install.js';
@@ -52,6 +53,7 @@ import {
   SHARED_DYNAMODB_SCRIPTS_DEPENDENCIES,
   sharedDynamoDBScriptsGenerator,
 } from '../../utils/shared-dynamodb-scripts.js';
+import { SHARED_EMULATOR_SCRIPTS_DEPENDENCIES } from '../../utils/shared-emulator-scripts.js';
 import pyProjectGenerator, {
   getPyProjectDetails,
 } from '../project/generator.js';
@@ -60,6 +62,7 @@ import type { PyDynamoDBGeneratorSchema } from './schema';
 export const DEPENDENCIES = declareDependencies()({
   ts: [
     ...ownedElsewhere(SHARED_DYNAMODB_SCRIPTS_DEPENDENCIES),
+    ...ownedElsewhere(SHARED_EMULATOR_SCRIPTS_DEPENDENCIES),
     ...ownedElsewhere(SHARED_CONSTRUCTS_DEPENDENCIES),
   ],
   py: [
@@ -161,6 +164,11 @@ export const pyDynamoDBGenerator = async (
   });
 
   await sharedDynamoDBScriptsGenerator(tree, DEPENDENCIES);
+
+  // Every emulating project in the workspace runs every contributor, so this
+  // is how a table reaches an API's `emulate` target. A DynamoDB project has
+  // no server of its own, so it gets no `emulate` target.
+  await addDynamoDBEmulatorContributor(tree, projectConfig, DEPENDENCIES);
 
   const scriptsDir = relative(
     dir,

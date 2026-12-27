@@ -5,8 +5,10 @@
 import * as devkit from '@nx/devkit';
 import {
   addProjectConfiguration,
+  readProjectConfiguration,
   type Tree,
   updateJson,
+  updateProjectConfiguration,
   writeJson,
 } from '@nx/devkit';
 import yaml from 'js-yaml';
@@ -1283,5 +1285,131 @@ describe('ts#mcp-server generator', () => {
     expect(
       tree.read('apps/test-project/src/mcp-server/Dockerfile', 'utf-8'),
     ).toContain('ENV HOST=0.0.0.0');
+  });
+
+  describe('emulate targets', () => {
+    /** The project's targets, as the generator wrote them to project.json. */
+    const targets = (): Record<string, any> =>
+      JSON.parse(tree.read('apps/test-project/project.json', 'utf-8')).targets;
+
+    it("should wrap the server's serve command, leaving LOCAL_DEV unset", async () => {
+      await tsMcpServerGenerator(tree, {
+        project: 'test-project',
+        infra: 'none',
+        iac: 'cdk',
+      });
+
+      const emulate = targets()['mcp-server-emulate'];
+      expect(emulate.executor).toBe('nx:run-commands');
+      expect(emulate.continuous).toBe(true);
+      expect(emulate.options.commands).toEqual([
+        'tsx ../../packages/common/scripts/src/emulator/emulate.ts tsx --watch ./src/mcp-server/http.ts',
+      ]);
+      expect(emulate.options.cwd).toBe('{projectRoot}');
+      // The emulator stands in for the deployed account, so the vended clients
+      // must take their deployed branch rather than the local-container one.
+      expect(emulate.options.env).toEqual({ PORT: expect.any(String) });
+      expect(emulate.options.env).not.toHaveProperty('LOCAL_DEV');
+    });
+
+    it('should aggregate the component emulate target under the project emulate', async () => {
+      await tsMcpServerGenerator(tree, {
+        project: 'test-project',
+        infra: 'none',
+        iac: 'cdk',
+      });
+
+      expect(targets()['emulate']).toEqual({
+        continuous: true,
+        dependsOn: ['mcp-server-emulate'],
+      });
+    });
+
+    it('should vend the emulator scripts the target runs', async () => {
+      await tsMcpServerGenerator(tree, {
+        project: 'test-project',
+        infra: 'none',
+        iac: 'cdk',
+      });
+
+      expect(
+        tree.exists('packages/common/scripts/src/emulator/emulate.ts'),
+      ).toBe(true);
+    });
+
+    it('should append a second server rather than replace the first', async () => {
+      for (const name of ['first-server', 'second-server']) {
+        await tsMcpServerGenerator(tree, {
+          project: 'test-project',
+          name,
+          infra: 'none',
+          iac: 'cdk',
+        });
+      }
+
+      const projectTargets = targets();
+      expect(projectTargets['first-server-emulate'].options.commands).toEqual([
+        'tsx ../../packages/common/scripts/src/emulator/emulate.ts tsx --watch ./src/first-server/http.ts',
+      ]);
+      expect(projectTargets['second-server-emulate'].options.commands).toEqual([
+        'tsx ../../packages/common/scripts/src/emulator/emulate.ts tsx --watch ./src/second-server/http.ts',
+      ]);
+      expect(projectTargets['emulate'].dependsOn).toEqual([
+        'first-server-emulate',
+        'second-server-emulate',
+      ]);
+      // Each server keeps its own port, so both can run at once.
+      expect(projectTargets['first-server-emulate'].options.env.PORT).not.toBe(
+        projectTargets['second-server-emulate'].options.env.PORT,
+      );
+    });
+
+    it('should keep the targets sorted', async () => {
+      await tsMcpServerGenerator(tree, {
+        project: 'test-project',
+        infra: 'none',
+        iac: 'cdk',
+      });
+
+      const names = Object.keys(targets());
+      expect(names).toEqual([...names].sort());
+    });
+
+    it('should aggregate under a project emulate target that runs a command of its own', async () => {
+      // What an API project looks like: `ts#trpc-api` and its siblings give the
+      // project an `emulate` target that runs their own server, not an
+      // aggregator. Adding an MCP server to such a project hangs the server's
+      // emulate off it, exactly as it already hangs `<server>-dev` off the
+      // project's `dev`.
+      const apiEmulate = {
+        executor: 'nx:run-commands',
+        continuous: true,
+        dependsOn: ['copy-ssdk'],
+        options: {
+          commands: [
+            'tsx ../../packages/common/scripts/src/emulator/emulate.ts tsx --watch src/local-server.ts',
+          ],
+          cwd: '{projectRoot}',
+        },
+      };
+      const project = readProjectConfiguration(tree, 'test-project');
+      updateProjectConfiguration(tree, 'test-project', {
+        ...project,
+        targets: { ...project.targets, emulate: apiEmulate },
+      });
+
+      await tsMcpServerGenerator(tree, {
+        project: 'test-project',
+        infra: 'none',
+        iac: 'cdk',
+      });
+
+      const emulate = targets()['emulate'];
+      // The API's own command and its dependencies survive.
+      expect(emulate.executor).toBe('nx:run-commands');
+      expect(emulate.options).toEqual(apiEmulate.options);
+      // The MCP server joins it, after what was already there.
+      expect(emulate.dependsOn).toEqual(['copy-ssdk', 'mcp-server-emulate']);
+    });
   });
 });

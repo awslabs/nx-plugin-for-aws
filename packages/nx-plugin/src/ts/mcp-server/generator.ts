@@ -53,8 +53,8 @@ import { kebabCase, toClassName } from '../../utils/names.js';
 import { getNpmScope } from '../../utils/npm-scope.js';
 import {
   addArtifactDependencyToTargets,
-  addComponentDevTarget,
   addComponentGeneratorMetadata,
+  addComponentTargetToProjectTarget,
   addDependencyToTargetIfNotPresent,
   getGeneratorInfo,
   type NxGeneratorInfo,
@@ -70,6 +70,11 @@ import {
   sharedConstructsGenerator,
 } from '../../utils/shared-constructs.js';
 import type { IacMetadata } from '../../utils/shared-constructs-constants.js';
+import {
+  addEmulateTarget,
+  EMULATE_TARGET,
+  SHARED_EMULATOR_SCRIPTS_DEPENDENCIES,
+} from '../../utils/shared-emulator-scripts.js';
 import { BASE_IMAGES, TS_VERSIONS } from '../../utils/versions.js';
 import type { TsMcpServerGeneratorSchema, TsMcpServerInfra } from './schema';
 
@@ -103,6 +108,7 @@ export const DEPENDENCIES = declareDependencies<TsMcpServerMetadata>()({
     ...ownedElsewhere(NODE_IMAGE_DEPENDENCIES),
     ...ownedElsewhere(ADOT_IMAGE_DEPENDENCIES),
     ...ownedElsewhere(CODE_PACKAGE_DEPENDENCIES),
+    ...ownedElsewhere(SHARED_EMULATOR_SCRIPTS_DEPENDENCIES),
   ],
   py: ownedElsewhere(AGENT_CORE_CONSTRUCTS_PY_DEPENDENCIES),
 });
@@ -413,7 +419,25 @@ export const tsMcpServerGenerator = async (
   };
 
   // Aggregate `<mcp>-dev` under the project-level `dev` target.
-  addComponentDevTarget(mcpTargets, `${mcpTargetPrefix}-dev`);
+  addComponentTargetToProjectTarget(mcpTargets, `${mcpTargetPrefix}-dev`);
+
+  // `<mcp>-emulate` runs the same server as `<mcp>-serve`, against AWS Emulator
+  // on this machine rather than a deployed account, and the project-level
+  // `emulate` starts every server in the project the way `dev` does.
+  await addEmulateTarget(
+    tree,
+    {
+      project: { ...project, targets: mcpTargets },
+      sourceTargetName: `${mcpTargetPrefix}-serve`,
+      targetName: `${mcpTargetPrefix}-emulate`,
+    },
+    DEPENDENCIES,
+  );
+  addComponentTargetToProjectTarget(
+    mcpTargets,
+    `${mcpTargetPrefix}-emulate`,
+    EMULATE_TARGET,
+  );
 
   updateProjectConfiguration(tree, project.name, {
     ...project,

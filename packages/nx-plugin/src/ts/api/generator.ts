@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 import type { Tree } from '@nx/devkit';
+import { tsOrpcApiGenerator } from '../../orpc/backend/generator.js';
 import { tsSmithyApiGenerator } from '../../smithy/ts/api/generator.js';
 import { tsTrpcApiGenerator } from '../../trpc/backend/generator.js';
 import { getGeneratorInfo, type NxGeneratorInfo } from '../../utils/nx.js';
@@ -31,6 +32,22 @@ export async function tsApiGenerator(
         subDirectory: options.subDirectory,
         iac: options.iac,
         architecture: options.architecture,
+        preferInstallDependencies: options.preferInstallDependencies,
+      });
+    case 'orpc':
+      if (options.infra === 'http-ecs') {
+        throw new Error(
+          `infra 'http-ecs' is not implemented for the orpc framework. Use the trpc framework, or choose rest-lambda, http-lambda or none.`,
+        );
+      }
+      return tsOrpcApiGenerator(tree, {
+        name: options.name,
+        infra: options.infra,
+        integrationPattern: options.integrationPattern,
+        auth: options.auth,
+        directory: options.directory,
+        subDirectory: options.subDirectory,
+        iac: options.iac,
         preferInstallDependencies: options.preferInstallDependencies,
       });
     case 'smithy':

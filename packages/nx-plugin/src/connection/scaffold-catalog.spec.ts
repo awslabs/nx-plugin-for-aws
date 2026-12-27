@@ -72,6 +72,12 @@ describe('scaffold catalog', () => {
         options: { framework: 'trpc' },
         kind: 'project',
       },
+      'ts#orpc-api': {
+        label: 'oRPC API',
+        generator: 'ts#api',
+        options: { framework: 'orpc' },
+        kind: 'project',
+      },
       'ts#smithy-api': {
         label: 'Smithy API',
         generator: 'ts#api',

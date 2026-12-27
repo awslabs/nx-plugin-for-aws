@@ -1,0 +1,101 @@
+---
+title: React to oRPC
+description: ReactウェブサイトをoRPC APIに接続する
+when:
+  sourceType: ts#react-website
+  targetType: ts#orpc-api
+---
+import { FileTree } from '@astrojs/starlight/components';
+import Link from '@components/link.astro';
+import RunGenerator from '@components/run-generator.astro';
+import GeneratorParameters from '@components/generator-parameters.astro';
+
+Nx Plugin for AWSは、<Link path="guides/orpc">oRPC API</Link>をReactウェブサイトと統合するための接続ジェネレーターを提供します。これにより、oRPCの`RPCLink`、`@orpc/tanstack-query`、IAM認証用のSigV4署名、Cognito認証用のCognitoベアラートークン注入、およびローカル開発サーバーのプロキシが設定されます。
+
+ウェブサイトは`@tanstack/query-core`も宣言します。`@orpc/tanstack-query`はこれを依存関係として持つのではなくピア依存関係として要求するため、インポートを解決するにはウェブサイトがこれを宣言する必要があります。
+
+## 使用方法
+
+### ジェネレーターの実行
+
+<RunGenerator generator="connection" />
+
+### オプション
+
+<GeneratorParameters generator="connection" />
+
+## ジェネレーターの出力
+
+<FileTree>
+
+- src
+  - components
+    - \<ApiName>ClientProvider.tsx `RPCLink`、`createORPCClient`、および`createTanstackQueryUtils`をセットアップ
+    - QueryClientProvider.tsx TanStack React Queryクライアントプロバイダー
+  - hooks
+    - useSigV4.tsx SigV4フェッチラッパーフック（IAM認証のみ）
+    - use\<ApiName>.tsx `use<ApiName>`（TanStack Queryユーティリティ）と`use<ApiName>Client`（バニラoRPCクライアント）をエクスポート
+
+</FileTree>
+
+## 生成されたコードの使用
+
+### TanStack Queryユーティリティの使用（`use<ApiName>`）
+
+`use<ApiName>`は、クエリとミューテーション用の`@orpc/tanstack-query`ユーティリティを返します：
+
+```tsx
+import { useQuery, useMutation } from '@tanstack/react-query';
+import { useMyApi } from './hooks/useMyApi';
+
+function MyComponent() {
+  const orpc = useMyApi();
+
+  const { data, isLoading, error } = useQuery(
+    orpc.echo.queryOptions({ input: { message: 'Hello!' } }),
+  );
+
+  const mutation = useMutation(orpc.echo.mutationOptions());
+
+  if (isLoading) return <div>Loading...</div>;
+  if (error) return <div>Error: {error.message}</div>;
+
+  return (
+    <div>
+      <p>{data?.message}</p>
+      <button onClick={() => mutation.mutate({ message: 'Updated!' })}>
+        Call Echo
+      </button>
+    </div>
+  );
+}
+```
+
+### バニラクライアントの使用（`use<ApiName>Client`）
+
+`use<ApiName>Client`は、命令的な呼び出し用の型付き`RouterClient<AppRouter>`インスタンスを返します：
+
+```tsx
+import { useMyApiClient } from './hooks/useMyApi';
+
+function MyComponent() {
+  const client = useMyApiClient();
+
+  const handleClick = async () => {
+    const response = await client.echo({ message: 'Hello from client!' });
+    console.log(response.message);
+  };
+
+  return <button onClick={handleClick}>Call API</button>;
+}
+```
+
+### カスタム認証
+
+oRPC APIが`Custom`認証（Lambda Authorizer）を使用している場合は、`<ApiName>ClientProvider.tsx`の`headers`コールバック（`// TODO: Add headers required by your custom authorizer`でマークされています）を更新して、トークンまたはAPIキーヘッダーを提供してください。
+
+## 詳細情報
+
+- [oRPC Client Documentation](https://orpc.dev/docs/client/client-side)
+- [oRPC TanStack Query Integration](https://orpc.dev/docs/integrations/tanstack-query)
+- [TanStack Query Documentation](https://tanstack.com/query/v5)

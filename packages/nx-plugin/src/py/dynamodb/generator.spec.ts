@@ -384,4 +384,114 @@ describe('py#dynamodb generator', () => {
       '"tableName": "proj-custom-table-name"',
     );
   });
+
+  describe('emulator contributor', () => {
+    const CONTRIBUTORS = 'packages/common/scripts/src/emulator/contributors';
+    const CONTRIBUTOR = `${CONTRIBUTORS}/my-table-dynamodb.ts`;
+    const TABLE_MODULE = 'packages/common/scripts/src/dynamodb/table.ts';
+
+    it('should vend a contributor naming this project s config', async () => {
+      await pyDynamoDBGenerator(tree, defaultOptions);
+
+      const contributor = tree.read(CONTRIBUTOR, 'utf-8');
+      expect(contributor).toMatchSnapshot();
+      // Resolved against the contributor's own directory, since the working
+      // directory is the emulating project's root rather than this one's.
+      expect(contributor).toContain(
+        `const CONFIG_PATH = '../../../../../my_table/config.json'`,
+      );
+      // A Python project's Nx name carries the workspace scope as a dotted
+      // prefix, which the file name drops the same way a TypeScript project's
+      // `@scope/` is dropped — so the two languages name the file after the
+      // table rather than after the workspace.
+      expect(contributor).toContain(`const PROJECT = 'proj.my_table'`);
+      expect(contributor).toContain(`name: 'my-table-dynamodb'`);
+      // The table shape comes from the module `create-local-table.ts` shares,
+      // so the emulated table matches the local and deployed ones.
+      expect(contributor).toContain(`from '../../dynamodb/table.js'`);
+      expect(tree.exists(TABLE_MODULE)).toBe(true);
+      expect(tree.read(TABLE_MODULE, 'utf-8')).toContain(
+        'export const ensureTable',
+      );
+    });
+
+    it('should vend the emulator contract the contributor imports', async () => {
+      await pyDynamoDBGenerator(tree, defaultOptions);
+
+      expect(
+        tree.exists('packages/common/scripts/src/emulator/contributors.ts'),
+      ).toBe(true);
+      const scriptsPackageJson = JSON.parse(
+        tree.read('packages/common/scripts/package.json', 'utf-8') ?? '{}',
+      );
+      // The client the contributor builds, and the one the emulator scripts
+      // themselves use — both on the package they are vended into.
+      expect(scriptsPackageJson.dependencies['@aws-sdk/client-dynamodb']).toBe(
+        'catalog:',
+      );
+      expect(scriptsPackageJson.dependencies['@aws-sdk/client-appconfig']).toBe(
+        'catalog:',
+      );
+      // `tsx` runs the scripts from the workspace root, so it belongs to the
+      // root manifest rather than to this project or the scripts package.
+      const rootPackageJson = JSON.parse(
+        tree.read('package.json', 'utf-8') ?? '{}',
+      );
+      expect(rootPackageJson.devDependencies['tsx']).toBe('catalog:');
+    });
+
+    it('should not add an emulate target to the table project', async () => {
+      await pyDynamoDBGenerator(tree, defaultOptions);
+
+      // The project has no server to run; it takes part through its
+      // contributor, which every emulating project loads.
+      const projectConfig = readProjectConfigurationUnqualified(
+        tree,
+        'proj.my_table',
+      );
+      expect(projectConfig.targets['emulate']).toBeUndefined();
+    });
+
+    it('should give a second table its own contributor', async () => {
+      await pyDynamoDBGenerator(tree, defaultOptions);
+      await pyDynamoDBGenerator(tree, {
+        ...defaultOptions,
+        name: 'OtherTable',
+      });
+
+      expect(tree.children(CONTRIBUTORS).sort()).toEqual([
+        'README.md',
+        'my-table-dynamodb.ts',
+        'other-table-dynamodb.ts',
+      ]);
+      const other = tree.read(
+        `${CONTRIBUTORS}/other-table-dynamodb.ts`,
+        'utf-8',
+      );
+      expect(other).toContain(
+        `const CONFIG_PATH = '../../../../../other_table/config.json'`,
+      );
+      expect(other).toContain(`name: 'other-table-dynamodb'`);
+    });
+
+    it('should keep a contributor the user edited', async () => {
+      await pyDynamoDBGenerator(tree, defaultOptions);
+      tree.write(CONTRIBUTOR, '// my own contributor\n');
+
+      await pyDynamoDBGenerator(tree, defaultOptions);
+
+      expect(tree.read(CONTRIBUTOR, 'utf-8')).toBe('// my own contributor\n');
+    });
+
+    it('should name the config of a project in a subDirectory', async () => {
+      await pyDynamoDBGenerator(tree, {
+        ...defaultOptions,
+        subDirectory: 'nested',
+      });
+
+      expect(
+        tree.read(`${CONTRIBUTORS}/my-table-dynamodb.ts`, 'utf-8'),
+      ).toContain(`const CONFIG_PATH = '../../../../../nested/config.json'`);
+    });
+  });
 });

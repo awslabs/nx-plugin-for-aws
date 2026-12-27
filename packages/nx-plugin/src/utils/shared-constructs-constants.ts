@@ -17,6 +17,13 @@ export const SHARED_INFRA_CONFIG_DIR = 'common/infra-config';
 export const SHARED_SCRIPTS_NAME = 'common-scripts';
 export const SHARED_SCRIPTS_DIR = 'common/scripts';
 
+/**
+ * Where the shared emulator contributors live, from the workspace root. One
+ * directory per workspace: every project's `emulate` target loads every file
+ * in it, which is what lets a project reach a resource another project owns.
+ */
+export const CONTRIBUTORS_DIR = `${PACKAGES_DIR}/${SHARED_SCRIPTS_DIR}/src/emulator/contributors`;
+
 export const DYNAMODB_GENERATOR_IDS = ['ts#dynamodb', 'py#dynamodb'];
 
 /**

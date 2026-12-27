@@ -125,6 +125,14 @@ describe('scaffold catalog integration', () => {
         ...projectDefaults,
         ...options,
       } as any),
+    'ts#orpc-api': (tree, name, options) =>
+      tsApiGenerator(tree, {
+        ...schemaDefaults('ts#api'),
+        name,
+        framework: 'orpc',
+        ...projectDefaults,
+        ...options,
+      } as any),
     'ts#smithy-api': (tree, name, options) =>
       tsApiGenerator(tree, {
         ...schemaDefaults('ts#api'),

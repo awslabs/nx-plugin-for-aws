@@ -244,6 +244,19 @@ describe('preset generator', () => {
     const packageJson = JSON.parse(tree.read('package.json').toString());
     expect(packageJson.scripts.dev).toBe('nx run-many --target dev');
   });
+
+  it('should add a workspace emulate script beside the dev script', async () => {
+    await presetGenerator(tree, {
+      iac: 'cdk',
+      containers: 'docker',
+    });
+
+    const packageJson = JSON.parse(tree.read('package.json').toString());
+    expect(packageJson.scripts.emulate).toBe('nx run-many --target emulate');
+
+    const names = Object.keys(packageJson.scripts);
+    expect(names[names.indexOf('dev') + 1]).toBe('emulate');
+  });
 });
 
 describe('isAmazonian', () => {

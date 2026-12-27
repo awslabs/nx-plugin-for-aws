@@ -3,16 +3,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 import {
-  getDependencyVersionFromPackageJson,
   type MigrationReturnObject,
   readJson,
   type Tree,
   writeJson,
 } from '@nx/devkit';
-import { gte, minVersion, validRange } from 'semver';
 import { formatFilesInSubtree } from '../../../utils/format.js';
-import { ownedDependencies } from '../../../utils/version-upgrade-migration/owned-dependencies.js';
-import { syncedTsVersion } from '../../../utils/version-upgrade-migration/sync-vended-versions.js';
+import { runsBiomeAtLeastAfterMigrate } from '../../../utils/version-upgrade-migration/biome-version.js';
 
 /**
  * Turn off Biome's Markdown and YAML formatting in `biome.json`.
@@ -42,51 +39,8 @@ const LANGUAGES = ['markdown', 'yaml'] as const;
 
 const FORMATTER_OFF = { formatter: { enabled: false } };
 
-const BIOME = '@biomejs/biome';
-
 /** First Biome release that accepts the `markdown` and `yaml` keys. */
 const MIN_BIOME_VERSION = '2.6.0';
-
-/** Whether every version a semver range allows is Biome 2.6 or later. */
-const allowsOnlyBiome26 = (specifier: unknown): boolean => {
-  if (typeof specifier !== 'string' || validRange(specifier) === null) {
-    return false;
-  }
-  const lowest = minVersion(specifier);
-  return lowest !== null && gte(lowest, MIN_BIOME_VERSION);
-};
-
-/**
- * Whether the workspace runs Biome 2.6 or later once `nx migrate` finishes.
- *
- * The version sync runs after this migration in the same `nx migrate`, so the
- * root `package.json` still holds the old Biome here. The check takes the lowest
- * version the declared range (or the catalog entry it references) allows, then
- * the version the sync will move Biome to. A tag, alias or missing declaration
- * counts only when the sync moves it.
- */
-const runsBiome26AfterMigrate = async (tree: Tree): Promise<boolean> => {
-  if (!tree.exists('package.json')) {
-    return false;
-  }
-  const { dependencies, devDependencies } = readJson(tree, 'package.json');
-  const declared: unknown = devDependencies?.[BIOME] ?? dependencies?.[BIOME];
-  if (declared === undefined) {
-    return false;
-  }
-  const resolved = getDependencyVersionFromPackageJson(
-    tree,
-    BIOME,
-    'package.json',
-    ['devDependencies', 'dependencies'],
-  );
-  if (allowsOnlyBiome26(resolved)) {
-    return true;
-  }
-  return allowsOnlyBiome26(
-    syncedTsVersion(tree, await ownedDependencies(tree), BIOME, declared),
-  );
-};
 
 const SKIPPED_NEXT_STEP =
   'Biome stays below 2.6 in this workspace, and Biome 2.5 rejects the `markdown` and `yaml` keys, so biome.json was left as it is. ' +
@@ -106,7 +60,7 @@ export default async function migration(
   if (missing.length === 0) {
     return { nextSteps: [] };
   }
-  if (!(await runsBiome26AfterMigrate(tree))) {
+  if (!(await runsBiomeAtLeastAfterMigrate(tree, MIN_BIOME_VERSION))) {
     return { nextSteps: [SKIPPED_NEXT_STEP] };
   }
 

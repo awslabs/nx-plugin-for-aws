@@ -1,0 +1,330 @@
+---
+title: oRPC API
+description: Tạo oRPC API an toàn kiểu
+generator: ts#api
+when:
+  framework: [orpc]
+  infra: [rest-lambda, http-lambda]
+---
+
+import { FileTree, CardGrid, Tabs, TabItem } from '@astrojs/starlight/components';
+import Astro from '@astrojs/react';
+import ConnectionCard from '@components/connection-card.astro';
+import Link from '@components/link.astro';
+import RunGenerator from '@components/run-generator.astro';
+import GeneratorParameters from '@components/generator-parameters.astro';
+import NxCommands from '@components/nx-commands.astro';
+import Infrastructure from '@components/infrastructure.astro';
+import Snippet from '@components/snippet.astro';
+import OptionFilter from '@components/option-filter.astro';
+import InstallCommand from '@components/install-command.astro';
+import { TS_VERSIONS } from '../../../../../../packages/nx-plugin/src/utils/versions';
+import ArchitectureDiagram from '@components/architecture-diagram.astro';
+
+[oRPC](https://orpc.dev/) cung cấp các API an toàn kiểu từ đầu đến cuối cho TypeScript với tính năng tạo đặc tả OpenAPI tích hợp sẵn và các adapter Fetch/AWS Lambda tiêu chuẩn. Trình tạo TypeScript API tạo một backend oRPC với xác thực Zod, khả năng quan sát AWS Lambda Powertools, và cơ sở hạ tầng CDK hoặc Terraform để triển khai nó đằng sau API Gateway và AWS Lambda.
+
+:::caution[Yêu cầu Workspace ESM]
+Các gói `@orpc/*` chỉ được phân phối dưới dạng ES modules (`"type": "module"`), vì vậy trình tạo oRPC **yêu cầu workspace ESM** và từ chối các workspace CommonJS. Các workspace mới được tạo bằng `@aws/nx-plugin` sử dụng ESM theo mặc định; các workspace CommonJS cũ (`node16`) phải di chuyển sang ESM (`"type": "module"` trong `package.json` gốc) trước khi tạo oRPC API, hoặc sử dụng `framework: trpc`.
+:::
+
+## Cách sử dụng
+
+### Tạo oRPC API
+
+<RunGenerator generator="ts#api" requiredParameters={{ framework: 'orpc' }} />
+
+### Tùy chọn
+
+<GeneratorParameters generator="ts#api" />
+
+:::tip[Integration Pattern]
+Tùy chọn `integrationPattern` mặc định là `isolated`, tạo một hàm Lambda cho mỗi procedure để có thể điều chỉnh quyền IAM và khả năng mở rộng cho từng hoạt động. Chọn `shared` nếu bạn muốn một Lambda handler duy nhất phục vụ tất cả các procedure.
+:::
+
+## Đầu ra của trình tạo
+
+Trình tạo tạo một thư viện TypeScript trong `<directory>/<api-name>`:
+
+<FileTree>
+
+- **\<api-name>/**
+  - package.json Project manifest and dependencies
+  - project.json Project configuration and build/bundle targets
+  - rolldown.config.ts Bundle configuration for AWS Lambda
+  - tsconfig.json / tsconfig.lib.json / tsconfig.spec.json TypeScript configuration
+  - src/
+    - index.ts Package entrypoint exporting `AppRouter`, schemas, and typed client helpers
+    - init.ts oRPC context (`os.$context<Context>()`) and `publicProcedure` middleware chain
+    - router.ts Main router registering all API procedures
+    - handler.ts AWS Lambda entrypoint (`@orpc/server/aws-lambda` for REST API, `@orpc/server/fetch` for HTTP API)
+    - local-server.ts Local HTTP development server (`node:http` adapter)
+    - openapi.ts OpenAPI 3.1 document generator using `@orpc/openapi` and `@orpc/zod/zod4`
+    - client/
+      - index.ts Type-safe oRPC client factory (`RPCLink`, `createORPCClient`, AWS SigV4 signing support)
+    - middleware/
+      - index.ts Context interface combining Lambda event/context and Powertools plugins
+      - logger.ts Powertools Logger middleware
+      - metrics.ts Powertools Metrics middleware (per-request instance and cold-start capture)
+      - tracer.ts Powertools Tracer middleware
+      - error.ts Error logging/metrics middleware
+    - procedures/
+      - echo.ts Example `echo` procedure
+    - schema/
+      - index.ts Re-exports all Zod schemas
+      - echo.ts Input and output Zod schemas for `echo`
+
+</FileTree>
+
+### Cơ sở hạ tầng
+
+Tùy thuộc vào `iac` bạn đã chọn, trình tạo tạo các construct CDK hoặc module Terraform có thể tái sử dụng trong `packages/common`:
+
+<Infrastructure>
+<Fragment slot="cdk">
+<FileTree>
+  - packages/common/constructs
+    - src/
+      - app/
+        - apis/
+          - \<api-name>.ts CDK construct for deploying your oRPC API
+      - core/
+        - api/
+          - rest-api.ts / http-api.ts API Gateway construct
+          - utils.ts Shared API construct utilities
+          - orpc-utils.ts Metadata extraction utilities for oRPC routers
+</FileTree>
+</Fragment>
+<Fragment slot="terraform">
+<FileTree>
+  - packages/common/terraform
+    - src/
+      - app/
+        - apis/
+          - \<api-name>/
+            - \<api-name>.tf Terraform module for deploying your oRPC API
+      - core/
+        - api/
+          - rest-api/ or http-api/ Core API Gateway module
+</FileTree>
+</Fragment>
+</Infrastructure>
+
+#### Kiến trúc
+
+<ArchitectureDiagram options={{ infra: 'rest-lambda' }} />
+
+<OptionFilter when={{ infra: 'rest-lambda' }} description="REST API streaming Lambda adapter">
+Khi `infra` là `rest-lambda`, `src/handler.ts` sử dụng `RPCHandler` từ `@orpc/server/aws-lambda` được bọc trong `awslambda.streamifyResponse` với một trình chuẩn hóa sự kiện REST v1-to-v2 rõ ràng (`normalizeRestEventToV2`). Các route API Gateway REST API sử dụng `ResponseTransferMode.STREAM`, hỗ trợ cả các cuộc gọi RPC thông thường và các phản hồi streaming từ server.
+</OptionFilter>
+
+<OptionFilter when={{ infra: 'http-lambda' }} description="HTTP API buffered Fetch Lambda adapter">
+Khi `infra` là `http-lambda`, `src/handler.ts` sử dụng `RPCHandler` từ `@orpc/server/fetch` được bọc trong một adapter Lambda Fetch `Request`/`Response` được đệm cho API Gateway HTTP API v2.
+</OptionFilter>
+
+## Phát triển oRPC API của bạn
+
+### Schema và Procedure
+
+Schema sử dụng [Zod](https://zod.dev/) trong `src/schema/`, và các procedure được xây dựng từ `publicProcedure` trong `src/init.ts`:
+
+```ts
+import { publicProcedure } from '../init.js';
+import { EchoInputSchema, EchoOutputSchema } from '../schema/index.js';
+
+export const echo = publicProcedure
+  .input(EchoInputSchema)
+  .output(EchoOutputSchema)
+  .handler(({ input }) => ({
+    message: input.message,
+  }));
+```
+
+Đăng ký mỗi procedure trong `src/router.ts`:
+
+```ts
+import { echo } from './procedures/echo.js';
+
+export const appRouter = {
+  echo,
+};
+
+export type AppRouter = typeof appRouter;
+```
+
+`RPCHandler` phục vụ các procedure theo đường dẫn router (ví dụ `/echo` hoặc `/users/list`), khớp với các route API Gateway được tạo bởi cơ sở hạ tầng đã tạo. Thiết lập `.route({ method: 'GET' })` cập nhật phương thức API Gateway thành `GET` (đảm bảo `RPCLink` của bạn được cấu hình với `method` tương ứng).
+
+### Đặc tả OpenAPI
+
+`src/openapi.ts` đã tạo xuất `generateOpenApiSpec(serverUrl?)` được xây dựng với `OpenAPIGenerator` (`@orpc/openapi`) và `ZodToJsonSchemaConverter` (`@orpc/zod/zod4`):
+
+```ts
+import { generateOpenApiSpec } from './openapi.js';
+
+const spec = await generateOpenApiSpec('https://my-api.example.com');
+```
+
+## Tùy chỉnh oRPC API của bạn
+
+### Lỗi
+
+Ném `ORPCError` từ `@orpc/server` để trả về lỗi có cấu trúc cho client:
+
+```ts
+import { ORPCError } from '@orpc/server';
+
+throw new ORPCError('NOT_FOUND', {
+  message: 'The requested resource could not be found',
+});
+```
+
+### Logging, Metrics và Tracing
+
+`publicProcedure` chèn AWS Lambda Powertools `logger`, `metrics`, và `tracer` vào `context`:
+
+```ts
+export const echo = publicProcedure
+  .input(EchoInputSchema)
+  .output(EchoOutputSchema)
+  .handler(async ({ input, context }) => {
+    context.logger.info('Handling echo request', { message: input.message });
+    context.metrics.addMetric('EchoCalls', 'Count', 1);
+    return { message: input.message };
+  });
+```
+
+<OptionFilter when={{ auth: 'iam', infra: ['rest-lambda', 'http-lambda'] }} description="Custom identity middleware for IAM-authenticated APIs">
+### Trích xuất danh tính người gọi (IAM)
+
+<Tabs syncKey="http-rest">
+<TabItem label="REST API" _filter={{ infra: 'rest-lambda' }}>
+```ts
+import { ORPCError, os } from '@orpc/server';
+import type { APIGatewayProxyEvent } from 'aws-lambda';
+
+export interface IIdentityContext {
+  event?: APIGatewayProxyEvent;
+  identity?: {
+    sub: string;
+  };
+}
+
+export const withIdentity = os.$context<IIdentityContext>().middleware(
+  async ({ context, next }) => {
+    const provider =
+      context.event?.requestContext?.identity?.cognitoAuthenticationProvider;
+    const sub = provider?.split(':').at(-1);
+    if (!sub) {
+      throw new ORPCError('FORBIDDEN', {
+        message: 'Unable to determine calling user',
+      });
+    }
+    return next({ context: { identity: { sub } } });
+  },
+);
+```
+</TabItem>
+<TabItem label="HTTP API" _filter={{ infra: 'http-lambda' }}>
+```ts
+import { ORPCError, os } from '@orpc/server';
+import type { APIGatewayProxyEventV2WithIAMAuthorizer } from 'aws-lambda';
+
+export interface IIdentityContext {
+  event?: APIGatewayProxyEventV2WithIAMAuthorizer;
+  identity?: {
+    identityId: string;
+  };
+}
+
+export const withIdentity = os.$context<IIdentityContext>().middleware(
+  async ({ context, next }) => {
+    const identityId =
+      context.event?.requestContext?.authorizer?.iam?.cognitoIdentity?.amr?.[0];
+    if (!identityId) {
+      throw new ORPCError('FORBIDDEN', {
+        message: 'Unable to determine calling user',
+      });
+    }
+    return next({ context: { identity: { identityId } } });
+  },
+);
+```
+</TabItem>
+</Tabs>
+</OptionFilter>
+
+## Triển khai oRPC API của bạn
+
+<Infrastructure>
+<Fragment slot="cdk">
+```ts
+import { MyApi } from '@my-scope/common-constructs';
+
+const api = new MyApi(this, 'MyApi', {
+  integrations: MyApi.defaultIntegrations(this).build(),
+});
+```
+
+<Snippet name="api/cors-configuration-cdk-note" />
+</Fragment>
+<Fragment slot="terraform">
+```hcl
+module "asset_bucket" {
+  source = "../../common/terraform/src/core/asset-bucket"
+}
+
+module "my_api" {
+  source = "../../common/terraform/src/app/apis/my-api"
+
+  asset_bucket_name = module.asset_bucket.bucket_name
+}
+```
+
+<Snippet name="api/cors-configuration-terraform-note" />
+</Fragment>
+</Infrastructure>
+
+### Bundle Target
+
+<Snippet name="ts-bundle" />
+
+## Local oRPC Server
+
+Khởi động máy chủ phát triển cục bộ với:
+
+<NxCommands commands={['serve my-api']} />
+
+Điểm vào là `src/local-server.ts`, tự động tải lại khi bạn chỉnh sửa các procedure hoặc schema.
+
+### Chạy với AWS Emulator
+
+`serve` mong đợi mọi thứ mà API của bạn kết nối đều được triển khai, vì API đọc <Link path="guides/runtime-config">cấu hình runtime</Link> của nó từ AWS AppConfig. Target `emulate` chạy cùng một máy chủ với [AWS Emulator](https://docs.aws.amazon.com/emulator/latest/userguide/what-is-service.html) trên máy của bạn thay vì, vì vậy không cần triển khai trước:
+
+<NxCommands commands={['emulate my-api']} />
+
+Nó khởi động emulator (hoặc kết nối với một emulator đã chạy), tạo ứng dụng AppConfig mà API của bạn đọc, và chạy lệnh `serve` ở trên với `LOCAL_DEV` không được đặt, vì vậy API của bạn đi theo cùng một đường dẫn mã như khi được triển khai. Emulator phải được cài đặt — xem hướng dẫn <Link path="guides/aws-emulator">AWS Emulator</Link> cho điều đó, và để biết những gì emulator không làm.
+
+## Gọi oRPC API của bạn
+
+Sử dụng factory client đã xuất trong `src/client/index.ts` từ một gói TypeScript hoặc backend khác:
+
+```ts
+import { createMyApiClient } from '@my-scope/my-api';
+
+const client = createMyApiClient({ url: 'https://my-api-url.example.com/' });
+
+const result = await client.echo({ message: 'Hello world!' });
+```
+
+Nếu bạn đang gọi API của mình từ một trang web React, hãy sử dụng <Link path="guides/connection/react-orpc">trình tạo `connection`</Link> để kết nối `@orpc/tanstack-query` và peer `@tanstack/query-core` của nó.
+
+## Kết nối
+
+<CardGrid>
+  <ConnectionCard
+    title="React to oRPC"
+    description="Call an oRPC API from a React website"
+    href={`/nx-plugin-for-aws/${Astro.currentLocale || 'en'}/guides/connection/react-orpc`}
+    source="react"
+    target="orpc"
+  />
+</CardGrid>

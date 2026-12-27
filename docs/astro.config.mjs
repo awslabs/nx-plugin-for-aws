@@ -558,6 +558,10 @@ export default defineConfig({
                       link: '/guides/trpc',
                     },
                     {
+                      label: 'oRPC',
+                      link: '/guides/orpc',
+                    },
+                    {
                       label: 'Smithy',
                       link: '/guides/ts-smithy-api',
                     },
@@ -765,6 +769,10 @@ export default defineConfig({
                 {
                   label: 'Local Development',
                   link: '/guides/local-development',
+                },
+                {
+                  label: 'AWS Emulator',
+                  link: '/guides/aws-emulator',
                 },
               ],
             },

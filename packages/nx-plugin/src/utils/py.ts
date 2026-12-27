@@ -14,16 +14,30 @@ import type { UVPyprojectToml } from './nxlv-python.js';
 import { readToml, updateToml } from './toml.js';
 import { type IPyDepVersion, PY_VERSIONS, withPyVersions } from './versions.js';
 
-// Dedup key that distinguishes bare packages from the same package with
-// extras (e.g. `foo` vs `foo[bar]`), so adding a bare dep doesn't drop a
-// previously-added variant with extras.
+// Tolerant wrapper around parsePipRequirementsLine, which returns null for
+// blank/comment lines and throws on lines it cannot parse (e.g. `===`).
+const tryParseRequirement = (dep: string) => {
+  try {
+    return parsePipRequirementsLine(dep);
+  } catch {
+    return undefined;
+  }
+};
+
+// Dedup key that normalizes names and extras per PEP 503 while distinguishing
+// bare packages from the same package with extras (e.g. `foo` vs `foo[bar]`),
+// so adding a bare dep doesn't drop a previously-added variant with extras.
 const depKey = (dep: string): string => {
-  const parsed = parsePipRequirementsLine(dep);
+  const parsed = tryParseRequirement(dep);
   if (parsed?.type !== 'ProjectName') {
     return dep;
   }
-  const extras = [...(parsed.extras ?? [])].sort().join(',');
-  return extras ? `${parsed.name}[${extras}]` : parsed.name;
+  const name = normalizeDistributionName(parsed.name);
+  const extras = [...(parsed.extras ?? [])]
+    .map(normalizeDistributionName)
+    .sort()
+    .join(',');
+  return extras ? `${name}[${extras}]` : name;
 };
 
 const mergeDeps = (
@@ -180,15 +194,26 @@ export const addWorkspaceDependencyToPyProject = (
   const distributionName = getPyDistributionName(tree, dependencyProject);
 
   updateToml(tree, pyprojectPath, (toml: UVPyprojectToml) => {
-    // Add to [project].dependencies if not already present
+    // Add to [project].dependencies if not already present (matching by PEP 503
+    // normalized distribution name so alternate spellings, extras, and
+    // specifiers are not duplicated).
     const deps = toml.project?.dependencies ?? [];
     if (
-      !deps.some(
-        (d) =>
-          d === distributionName ||
-          d.startsWith(`${distributionName}>=`) ||
-          d.startsWith(`${distributionName}==`),
-      )
+      !deps.some((d) => {
+        const parsed = tryParseRequirement(d);
+        if (parsed === undefined) {
+          // Match exact names with specifiers the parser rejects, such as ===.
+          return (
+            d === distributionName ||
+            d.startsWith(`${distributionName}>=`) ||
+            d.startsWith(`${distributionName}==`)
+          );
+        }
+        return (
+          parsed?.type === 'ProjectName' &&
+          normalizeDistributionName(parsed.name) === distributionName
+        );
+      })
     ) {
       toml.project.dependencies = [...deps, distributionName];
     }

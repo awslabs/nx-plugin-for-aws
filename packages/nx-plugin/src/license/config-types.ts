@@ -107,6 +107,16 @@ export interface LicenseHeaderConfig {
   commentSyntax?: {
     [ext: string]: CommentSyntax;
   };
+  /**
+   * Decides what happens to a comment already at the top of a file. It is called with the
+   * full text of that comment, including its comment syntax.
+   * Return true to replace the comment with the license header, or false to keep it and
+   * write the license header above it. Return true for your own license headers, including
+   * previous versions, so that they are updated rather than kept.
+   * Not called when the comment is already the configured license header.
+   * If omitted, the comment is always replaced.
+   */
+  shouldReplace?: (comment: string) => boolean;
 }
 
 /**

@@ -11,6 +11,7 @@ import Link from '@components/link.astro';
 import RunGenerator from '@components/run-generator.astro';
 import GeneratorParameters from '@components/generator-parameters.astro';
 import Snippet from '@components/snippet.astro';
+import NxCommands from '@components/nx-commands.astro';
 import ArchitectureDiagram from '@components/architecture-diagram.astro';
 
 Este generador crea un nuevo proyecto TypeScript DynamoDB respaldado por [Amazon DynamoDB](https://aws.amazon.com/dynamodb/), utilizando [ElectroDB](https://electrodb.dev/) para el modelado de entidades con seguridad de tipos. Genera el código de aplicación y la infraestructura necesaria para aprovisionar y administrar una tabla DynamoDB utilizando AWS CDK o Terraform, con soporte para diseño de tabla única y desarrollo local integrado a través de DynamoDB Local.
@@ -46,8 +47,16 @@ Los scripts de desarrollo local se comparten entre todos los proyectos DynamoDB 
 <FileTree>
   - packages/common/scripts/src/dynamodb
     - create-local-table.ts Creates the DynamoDB table in the local DynamoDB Local instance
+    - table.ts Reads `config.json` and creates the table it describes
     - pull-image.ts Pulls the DynamoDB Local image
     - start-container.ts Starts the DynamoDB Local container
+</FileTree>
+
+El generador también agrega un colaborador de <Link path="guides/aws-emulator">AWS Emulator</Link> para este proyecto, que crea su tabla en el emulador — consulta [Ejecutar contra el AWS Emulator](#ejecutar-contra-el-aws-emulator):
+
+<FileTree>
+  - packages/common/scripts/src/emulator/contributors
+    - my-table-dynamodb.ts Creates this project's table in the emulator and publishes its name
 </FileTree>
 
 ### Infraestructura
@@ -132,6 +141,28 @@ El archivo generado `src/client.ts` exporta dos utilidades clave:
 ### Detener DynamoDB Local
 
 <Snippet name="dynamodb/local-dev-windows" />
+
+### Ejecutar contra el AWS Emulator
+
+`dev` ejecuta tu tabla en un contenedor DynamoDB Local. [AWS Emulator](https://docs.aws.amazon.com/emulator/latest/userguide/what-is-service.html) es la otra forma de trabajar sin desplegar: sirve la API real de DynamoDB en tu propia máquina, por lo que un proyecto que lee esta tabla toma la misma ruta de código que toma cuando está desplegado, incluida la búsqueda de AppConfig que resuelve el nombre de la tabla.
+
+Este proyecto no tiene un objetivo `emulate`, porque no hay ningún servidor que ejecutar. En su lugar, el generador proporciona un **colaborador de emulador** para él, `packages/common/scripts/src/emulator/contributors/<your-table>-dynamodb.ts`. Cada proyecto con un objetivo `emulate` ejecuta cada colaborador en ese directorio, por lo que ejecutar el objetivo de una API conectada es lo que crea tu tabla:
+
+<NxCommands commands={['emulate my-api']} />
+
+```
+@my-scope/my-table: table my-scope-my-table created in the emulator
+Local TRPC server listening on 127.0.0.1:2022
+```
+
+El colaborador lee tu `config.json` y crea la tabla a través del mismo código que usa `create-local-table.ts`, por lo que la tabla emulada tiene las claves e índices que tienen tus tablas locales y desplegadas. Luego publica el nombre de la tabla como <Link path="guides/runtime-config">configuración de tiempo de ejecución</Link> bajo el espacio de nombres `dynamodb`, con clave por `runtimeConfigKey` — que es lo que lee `resolveTableName()`. Agregar un GSI a `config.json` llega a la tabla emulada en la siguiente ejecución.
+
+Dos cosas que debes saber:
+
+- El emulador mantiene todo en memoria, por lo que la tabla y sus elementos desaparecen cuando se detiene, y la siguiente ejecución crea una vacía.
+- `dev` y `emulate` escriben en diferentes almacenes. `dev` establece `LOCAL_DEV=true` y el cliente proporcionado habla con el contenedor; `emulate` lo deja sin establecer y el cliente habla con el emulador. Los elementos que escribes bajo uno no son visibles bajo el otro.
+
+Consulta la guía de <Link path="guides/aws-emulator">AWS Emulator</Link> para instalar el emulador y para saber qué no hace.
 
 ## Agregar/Eliminar Índices Secundarios Globales
 

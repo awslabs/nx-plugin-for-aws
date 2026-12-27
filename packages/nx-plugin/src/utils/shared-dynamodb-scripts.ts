@@ -13,6 +13,7 @@ import type {
   MustDeclare,
 } from './declared-dependencies.js';
 import { addDependenciesToPackageJson } from './dependencies.js';
+import { esmVars } from './module-format.js';
 import {
   PACKAGES_DIR,
   SHARED_SCRIPTS_DIR,
@@ -27,9 +28,10 @@ export const SHARED_DYNAMODB_SCRIPTS_DEPENDENCIES = [
 ] as const satisfies readonly { name: ITsDepVersion }[];
 
 /**
- * Ensures the shared scripts package exists and adds DynamoDB local-dev scripts
- * to packages/common/scripts/src/dynamodb/. Used by both ts#dynamodb and
- * py#dynamodb so a single set of TypeScript scripts serves both.
+ * Ensures the shared scripts package exists and adds the DynamoDB scripts to
+ * packages/common/scripts/src/dynamodb/. Used by both ts#dynamodb and
+ * py#dynamodb so a single set of TypeScript scripts serves both, and by the
+ * emulator contributor, which shares `table.ts` with `create-local-table.ts`.
  */
 export async function sharedDynamoDBScriptsGenerator<
   const D extends DependencyDeclaration,
@@ -51,7 +53,7 @@ export async function sharedDynamoDBScriptsGenerator<
       'dynamodb',
     ),
     joinPathFragments(scriptsDir, 'src', 'dynamodb'),
-    {},
+    esmVars(tree),
     { overwriteStrategy: OverwriteStrategy.KeepExisting },
   );
 

@@ -11,6 +11,7 @@ import path from 'path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   BIOME_WASM_VERSION,
+  formatContent,
   formatFilesInSubtree,
   formatFilesWithBiome,
   getDefaultBiomeConfig,
@@ -34,6 +35,58 @@ describe('getDefaultBiomeConfig', () => {
     const config = getDefaultBiomeConfig(createTreeUsingTsSolutionSetup());
     expect(config.markdown).toEqual({ formatter: { enabled: false } });
     expect(config.yaml).toEqual({ formatter: { enabled: false } });
+  });
+});
+
+describe('formatContent', () => {
+  it('should render with the workspace config rather than the vended one', () => {
+    // What a migration needs when it compares a frozen copy of a vended file
+    // with what a workspace holds: the workspace decides the rendering, so the
+    // frozen copy has to go through the same config.
+    const tree = createTreeUsingTsSolutionSetup();
+    tree.write(
+      'biome.json',
+      JSON.stringify({
+        formatter: { indentStyle: 'space', indentWidth: 4, lineWidth: 120 },
+        javascript: { formatter: { quoteStyle: 'double' } },
+      }),
+    );
+
+    expect(formatContent(tree, 'x.ts', 'const a={b:1};')).toBe(
+      'const a = { b: 1 };\n',
+    );
+    expect(formatContent(tree, 'x.ts', "function f(){return 'hi'}")).toBe(
+      'function f() {\n    return "hi";\n}\n',
+    );
+  });
+
+  it('should write nothing', () => {
+    const tree = createTreeUsingTsSolutionSetup();
+    tree.write('src/a.ts', 'const a=1;');
+    const before = tree.listChanges().length;
+
+    formatContent(tree, 'src/a.ts', 'const a=1;');
+
+    expect(tree.read('src/a.ts', 'utf-8')).toBe('const a=1;');
+    expect(tree.listChanges()).toHaveLength(before);
+  });
+
+  it('should return the content unchanged when Biome rejects the config', () => {
+    // A `biome.json` that is valid JSON but not a configuration this Biome
+    // accepts — a workspace pinned to a newer Biome than the one bundled here
+    // is the real case. `applyConfiguration` throws, and the caller has to get
+    // bytes it really has rather than a crash mid-migration: the comparison
+    // then fails, so the file is reported rather than replaced, which is the
+    // direction that cannot destroy the user's work.
+    const tree = createTreeUsingTsSolutionSetup();
+    tree.write(
+      'biome.json',
+      JSON.stringify({ formatter: { lineWidth: 'as wide as you like' } }),
+    );
+
+    expect(formatContent(tree, 'x.ts', 'const a={b:1};')).toBe(
+      'const a={b:1};',
+    );
   });
 });
 

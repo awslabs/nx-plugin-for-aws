@@ -51,6 +51,11 @@ import {
   sharedConstructsGenerator,
 } from '../../utils/shared-constructs.js';
 import type { IacMetadata } from '../../utils/shared-constructs-constants.js';
+import {
+  addEmulateTarget,
+  EMULATE_TARGET,
+  SHARED_EMULATOR_SCRIPTS_DEPENDENCIES,
+} from '../../utils/shared-emulator-scripts.js';
 import pyContainerGenerator from '../container/generator.js';
 import pyProjectGenerator, {
   getPyProjectDetails,
@@ -70,6 +75,7 @@ export const DEPENDENCIES = declareDependencies<PyFastApiMetadata>()({
     ...ownedElsewhere(FS_DEPENDENCIES),
     ...ownedElsewhere(SHARED_CONSTRUCTS_DEPENDENCIES),
     ...ownedElsewhere(API_CONSTRUCTS_DEPENDENCIES),
+    ...ownedElsewhere(SHARED_EMULATOR_SCRIPTS_DEPENDENCIES),
   ],
   py: [
     { name: 'fastapi' },
@@ -222,18 +228,31 @@ export const pyFastApiProjectGenerator = async (
 
   if (isEcs) {
     // The container's entry point is the API's server, so the project's own
-    // serve target runs it: py#container's equivalent target is dropped rather
-    // than leaving two copies of the same server to start.
-    delete projectConfig.targets[`${containerName}-serve`];
-    const devDependsOn = (projectConfig.targets['dev']?.dependsOn ?? []).filter(
-      (target) => target !== `${containerName}-serve`,
-    );
-    if (devDependsOn.length > 0) {
-      projectConfig.targets['dev'].dependsOn = devDependsOn;
-    } else {
-      // py#container created `dev` only to run the target just removed, so it
-      // is rebuilt below from the serve target alone.
-      delete projectConfig.targets['dev'];
+    // serve target runs it: py#container's equivalent targets are dropped
+    // rather than leaving two copies of the same server to start. The API's
+    // own `emulate`, written below, wraps that one server, so the container's
+    // `emulate` goes the same way as its `serve` and the project ends up with
+    // exactly one emulate path.
+    //
+    // py#container writes both component targets and puts each under its
+    // project-level runner on every run, so each runner and its dependsOn are
+    // there to read.
+    for (const [componentTarget, projectTarget] of [
+      [`${containerName}-serve`, 'dev'],
+      [`${containerName}-${EMULATE_TARGET}`, EMULATE_TARGET],
+    ] as const) {
+      delete projectConfig.targets[componentTarget];
+      const runner = projectConfig.targets[projectTarget];
+      const dependsOn = (runner?.dependsOn ?? []).filter(
+        (target) => target !== componentTarget,
+      );
+      if (dependsOn.length > 0) {
+        runner.dependsOn = dependsOn;
+      } else {
+        // py#container created the project-level target only to run the one
+        // just removed, so it is rebuilt below from the API's serve target.
+        delete projectConfig.targets[projectTarget];
+      }
     }
   }
 
@@ -264,6 +283,10 @@ export const pyFastApiProjectGenerator = async (
       },
     },
   };
+
+  // Added after the ECS surgery above, so the command it derives from `serve` is
+  // the one the project ends up with.
+  await addEmulateTarget(tree, { project: projectConfig }, DEPENDENCIES);
 
   // Recorded below and read by the declaration's predicates, so the packages
   // added here are exactly the ones the version sync will own.

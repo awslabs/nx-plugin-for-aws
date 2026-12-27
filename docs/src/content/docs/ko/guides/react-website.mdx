@@ -708,6 +708,38 @@ Terraform 프로젝트의 경우 `load-runtime-config` 타겟은 가장 최근�
 로컬 API 서버는 로컬에서 구성한 AWS 자격 증명으로 실행됩니다.
 :::
 
+### Emulate 타겟
+
+`emulate` 타겟은 `dev`와 동일한 개발 서버를 시작하지만, 모든 AWS 엔드포인트가 자체 머신의 [AWS Emulator](https://docs.aws.amazon.com/emulator/latest/userguide/what-is-service.html)를 가리키고, 로그인할 수 있도록 Cognito 사용자 풀이 시드됩니다. 배포, AWS 자격 증명, 자체 `runtime-config.json`이 필요하지 않습니다:
+
+<NxCommands commands={['emulate <my-website>']} />
+
+```
+@my-scope/website: sign in at http://127.0.0.1:4200 as emuuser with password <printed here>
+@my-scope/website: seeded User Pool us-east-1_abc123, app client ..., Identity Pool us-east-1:...
+```
+
+출력된 주소를 열고 첫 번째 줄의 사용자 이름과 비밀번호로 로그인하세요. 비밀번호는 에뮬레이터가 시작될 때마다 새로 생성되며 파일에 기록되지 않으므로 타겟의 출력에서 가져오세요.
+
+사용하기 전에 알아야 할 두 가지 사항:
+
+- **웹사이트의 `public/runtime-config.json`을 작성합니다**. [`load-runtime-config`](#local-runtime-config)가 마지막으로 가져온 내용을 대체합니다. 브라우저는 다른 모든 프로젝트의 런타임 구성이 저장되는 AppConfig를 읽을 수 없으므로 웹사이트의 절반은 파일로 도달해야 합니다. 배포된 백엔드로 돌아갈 때 `load-runtime-config`를 다시 실행하세요.
+- **시드된 풀에는 MFA가 없습니다**. 인프라가 배포하는 사용자 풀은 MFA를 요구합니다. 따라서 로컬에서 로그인하는 것이 배포된 로그인이 작동한다는 것을 증명하지는 않습니다.
+
+<Link path="guides/aws-emulator">AWS Emulator</Link> 가이드는 타겟이 시드하는 전체 내용, 에뮬레이터가 수행하지 않는 작업, 중지 방법을 다룹니다. `emulate`가 로그인하려면 웹사이트에 <Link path="/guides/react-website-auth">Cognito 인증</Link>이 필요합니다. 없으면 타겟은 여전히 에뮬레이터에 대해 개발 서버를 실행하지만 아무것도 시드하지 않습니다.
+
+:::note[타겟이 출력하는 주소 열기]
+로그인은 웹사이트 자체 원본에서 제공되므로 주소는 시드된 앱 클라이언트가 알고 있는 주소와 일치해야 합니다: `http://127.0.0.1:<port>`, 이것이 타겟이 출력하는 것입니다. 대신 `http://localhost:<port>`를 열면 브라우저가 다른 원본에 로그인 구성을 요청하게 되고 거부됩니다.
+:::
+
+### 바인드 주소
+
+웹사이트의 개발 서버는 루프백에서 수신하므로 자체 머신에서만 연결을 허용합니다: `serve` 및 `dev`에서는 `localhost`, `emulate`에서는 `127.0.0.1`이며, 이는 에뮬레이트된 사용자 풀이 알고 있는 주소를 고정합니다. 다른 머신, VM 또는 컨테이너에서 도달하려면 `--host 0.0.0.0`을 전달하세요. 이렇게 하면 머신에 도달할 수 있는 모든 것이 도달할 수 있습니다:
+
+<NxCommands commands={['dev <my-website> --host 0.0.0.0']} />
+
+`emulate`에서 에뮬레이터의 로그인 엔드포인트를 웹사이트의 원본에 배치하는 프록시는 개발 서버가 바인드하는 것과 관계없이 자체 머신의 요청만 응답합니다. 따라서 바인드를 넓혀도 에뮬레이터가 네트워크에 노출되지 않습니다.
+
 ## 빌드
 
 `build` 타겟을 사용하여 웹사이트를 빌드할 수 있습니다. 이는 `bundle`, `compile`, `test` 및 `lint` 타겟을 실행하여 웹사이트를 타입 검사, 번들링, 테스트 및 린팅합니다.

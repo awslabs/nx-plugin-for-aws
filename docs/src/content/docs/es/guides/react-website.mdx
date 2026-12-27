@@ -708,6 +708,38 @@ Al ejecutar con `dev`, puedes especificar cualquier variable de entorno requerid
 Ten en cuenta que tus servidores API locales se ejecutarán con las credenciales AWS que hayas configurado localmente.
 :::
 
+### Objetivo Emulate
+
+El objetivo `emulate` inicia el mismo servidor de desarrollo que `dev`, con cada endpoint de AWS apuntando a [AWS Emulator](https://docs.aws.amazon.com/emulator/latest/userguide/what-is-service.html) en tu propia máquina, y un grupo de usuarios Cognito sembrado allí para iniciar sesión. No necesita despliegue, ni credenciales AWS ni `runtime-config.json` propio:
+
+<NxCommands commands={['emulate <my-website>']} />
+
+```
+@my-scope/website: sign in at http://127.0.0.1:4200 as emuuser with password <printed here>
+@my-scope/website: seeded User Pool us-east-1_abc123, app client ..., Identity Pool us-east-1:...
+```
+
+Abre la dirección que imprime e inicia sesión con el nombre de usuario y contraseña en esa primera línea. La contraseña es nueva cada vez que el emulador se inicia y no se escribe en ningún archivo, así que tómala de la salida del objetivo.
+
+Dos cosas que debes saber antes de usarlo:
+
+- **Escribe el `public/runtime-config.json` de tu sitio web**, reemplazando lo que [`load-runtime-config`](#configuración-en-tiempo-de-ejecución-local) obtuvo por última vez. El navegador no puede leer AppConfig, que es donde va la configuración en tiempo de ejecución de todos los demás proyectos, por lo que la mitad del sitio web tiene que alcanzarla como un archivo. Ejecuta `load-runtime-config` nuevamente cuando vuelvas a un backend desplegado.
+- **El grupo sembrado no tiene MFA**, mientras que el grupo de usuarios que despliega tu infraestructura lo requiere. Por lo tanto, iniciar sesión localmente no prueba que un inicio de sesión desplegado funcione.
+
+La guía de <Link path="guides/aws-emulator">AWS Emulator</Link> cubre lo que el objetivo siembra en su totalidad, lo que el emulador no hace y cómo detenerlo. Para que `emulate` te permita iniciar sesión, tu sitio web necesita <Link path="/guides/react-website-auth">autenticación Cognito</Link>; sin ella, el objetivo aún ejecuta el servidor de desarrollo contra el emulador y no siembra nada.
+
+:::note[Abre la dirección que imprime el objetivo]
+El inicio de sesión se sirve desde el propio origen del sitio web, por lo que la dirección tiene que coincidir con la que se le informó al cliente de aplicación sembrado: `http://127.0.0.1:<port>`, que es lo que imprime el objetivo. Abrir `http://localhost:<port>` en su lugar deja al navegador pidiendo la configuración de inicio de sesión a un origen diferente, y se rechaza.
+:::
+
+### Dirección de enlace
+
+El servidor de desarrollo de tu sitio web escucha en loopback, por lo que acepta conexiones solo desde tu propia máquina: `localhost` bajo `serve` y `dev`, y `127.0.0.1` bajo `emulate`, que fija la dirección sobre la que se informó al grupo de usuarios emulado. Para alcanzarlo desde otra máquina, una VM o un contenedor, pasa `--host 0.0.0.0`, lo que lo hace alcanzable por cualquier cosa que pueda alcanzar tu máquina:
+
+<NxCommands commands={['dev <my-website> --host 0.0.0.0']} />
+
+Bajo `emulate`, el proxy que coloca los endpoints de inicio de sesión del emulador en el origen de tu sitio web aún responde solicitudes solo desde tu propia máquina, sin importar a qué se enlace el servidor de desarrollo, por lo que ampliar el enlace no pone tu emulador en la red.
+
 ## Construcción
 
 Puedes construir tu sitio web usando el objetivo `build`. Esto ejecuta los objetivos `bundle`, `compile`, `test` y `lint`, verificando tipos, empaquetando, probando y lintando tu sitio web.

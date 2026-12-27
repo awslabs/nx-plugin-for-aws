@@ -52,6 +52,9 @@ export const API_CONSTRUCTS_DEPENDENCIES = [
   { name: '@aws-sdk/client-api-gateway', when: generatedInfrastructure },
   { name: '@aws-sdk/client-iam', when: generatedInfrastructure },
   { name: '@trpc/server', when: generatedInfrastructure },
+  { name: '@orpc/server', when: generatedInfrastructure },
+  { name: '@orpc/client', when: generatedInfrastructure },
+  { name: '@orpc/contract', when: generatedInfrastructure },
 ] as const satisfies readonly DeclaredTsDependency<
   ITsDepVersion,
   IacMetadata
@@ -82,7 +85,7 @@ export const API_CONSTRUCTS_PY_DEPENDENCIES = [
 const MAX_REST_PATH_DEPTH = 16;
 
 interface BackendOptions {
-  type: 'trpc' | 'fastapi' | 'smithy';
+  type: 'trpc' | 'orpc' | 'fastapi' | 'smithy';
   integrationPattern: 'isolated' | 'shared';
 }
 
@@ -91,6 +94,18 @@ export interface TrpcBackendOptions extends BackendOptions {
   projectAlias: string;
   /**
    * Root of the tRPC project. The generated construct imports its router, so
+   * shared constructs declares a dependency and project reference on it.
+   */
+  projectRoot: string;
+  bundleOutputDir: string;
+  authorizerBundleOutputDir?: string;
+}
+
+export interface OrpcBackendOptions extends BackendOptions {
+  type: 'orpc';
+  projectAlias: string;
+  /**
+   * Root of the oRPC project. The generated construct imports its router, so
    * shared constructs declares a dependency and project reference on it.
    */
   projectRoot: string;
@@ -131,7 +146,11 @@ export interface AddApiGatewayConstructOptions {
    * internal load balancer, and requires `ecs`.
    */
   constructType: 'http' | 'rest' | 'http-ecs';
-  backend: TrpcBackendOptions | FastApiBackendOptions | SmithyBackendOptions;
+  backend:
+    | TrpcBackendOptions
+    | OrpcBackendOptions
+    | FastApiBackendOptions
+    | SmithyBackendOptions;
   auth: 'iam' | 'cognito' | 'custom';
   /** The ECS service the API routes to. Required for `http-ecs`. */
   ecs?: EcsBackendOptions;
@@ -257,6 +276,8 @@ const addApiGatewayCdkConstructs = async (
   }
   if (options.backend.type === 'trpc') {
     generateCoreApiFile('trpc');
+  } else if (options.backend.type === 'orpc') {
+    generateCoreApiFile('orpc');
   }
 
   // Declare the deps the generated core construct files import.
@@ -269,6 +290,9 @@ const addApiGatewayCdkConstructs = async (
   if (options.backend.type === 'trpc') {
     // trpc-utils.ts types the router with @trpc/server.
     constructDeps.push('@trpc/server');
+  } else if (options.backend.type === 'orpc') {
+    // orpc-utils.ts traverses the router with @orpc/server, @orpc/contract, @orpc/client.
+    constructDeps.push('@orpc/server', '@orpc/client', '@orpc/contract');
   }
   if (constructDeps.length > 0) {
     addDependenciesToPackageJson(
@@ -306,8 +330,8 @@ const addApiGatewayCdkConstructs = async (
     },
   );
 
-  // The generated tRPC construct imports the API project's router.
-  if (options.backend.type === 'trpc') {
+  // The generated tRPC/oRPC construct imports the API project's router.
+  if (options.backend.type === 'trpc' || options.backend.type === 'orpc') {
     addLocalProjectDependency(tree, {
       consumerRoot: joinPathFragments(PACKAGES_DIR, SHARED_CONSTRUCTS_DIR),
       dependencyRoot: options.backend.projectRoot,

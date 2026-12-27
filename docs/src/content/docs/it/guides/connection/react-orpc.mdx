@@ -1,0 +1,101 @@
+---
+title: React a oRPC
+description: Connetti un sito web React a un'API oRPC
+when:
+  sourceType: ts#react-website
+  targetType: ts#orpc-api
+---
+import { FileTree } from '@astrojs/starlight/components';
+import Link from '@components/link.astro';
+import RunGenerator from '@components/run-generator.astro';
+import GeneratorParameters from '@components/generator-parameters.astro';
+
+Nx Plugin for AWS fornisce un generatore di connessione per integrare la tua <Link path="guides/orpc">API oRPC</Link> con un sito web React. Configura un `RPCLink` oRPC, `@orpc/tanstack-query`, la firma SigV4 per l'autenticazione IAM, l'iniezione del token bearer Cognito per l'autenticazione Cognito e il proxying del server di sviluppo locale.
+
+Il sito web dichiara anche `@tanstack/query-core`. `@orpc/tanstack-query` lo richiede come peer dependency piuttosto che dipenderne direttamente, quindi il sito web deve dichiararlo affinché l'import venga risolto.
+
+## Utilizzo
+
+### Esegui il Generatore
+
+<RunGenerator generator="connection" />
+
+### Opzioni
+
+<GeneratorParameters generator="connection" />
+
+## Output del Generatore
+
+<FileTree>
+
+- src
+  - components
+    - \<ApiName>ClientProvider.tsx Configura `RPCLink`, `createORPCClient` e `createTanstackQueryUtils`
+    - QueryClientProvider.tsx Provider del client TanStack React Query
+  - hooks
+    - useSigV4.tsx Hook wrapper fetch SigV4 (solo autenticazione IAM)
+    - use\<ApiName>.tsx Esporta `use<ApiName>` (utility TanStack Query) e `use<ApiName>Client` (client oRPC vanilla)
+
+</FileTree>
+
+## Utilizzo del Codice Generato
+
+### Utilizzo delle Utility TanStack Query (`use<ApiName>`)
+
+`use<ApiName>` restituisce le utility `@orpc/tanstack-query` per query e mutation:
+
+```tsx
+import { useQuery, useMutation } from '@tanstack/react-query';
+import { useMyApi } from './hooks/useMyApi';
+
+function MyComponent() {
+  const orpc = useMyApi();
+
+  const { data, isLoading, error } = useQuery(
+    orpc.echo.queryOptions({ input: { message: 'Hello!' } }),
+  );
+
+  const mutation = useMutation(orpc.echo.mutationOptions());
+
+  if (isLoading) return <div>Loading...</div>;
+  if (error) return <div>Error: {error.message}</div>;
+
+  return (
+    <div>
+      <p>{data?.message}</p>
+      <button onClick={() => mutation.mutate({ message: 'Updated!' })}>
+        Call Echo
+      </button>
+    </div>
+  );
+}
+```
+
+### Utilizzo del Client Vanilla (`use<ApiName>Client`)
+
+`use<ApiName>Client` restituisce l'istanza tipizzata `RouterClient<AppRouter>` per chiamate imperative:
+
+```tsx
+import { useMyApiClient } from './hooks/useMyApi';
+
+function MyComponent() {
+  const client = useMyApiClient();
+
+  const handleClick = async () => {
+    const response = await client.echo({ message: 'Hello from client!' });
+    console.log(response.message);
+  };
+
+  return <button onClick={handleClick}>Call API</button>;
+}
+```
+
+### Autenticazione Personalizzata
+
+Se la tua API oRPC utilizza l'autenticazione `Custom` (Lambda Authorizer), aggiorna il callback `headers` in `<ApiName>ClientProvider.tsx` (contrassegnato con `// TODO: Add headers required by your custom authorizer`) per fornire i tuoi header di token o chiave API.
+
+## Ulteriori Informazioni
+
+- [oRPC Client Documentation](https://orpc.dev/docs/client/client-side)
+- [oRPC TanStack Query Integration](https://orpc.dev/docs/integrations/tanstack-query)
+- [TanStack Query Documentation](https://tanstack.com/query/v5)

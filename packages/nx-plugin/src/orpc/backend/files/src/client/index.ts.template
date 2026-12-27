@@ -1,0 +1,41 @@
+import { createORPCClient } from '@orpc/client';
+import { RPCLink } from '@orpc/client/fetch';
+import type { RouterClient } from '@orpc/server';
+<%_ if (auth === 'iam') { _%>
+import { AwsClient } from 'aws4fetch';
+import { fromNodeProviderChain } from '@aws-sdk/credential-providers';
+<%_ } _%>
+import type { AppRouter } from '../router<% if (esm) { %>.js<% } %>';
+
+<%_ if (auth === 'iam') { _%>
+const credentialProvider = fromNodeProviderChain();
+
+const sigv4Fetch = (async (...args) => {
+  const client = new AwsClient(await credentialProvider());
+  return client.fetch(...args);
+}) satisfies AwsClient['fetch'];
+
+<%_ } _%>
+export interface <%= apiNameClassName %>ClientConfig {
+  readonly url: string;
+  <%_ if (auth === 'cognito') { _%>
+  readonly token: string;
+  <%_ } _%>
+}
+
+export const create<%= apiNameClassName %>Client = (
+  config: <%= apiNameClassName %>ClientConfig,
+): RouterClient<AppRouter> => {
+  const link = new RPCLink({
+    url: config.url,
+    <%_ if (auth === 'iam') { _%>
+    fetch: (request, init) => sigv4Fetch(request, init),
+    <%_ } else if (auth === 'cognito') { _%>
+    headers: () => ({
+      Authorization: `Bearer ${config.token}`,
+    }),
+    <%_ } _%>
+  });
+
+  return createORPCClient<RouterClient<AppRouter>>(link);
+};

@@ -127,6 +127,22 @@ curl http://localhost:<port>/health
 
 服务器还有一个示例路由，您可以用自己的路由替换它。`GET /hello?name=<x>` 返回 `{"message":"Hello, <x>!"}`，`name` 默认为 `world`。任何其他路径返回状态 404。
 
+### 针对 AWS Emulator 运行
+
+`<name>-serve` 目标设置 `LOCAL_DEV=true`。一旦您将服务连接到 <Link path="guides/ts-dynamodb">DynamoDB 表</Link>，生成的客户端会读取该变量并与连接启动的本地 DynamoDB 容器通信，因此您部署的服务所采用的代码路径永远不会被执行。`<name>-emulate` 目标在您自己的机器上针对 [AWS Emulator](https://docs.aws.amazon.com/emulator/latest/userguide/what-is-service.html) 运行相同的服务器，并且不设置 `LOCAL_DEV`：
+
+<NxCommands commands={['run your-project:container-emulate']} />
+
+它启动模拟器（或附加到已经运行的模拟器），创建您的 <Link path="guides/runtime-config">运行时配置</Link> 所在的 AWS AppConfig 应用程序，并针对它运行上面的 `<name>-serve` 命令。然后，您的服务从模拟器读取其配置以及该配置命名的表，因此它采用与部署时相同的代码路径，而无需先部署任何内容。
+
+<Link path="guides/ts-rdb">数据库</Link> 连接是个例外。模拟器提供 Amazon RDS API，但不运行数据库引擎，因此连接到其运行时配置命名的集群的服务在那里找不到任何监听。使用 `<name>-serve` 运行连接到 rdb 的服务，它会启动本地数据库容器。
+
+要启动项目中具有 `emulate` 目标的每个组件——您的容器服务以及它们旁边的任何 <Link path="guides/ts-mcp-server">MCP 服务器</Link>——请使用项目级别的 `emulate` 目标：
+
+<NxCommands commands={['emulate your-project']} />
+
+必须先安装模拟器。有关安装方法以及模拟器不执行的操作，请参阅 <Link path="guides/aws-emulator">AWS Emulator</Link> 指南。
+
 ## 构建和扫描镜像
 
 `<name>-docker` 目标为 `architecture` 选项中的 CPU 架构构建您的服务镜像，`linux/arm64` 或 `linux/amd64`。它首先运行 `bundle` 目标，因此镜像包含打包的服务器。然后它将 `Dockerfile` 和 `.dockerignore` 复制到 bundle 输出文件夹 `dist/<project root>/bundle/container/<name>` 中，并使用该文件夹作为构建上下文（镜像构建可以读取的文件）构建镜像。它使用您的工作区设置的容器引擎，`docker` 或 [Finch](https://runfinch.com/)。该目标作为聚合 `docker` 目标的一部分运行，该目标构建项目中的每个镜像。

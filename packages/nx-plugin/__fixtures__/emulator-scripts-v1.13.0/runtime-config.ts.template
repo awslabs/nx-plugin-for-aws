@@ -1,0 +1,314 @@
+import {
+  type AppConfigClient,
+  CreateApplicationCommand,
+  CreateConfigurationProfileCommand,
+  CreateEnvironmentCommand,
+  CreateHostedConfigurationVersionCommand,
+  GetHostedConfigurationVersionCommand,
+  ListApplicationsCommand,
+  ListConfigurationProfilesCommand,
+  ListDeploymentsCommand,
+  ListEnvironmentsCommand,
+  ListHostedConfigurationVersionsCommand,
+  StartDeploymentCommand,
+} from '@aws-sdk/client-appconfig';
+
+/** The name the generated code passes to AWS Lambda Powertools. */
+export const ENVIRONMENT_NAME = 'default';
+
+/** Predefined by AppConfig, so there is no strategy to create. */
+export const DEPLOYMENT_STRATEGY_ID = 'AppConfig.AllAtOnce';
+
+/** One configuration profile per namespace, each holding that namespace's JSON. */
+export type RuntimeConfigNamespaces = Record<string, Record<string, unknown>>;
+
+export interface PublishRuntimeConfigOptions {
+  readonly client: AppConfigClient;
+  readonly applicationName: string;
+  readonly namespaces: RuntimeConfigNamespaces;
+}
+
+/**
+ * The id of the resource `find` names, created when it is not there yet.
+ * Several `emulate` targets publish at once — the root `emulate` script starts
+ * every one of them together — so a create that loses to another target's
+ * identical create takes whichever one won rather than failing the target.
+ */
+const findOrCreate = async (
+  description: string,
+  find: () => Promise<string | undefined>,
+  create: () => Promise<string | undefined>,
+): Promise<string> => {
+  const existing = await find();
+  if (existing) {
+    return existing;
+  }
+  let created: string | undefined;
+  try {
+    created = await create();
+  } catch (error) {
+    const winner = await find();
+    if (!winner) {
+      throw error;
+    }
+    return winner;
+  }
+  if (!created) {
+    throw new Error(`AppConfig returned no id for ${description}`);
+  }
+  return created;
+};
+
+const findOrCreateApplication = async (
+  client: AppConfigClient,
+  name: string,
+): Promise<string> =>
+  findOrCreate(
+    `application ${name}`,
+    async () => {
+      const { Items } = await client.send(new ListApplicationsCommand({}));
+      return Items?.find((item) => item.Name === name)?.Id;
+    },
+    async () => {
+      const { Id } = await client.send(
+        new CreateApplicationCommand({ Name: name }),
+      );
+      return Id;
+    },
+  );
+
+const findOrCreateEnvironment = async (
+  client: AppConfigClient,
+  applicationId: string,
+): Promise<string> =>
+  findOrCreate(
+    `the ${ENVIRONMENT_NAME} environment`,
+    async () => {
+      const { Items } = await client.send(
+        new ListEnvironmentsCommand({ ApplicationId: applicationId }),
+      );
+      return Items?.find((item) => item.Name === ENVIRONMENT_NAME)?.Id;
+    },
+    async () => {
+      const { Id } = await client.send(
+        new CreateEnvironmentCommand({
+          ApplicationId: applicationId,
+          Name: ENVIRONMENT_NAME,
+        }),
+      );
+      return Id;
+    },
+  );
+
+const findOrCreateProfile = async (
+  client: AppConfigClient,
+  applicationId: string,
+  namespace: string,
+): Promise<string> =>
+  findOrCreate(
+    `the ${namespace} profile`,
+    async () => {
+      const { Items } = await client.send(
+        new ListConfigurationProfilesCommand({ ApplicationId: applicationId }),
+      );
+      return Items?.find((item) => item.Name === namespace)?.Id;
+    },
+    async () => {
+      const { Id } = await client.send(
+        new CreateConfigurationProfileCommand({
+          ApplicationId: applicationId,
+          Name: namespace,
+          LocationUri: 'hosted',
+          Type: 'AWS.Freeform',
+        }),
+      );
+      return Id;
+    },
+  );
+
+/** The content of one hosted version, as the string it was published from. */
+const hostedContent = async (
+  client: AppConfigClient,
+  applicationId: string,
+  profileId: string,
+  versionNumber: number,
+): Promise<string | undefined> => {
+  const { Content } = await client.send(
+    new GetHostedConfigurationVersionCommand({
+      ApplicationId: applicationId,
+      ConfigurationProfileId: profileId,
+      VersionNumber: versionNumber,
+    }),
+  );
+  return Content ? new TextDecoder().decode(Content) : undefined;
+};
+
+/** The newest hosted version of this profile, or undefined when it has none. */
+const newestHostedVersion = async (
+  client: AppConfigClient,
+  applicationId: string,
+  profileId: string,
+): Promise<number | undefined> => {
+  const { Items } = await client.send(
+    new ListHostedConfigurationVersionsCommand({
+      ApplicationId: applicationId,
+      ConfigurationProfileId: profileId,
+    }),
+  );
+  return (Items ?? []).reduce<number | undefined>(
+    (highest, item) =>
+      item.VersionNumber !== undefined &&
+      (highest === undefined || item.VersionNumber > highest)
+        ? item.VersionNumber
+        : highest,
+    undefined,
+  );
+};
+
+/** States in which a deployment is not the one being served. */
+const ABANDONED_DEPLOYMENT_STATES = [
+  'ROLLING_BACK',
+  'ROLLED_BACK',
+  'REVERTED',
+];
+
+/**
+ * The configuration version this environment is serving for the namespace, or
+ * undefined when it has never had one.
+ *
+ * What is *deployed* is the only safe thing to key the skip below on. A version
+ * can be published and never deployed — that is exactly what the conflict
+ * branch leaves behind — so a decision keyed on the newest hosted version would
+ * skip the deployment that conflict asked the user to re-run for, and the
+ * emulator would serve the older configuration for the rest of its life. The
+ * deployment summary names its profile (`ConfigurationName` is the profile's
+ * name, which is the namespace), so one call answers it.
+ */
+const deployedVersion = async (
+  client: AppConfigClient,
+  applicationId: string,
+  environmentId: string,
+  namespace: string,
+): Promise<number | undefined> => {
+  const { Items } = await client.send(
+    new ListDeploymentsCommand({
+      ApplicationId: applicationId,
+      EnvironmentId: environmentId,
+    }),
+  );
+  const latest = (Items ?? [])
+    .filter(
+      (item) =>
+        item.ConfigurationName === namespace &&
+        !ABANDONED_DEPLOYMENT_STATES.includes(String(item.State)),
+    )
+    .reduce<{ number: number; version?: string } | undefined>(
+      (newest, item) =>
+        item.DeploymentNumber !== undefined &&
+        (newest === undefined || item.DeploymentNumber > newest.number)
+          ? { number: item.DeploymentNumber, version: item.ConfigurationVersion }
+          : newest,
+      undefined,
+    );
+  const version = Number(latest?.version);
+  return Number.isInteger(version) && version > 0 ? version : undefined;
+};
+
+/**
+ * Creates the AppConfig resources the generated code reads, mirroring what the
+ * RuntimeConfig construct deploys: one application, an environment named
+ * `default`, and a profile, hosted version and started deployment per namespace.
+ * Returns the application id, which the code reads as RUNTIME_CONFIG_APP_ID.
+ *
+ * A namespace whose deployed configuration already holds this content is left
+ * alone; one whose content is already published but not deployed is deployed
+ * rather than published again. The deployment sits in BAKING once it is
+ * complete, and the configuration is served while it bakes, so there is nothing
+ * to wait for — but AppConfig refuses a second deployment of the same profile
+ * until that one finishes, which is why a target can only report the conflict
+ * and ask for a re-run.
+ */
+export const publishRuntimeConfig = async ({
+  client,
+  applicationName,
+  namespaces,
+}: PublishRuntimeConfigOptions): Promise<string> => {
+  const applicationId = await findOrCreateApplication(client, applicationName);
+  const environmentId = await findOrCreateEnvironment(client, applicationId);
+
+  for (const [namespace, data] of Object.entries(namespaces)) {
+    const profileId = await findOrCreateProfile(
+      client,
+      applicationId,
+      namespace,
+    );
+    const content = JSON.stringify(data);
+
+    const deployed = await deployedVersion(
+      client,
+      applicationId,
+      environmentId,
+      namespace,
+    );
+    if (
+      deployed !== undefined &&
+      (await hostedContent(client, applicationId, profileId, deployed)) ===
+        content
+    ) {
+      console.log(
+        `Runtime configuration namespace '${namespace}' is already deployed as version ${deployed}`,
+      );
+      continue;
+    }
+
+    // Published but not deployed, which is what the conflict below leaves
+    // behind: deploy that version rather than publishing the same bytes again.
+    const newest = await newestHostedVersion(client, applicationId, profileId);
+    let version = newest;
+    if (
+      version === undefined ||
+      (await hostedContent(client, applicationId, profileId, version)) !==
+        content
+    ) {
+      const { VersionNumber } = await client.send(
+        new CreateHostedConfigurationVersionCommand({
+          ApplicationId: applicationId,
+          ConfigurationProfileId: profileId,
+          ContentType: 'application/json',
+          Content: new TextEncoder().encode(content),
+        }),
+      );
+      version = VersionNumber;
+    }
+
+    try {
+      await client.send(
+        new StartDeploymentCommand({
+          ApplicationId: applicationId,
+          EnvironmentId: environmentId,
+          ConfigurationProfileId: profileId,
+          ConfigurationVersion: String(version),
+          DeploymentStrategyId: DEPLOYMENT_STRATEGY_ID,
+        }),
+      );
+    } catch (error) {
+      // A deployment of this profile is already in progress: another target
+      // publishing at the same time, or one from a previous run still baking.
+      // The version is published either way, so this is reported, not fatal,
+      // and the re-run deploys it because the decision above reads what is
+      // deployed rather than what is published.
+      if ((error as { name?: string }).name !== 'ConflictException') {
+        throw error;
+      }
+      console.warn(
+        `Runtime configuration namespace '${namespace}' is published as version ${version}, but AppConfig is already deploying this profile, so the version before it is being served. Re-run this target once that deployment has finished and it will deploy version ${version}.`,
+      );
+      continue;
+    }
+    console.log(
+      `Published runtime configuration namespace '${namespace}' as version ${version}`,
+    );
+  }
+
+  return applicationId;
+};

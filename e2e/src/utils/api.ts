@@ -18,7 +18,10 @@ export const generateApiProjectPermutations = async (
   namePrefix: string,
   sep = '-',
   opts?: RunCmdOpts,
+  framework?: string,
 ) => {
+  const frameworkFlag = framework ? ` --framework=${framework}` : '';
+
   for (const auth of AUTH_TYPES) {
     for (const infra of INFRA_TYPES) {
       for (const integrationPattern of INTEGRATION_PATTERNS) {
@@ -29,7 +32,7 @@ export const generateApiProjectPermutations = async (
           integrationPattern,
         ].join(sep);
         await runCLI(
-          `generate @aws/nx-plugin:${generator} --name=${name} --auth=${auth} --infra=${infra} --integrationPattern=${integrationPattern} --no-interactive`,
+          `generate @aws/nx-plugin:${generator} --name=${name}${frameworkFlag} --auth=${auth} --infra=${infra} --integrationPattern=${integrationPattern} --no-interactive`,
           opts,
         );
       }

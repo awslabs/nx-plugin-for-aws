@@ -113,6 +113,30 @@ export const runGeneratorMatrix = async (
     opts,
   );
 
+  // oRPC APIs — REST + HTTP, shared integration, and Custom auth variants.
+  await runCLI(
+    `generate @aws/nx-plugin:ts#api --name=my-orpc-api --framework=orpc --infra=rest-lambda --no-interactive${deferFlag}`,
+    opts,
+  );
+  await runCLI(
+    `generate @aws/nx-plugin:ts#api --name=my-orpc-api-http --framework=orpc --infra=http-lambda --no-interactive${deferFlag}`,
+    opts,
+  );
+  await runCLI(
+    `generate @aws/nx-plugin:ts#api --name=my-orpc-api-shared --framework=orpc --infra=rest-lambda --integrationPattern=shared --no-interactive${deferFlag}`,
+    opts,
+  );
+  await runCLI(
+    `generate @aws/nx-plugin:ts#api --name=my-orpc-api-custom --framework=orpc --infra=rest-lambda --auth=custom --no-interactive${deferFlag}`,
+    opts,
+  );
+
+  // Website -> oRPC API connection
+  await runCLI(
+    `generate @aws/nx-plugin:connection --sourceProject=@e2e-test/website --targetProject=@e2e-test/my-orpc-api --no-interactive${deferFlag}`,
+    opts,
+  );
+
   // Python FastAPI — REST + HTTP variants.
   await runCLI(
     `generate @aws/nx-plugin:py#api --name=py-api --infra=rest-lambda --no-interactive${deferFlag}`,

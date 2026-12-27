@@ -1,0 +1,101 @@
+---
+title: React 到 oRPC
+description: 将 React 网站连接到 oRPC API
+when:
+  sourceType: ts#react-website
+  targetType: ts#orpc-api
+---
+import { FileTree } from '@astrojs/starlight/components';
+import Link from '@components/link.astro';
+import RunGenerator from '@components/run-generator.astro';
+import GeneratorParameters from '@components/generator-parameters.astro';
+
+Nx Plugin for AWS 提供了一个连接生成器，用于将您的 <Link path="guides/orpc">oRPC API</Link> 与 React 网站集成。它配置了 oRPC `RPCLink`、`@orpc/tanstack-query`、用于 IAM 身份验证的 SigV4 签名、用于 Cognito 身份验证的 Cognito bearer token 注入，以及本地开发服务器代理。
+
+该网站还声明了 `@tanstack/query-core`。`@orpc/tanstack-query` 将其作为对等依赖项而不是直接依赖它，因此网站必须声明它才能解析导入。
+
+## 使用方法
+
+### 运行生成器
+
+<RunGenerator generator="connection" />
+
+### 选项
+
+<GeneratorParameters generator="connection" />
+
+## 生成器输出
+
+<FileTree>
+
+- src
+  - components
+    - \<ApiName>ClientProvider.tsx 设置 `RPCLink`、`createORPCClient` 和 `createTanstackQueryUtils`
+    - QueryClientProvider.tsx TanStack React Query 客户端提供者
+  - hooks
+    - useSigV4.tsx SigV4 fetch 包装器钩子（仅限 IAM 身份验证）
+    - use\<ApiName>.tsx 导出 `use<ApiName>`（TanStack Query 工具）和 `use<ApiName>Client`（原生 oRPC 客户端）
+
+</FileTree>
+
+## 使用生成的代码
+
+### 使用 TanStack Query 工具（`use<ApiName>`）
+
+`use<ApiName>` 返回用于查询和变更的 `@orpc/tanstack-query` 工具：
+
+```tsx
+import { useQuery, useMutation } from '@tanstack/react-query';
+import { useMyApi } from './hooks/useMyApi';
+
+function MyComponent() {
+  const orpc = useMyApi();
+
+  const { data, isLoading, error } = useQuery(
+    orpc.echo.queryOptions({ input: { message: 'Hello!' } }),
+  );
+
+  const mutation = useMutation(orpc.echo.mutationOptions());
+
+  if (isLoading) return <div>Loading...</div>;
+  if (error) return <div>Error: {error.message}</div>;
+
+  return (
+    <div>
+      <p>{data?.message}</p>
+      <button onClick={() => mutation.mutate({ message: 'Updated!' })}>
+        Call Echo
+      </button>
+    </div>
+  );
+}
+```
+
+### 使用原生客户端（`use<ApiName>Client`）
+
+`use<ApiName>Client` 返回类型化的 `RouterClient<AppRouter>` 实例，用于命令式调用：
+
+```tsx
+import { useMyApiClient } from './hooks/useMyApi';
+
+function MyComponent() {
+  const client = useMyApiClient();
+
+  const handleClick = async () => {
+    const response = await client.echo({ message: 'Hello from client!' });
+    console.log(response.message);
+  };
+
+  return <button onClick={handleClick}>Call API</button>;
+}
+```
+
+### 自定义身份验证
+
+如果您的 oRPC API 使用 `Custom` 身份验证（Lambda Authorizer），请更新 `<ApiName>ClientProvider.tsx` 中的 `headers` 回调（标记为 `// TODO: Add headers required by your custom authorizer`），以提供您的令牌或 API 密钥标头。
+
+## 更多信息
+
+- [oRPC Client Documentation](https://orpc.dev/docs/client/client-side)
+- [oRPC TanStack Query Integration](https://orpc.dev/docs/integrations/tanstack-query)
+- [TanStack Query Documentation](https://tanstack.com/query/v5)

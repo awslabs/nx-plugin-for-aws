@@ -1,0 +1,109 @@
+import { AppConfigClient } from '@aws-sdk/client-appconfig';
+import { spawn } from 'child_process';
+import { join<% if (esm) { %>, dirname<% } %> } from 'path';
+<%_ if (esm) { _%>
+import { fileURLToPath } from 'url';
+<%_ } _%>
+import { loadContributors, type EmulatorContext } from './contributors<% if (esm) { %>.js<% } %>';
+import {
+  childExitCode,
+  DEFAULT_EMULATOR_PORT,
+  positiveIntegerFromEnv,
+  startOrReuseEmulator,
+} from './emulator<% if (esm) { %>.js<% } %>';
+import { adoptEmulatorEnvironment, resolveEnvironment } from './environment<% if (esm) { %>.js<% } %>';
+import { publishRuntimeConfig } from './runtime-config<% if (esm) { %>.js<% } %>';
+
+<%_ if (esm) { _%>
+const scriptDir = dirname(fileURLToPath(import.meta.url));
+<%_ } else { _%>
+const scriptDir = __dirname;
+<%_ } _%>
+
+/** One application per workspace: the emulator serves a single account and Region. */
+const APPLICATION_NAME = 'local-runtime-config';
+
+const main = async (): Promise<void> => {
+  // The project's own serve command, as the argv the generator wrote.
+  const [command, ...args] = process.argv.slice(2);
+  if (!command) {
+    throw new Error('Usage: emulate.ts <command> [args...]');
+  }
+
+  // AWS_EMULATOR_PORT overrides the emulator's own default of 9297
+  // (DEFAULT_EMULATOR_PORT). The emulator keeps its files in
+  // ~/.aws/emulator/<port>/, so each port is a separate emulator.
+  const port = positiveIntegerFromEnv(
+    'AWS_EMULATOR_PORT',
+    DEFAULT_EMULATOR_PORT,
+  );
+  const workspaceRoot = process.env.NX_WORKSPACE_ROOT || process.cwd();
+  const cacheDir = join(workspaceRoot, 'node_modules', '.cache', 'aws-emulator');
+
+  await startOrReuseEmulator({ port, cacheDir });
+
+  const { endpoint, region, caCertificate, env } = resolveEnvironment({
+    port,
+    cacheDir,
+    baseEnv: process.env,
+  });
+
+  // This process makes AWS calls of its own — the AppConfig ones below, and
+  // whatever a contributor does — so its own environment goes through the same
+  // list as the child's: a key or a profile left in the shell outranks the
+  // credentials file the emulator wrote, and the emulator rejects a request
+  // signed with anything but its own key. NODE_EXTRA_CA_CERTS is read when Node
+  // starts, so the certificate goes to each client directly instead.
+  adoptEmulatorEnvironment({ region, env }, process.env);
+  const client = new AppConfigClient({
+    endpoint,
+    region,
+    requestHandler: { httpsAgent: { ca: caCertificate } },
+  });
+
+  const context: EmulatorContext = {
+    endpoint,
+    region,
+    caCertificate,
+    runtimeConfig: {},
+  };
+  for (const contributor of await loadContributors(
+    join(scriptDir, 'contributors'),
+  )) {
+    await contributor.contribute(context);
+  }
+
+  const applicationId = await publishRuntimeConfig({
+    client,
+    applicationName: APPLICATION_NAME,
+    namespaces: context.runtimeConfig,
+  });
+
+  const child = spawn(command, args, {
+    stdio: 'inherit',
+    env: { ...env, RUNTIME_CONFIG_APP_ID: applicationId },
+  });
+
+  let stopping = false;
+  // Only the server this target started is stopped. The emulator is left
+  // running for whatever else is attached to it, and stops itself when idle.
+  const shutdown = (code: number) => {
+    if (stopping) return;
+    stopping = true;
+    child.kill('SIGTERM');
+    process.exit(code);
+  };
+  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) {
+    process.on(signal, () => shutdown(0));
+  }
+  child.on('error', (error) => {
+    console.error(error.message);
+    shutdown(1);
+  });
+  child.on('exit', (code, signal) => shutdown(childExitCode(code, signal)));
+};
+
+main().catch((error: unknown) => {
+  console.error(error instanceof Error ? error.message : error);
+  process.exit(1);
+});
