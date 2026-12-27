@@ -107,6 +107,25 @@ describe('py-langchain-s3-checkpoint-parent migration', () => {
     expect(readSaver(tree)).toEqual(customised);
   });
 
+  it('should report a rewritten saver that does not save the parent id', async () => {
+    const rewritten =
+      '# parent_checkpoint_id\nclass S3CheckpointSaver:\n    pass\n';
+    tree.write(SAVER, rewritten);
+
+    const { nextSteps } = await migration(tree);
+
+    expect(nextSteps).toHaveLength(1);
+    expect(nextSteps[0]).toContain(SAVER);
+    expect(readSaver(tree)).toEqual(rewritten);
+  });
+
+  it('should leave a newly generated saver alone without reporting it', async () => {
+    const { nextSteps } = await migration(tree);
+
+    expect(nextSteps).toEqual([]);
+    expect(readSaver(tree)).toEqual(generated);
+  });
+
   it('should change nothing on a second run', async () => {
     await seedReleasedSaver(tree);
     await migration(tree);

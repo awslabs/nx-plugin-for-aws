@@ -13,7 +13,7 @@ import {
 } from '../../../utils/agent-connection/agent-connection.js';
 import { applyGritQL, matchGritQL } from '../../../utils/ast.js';
 import { formatFilesInSubtree } from '../../../utils/format.js';
-import { SAVER_EDITS } from './saver-edits.js';
+import { SAVED_PARENT_ID, SAVER_EDITS } from './saver-edits.js';
 
 export default async function migration(
   tree: Tree,
@@ -34,7 +34,7 @@ export default async function migration(
       releasedCount += 1;
     }
   }
-  if (releasedCount === 0) {
+  if (releasedCount === 0 && (await matchGritQL(tree, path, SAVED_PARENT_ID))) {
     return { nextSteps: [] };
   }
   if (releasedCount < SAVER_EDITS.length) {
