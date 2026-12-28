@@ -17,8 +17,12 @@ export const getRelativePathToRoot = (
 };
 
 export const getRelativePathToRootByDirectory = (directory: string): string => {
-  // Count the number of path segments to determine how many '../' we need
-  const levels = directory.split('/').filter(Boolean).length;
+  // Count the number of path segments to determine how many '../' we need.
+  // '.' segments (Nx's root project has root '.', and a directory may be
+  // written as './apps/foo') stay in place, so they don't add a level.
+  const levels = directory
+    .split(/[\\/]/)
+    .filter((segment) => segment && segment !== '.').length;
   // Create the relative path back to root
   return '../'.repeat(levels);
 };
