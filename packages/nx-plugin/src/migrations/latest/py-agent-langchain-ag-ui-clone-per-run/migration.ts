@@ -41,8 +41,11 @@ const cloneAgentPerRun = async (
   if (!tree.exists(mainPath)) return undefined;
 
   // rewrite
+  const buildsAdapter = await matchesAny(tree, mainPath, [
+    '`LangGraphAgent($args)`',
+  ]);
   let rewritten = false;
-  if (await matchesAny(tree, mainPath, ['`LangGraphAgent($args)`'])) {
+  if (buildsAdapter) {
     for (const agent of SHARED_AGENTS) {
       const applied = await applyGritQL(
         tree,
@@ -64,7 +67,11 @@ const cloneAgentPerRun = async (
     return undefined;
   }
 
-  return `${mainPath} no longer matches the shape the py#agent generator wrote, so it was left alone. If its requests share one \`LangGraphAgent\`, call \`.clone()\` on it for each request and run the copy, as in \`get_agui_agent().clone().run(input_data)\`, so that overlapping runs do not overwrite each other's run state.`;
+  // diverged
+  const advice = `${mainPath} no longer matches the shape the py#agent generator wrote, so it was left alone. If its requests share one \`LangGraphAgent\`, call \`.clone()\` on it for each request and run the copy, as in \`get_agui_agent().clone().run(input_data)\`, so that overlapping runs do not overwrite each other's run state.`;
+  return buildsAdapter
+    ? advice
+    : `${advice} If that agent is a subclass that adds constructor arguments, first override \`clone()\` in it to pass them on, since the inherited one only passes those \`LangGraphAgent\` takes.`;
 };
 
 export default async function migration(

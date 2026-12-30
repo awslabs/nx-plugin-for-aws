@@ -166,11 +166,16 @@ describe('py-agent-langchain-ag-ui-clone-per-run migration', () => {
   });
 
   it.each([
-    ['the run call', CLONED, 'run_agent(get_agui_agent(), input_data)'],
-    ['the adapter class', 'return LangGraphAgent(', 'return CustomAgent('],
+    ['the run call', CLONED, 'run_agent(get_agui_agent(), input_data)', false],
+    [
+      'the adapter class',
+      'return LangGraphAgent(',
+      'return CustomAgent(',
+      true,
+    ],
   ])(
     'should report an agent that changed %s and leave it alone',
-    async (_label, current, replacement) => {
+    async (_label, current, replacement, needsOverride) => {
       await generateAgent();
       if (current !== CLONED) seed(CLONED, SHARED);
       const seeded = seed(current, replacement);
@@ -179,6 +184,9 @@ describe('py-agent-langchain-ag-ui-clone-per-run migration', () => {
 
       expect(tree.read(MAIN, 'utf-8')).toBe(seeded);
       expect(result.nextSteps).toEqual([expect.stringContaining(MAIN)]);
+      expect(result.nextSteps[0].includes('override `clone()`')).toBe(
+        needsOverride,
+      );
     },
   );
 
