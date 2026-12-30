@@ -460,7 +460,9 @@ describe('agent-runtime-config-lazy', () => {
       await regressAll(tree, files, edits);
 
       const { nextSteps } = await migration(tree);
-      await (await importMigration('py-langchain-ag-ui-clone-per-run'))(tree);
+      await (await importMigration('py-agent-langchain-ag-ui-clone-per-run'))(
+        tree,
+      );
 
       expect(snapshotOf(tree, files)).toEqual(generated);
       // A transform that applied cleanly leaves the user nothing to do, so it
@@ -481,7 +483,9 @@ describe('agent-runtime-config-lazy', () => {
       await regressAll(tree, files, edits);
 
       await migration(tree);
-      await (await importMigration('py-langchain-ag-ui-clone-per-run'))(tree);
+      await (await importMigration('py-agent-langchain-ag-ui-clone-per-run'))(
+        tree,
+      );
 
       expect(snapshotOf(tree, files)).toEqual(generated);
     });
@@ -593,7 +597,9 @@ describe('agent-runtime-config-lazy', () => {
         }));
 
         const { nextSteps } = await migration(tree);
-        await (await importMigration('py-langchain-ag-ui-clone-per-run'))(tree);
+        await (await importMigration('py-agent-langchain-ag-ui-clone-per-run'))(
+          tree,
+        );
 
         expect(snapshotOf(tree, agent.files)).toEqual(generated);
         expect(nextSteps).toEqual([]);

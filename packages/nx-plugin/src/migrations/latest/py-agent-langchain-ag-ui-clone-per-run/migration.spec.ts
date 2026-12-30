@@ -20,7 +20,7 @@ const CLONED = 'get_agui_agent().clone().run(input_data)';
 const SHARED = 'get_agui_agent().run(input_data)';
 const LIFESPAN = 'request.app.state.agui_agent.run(input_data)';
 
-describe('py-langchain-ag-ui-clone-per-run migration', () => {
+describe('py-agent-langchain-ag-ui-clone-per-run migration', () => {
   let tree: Tree;
 
   const generateAgent = async (
