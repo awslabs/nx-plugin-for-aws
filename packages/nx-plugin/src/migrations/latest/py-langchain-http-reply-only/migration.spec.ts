@@ -140,6 +140,31 @@ describe('py-langchain-http-reply-only migration', () => {
     expect(tree.read(MAIN_PY, 'utf-8')).toBe(a2a);
   });
 
+  it('should leave an HTTP agent on another framework alone', async () => {
+    // The main.py still has the LangChain loop, so only the framework check
+    // keeps the migration away from it.
+    const { before } = await generateBeforeFix(tree);
+    const config = readProjectConfiguration(tree, PROJECT);
+    const metadata = config.metadata as {
+      components: { framework?: string }[];
+    };
+    updateProjectConfiguration(tree, PROJECT, {
+      ...config,
+      metadata: {
+        ...metadata,
+        components: metadata.components.map((component) => ({
+          ...component,
+          framework: 'strands',
+        })),
+      },
+    } as typeof config);
+
+    const { nextSteps } = await migration(tree);
+
+    expect(nextSteps).toEqual([]);
+    expect(tree.read(MAIN_PY, 'utf-8')).toBe(before);
+  });
+
   it('should do nothing when the project has no agent components', async () => {
     const { before } = await generateBeforeFix(tree);
     const config = readProjectConfiguration(tree, PROJECT);
