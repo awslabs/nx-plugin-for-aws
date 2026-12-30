@@ -20,6 +20,8 @@ export const getRelativePathToRootByDirectory = (directory: string): string => {
   // Count the number of path segments to determine how many '../' we need.
   // '.' segments (Nx's root project has root '.', and a directory may be
   // written as './apps/foo') stay in place, so they don't add a level.
+  // '..' segments are not resolved: each one still counts as a level, so
+  // callers should pass a normalized path that doesn't climb out of itself.
   const levels = directory
     .split(/[\\/]/)
     .filter((segment) => segment && segment !== '.').length;

@@ -72,7 +72,10 @@ export const tsNxGeneratorGenerator = async (
     nameKebabCase: kebabCase(name),
     nameUpperSnakeCase: snakeCase(name).toUpperCase(),
     isNxPluginForAws,
-    pathToProjectSourceRoot: getRelativePathToRootByDirectory(generatorSubDir),
+    // A generator at the source root ('.') gets './', so its imports stay
+    // relative ('./utils/nx') rather than bare ('utils/nx').
+    pathToProjectSourceRoot:
+      getRelativePathToRootByDirectory(generatorSubDir) || './',
     generatorDir,
     generatorSubDir,
     ...esmVars(tree),
