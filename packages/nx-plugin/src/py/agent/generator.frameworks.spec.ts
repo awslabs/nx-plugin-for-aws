@@ -631,6 +631,14 @@ dev-dependencies = []
         'handle_invoke(get_cached_agent(), input, session_id)',
       );
       expect(mainContent).toContain('astream');
+      // "messages" mode also streams each ToolMessage, so only the model's
+      // reply is sent back rather than the raw tool output.
+      expect(mainContent).toContain(
+        'from langchain_core.messages import AIMessage',
+      );
+      expect(mainContent).toContain(
+        'if not isinstance(message_chunk, AIMessage):',
+      );
       expect(mainContent).toContain('/invocations');
       // No Strands streaming shape leaked in.
       expect(mainContent).not.toContain('stream_async');
