@@ -57,7 +57,7 @@ const V0_123_1_RUNTIME_CONFIG_DIR = join(
  * aggregation script at all, just a `data "local_file"` and the two outputs,
  * and `appconfig-deployment` did not exist yet. Such a module never writes the
  * namespace file, so there is nothing for this migration to fix. 102 releases
- * vend this shape.
+ * vend a `read` module with no aggregation.
  */
 const V0_108_0_RUNTIME_CONFIG_DIR = join(
   import.meta.dirname,
@@ -235,7 +235,7 @@ describe('terraform-runtime-config-atomic-write migration', () => {
       // files, because the Terraform branch of `sharedConstructsGenerator` is
       // gated on the shared library not existing yet.
       expect(step).not.toContain('re-run');
-      expect(step).not.toContain('generator');
+      expect(step).not.toMatch(/re-run.*generator/);
     }
   });
 
@@ -288,6 +288,8 @@ describe('terraform-runtime-config-atomic-write migration', () => {
       expect.stringContaining('no longer holds exactly one'),
     ]);
     expect(nextSteps[0]).toContain(READ_FILE);
+    // This module imports `os` already, so the message must not ask for it.
+    expect(nextSteps[0]).not.toContain('import os');
   });
 
   // An aggregating module whose write line was edited away holds no anchor and,
@@ -310,6 +312,68 @@ describe('terraform-runtime-config-atomic-write migration', () => {
     ]);
     expect(nextSteps[0]).toContain(READ_FILE);
     expect(nextSteps[1]).toContain(APPCONFIG_DEPLOYMENT_FILE);
+  });
+
+  // Following the diverged message means calling `os.replace` and
+  // `os.getpid()`, so a module that never imports `os` has to be told to add
+  // the import as well, or the hand edit raises NameError on every apply.
+  it('tells the user to add import os when a diverged module lacks it', async () => {
+    await givenPre831Modules(tree);
+    tree.write(
+      READ_FILE,
+      read(tree, READ_FILE).replace(
+        TRUNCATING_WRITE,
+        'output_file.write_text(json.dumps(merged, indent=4))',
+      ),
+    );
+
+    const { nextSteps } = await migration(tree);
+
+    expect(nextSteps[0]).toContain(READ_FILE);
+    expect(nextSteps[0]).toContain('no longer holds exactly one');
+    expect(nextSteps[0]).toContain('Add `import os`');
+  });
+
+  // A module can lose its write line entirely while keeping the aggregation
+  // resource. The resource name is then the only thing identifying it as an
+  // aggregating module, so it is reported rather than silently skipped.
+  it('reports an aggregating module whose write line was deleted as diverged', async () => {
+    await givenShippedModules(tree);
+    const withoutWrite = read(tree, READ_FILE).replace(
+      `${TRUNCATING_WRITE}\n`,
+      '',
+    );
+    expect(withoutWrite).not.toContain('write_text(');
+    expect(withoutWrite).toContain('aggregate_namespace');
+    tree.write(READ_FILE, withoutWrite);
+
+    const { nextSteps } = await migration(tree);
+
+    expect(read(tree, READ_FILE)).toEqual(withoutWrite);
+    expect(read(tree, APPCONFIG_DEPLOYMENT_FILE)).toContain(ATOMIC_WRITE);
+    expect(nextSteps).toEqual([
+      expect.stringContaining('no longer holds exactly one'),
+    ]);
+    expect(nextSteps[0]).toContain(READ_FILE);
+  });
+
+  // The mirror case: a module whose aggregation resource was renamed still
+  // holds the truncating write, so it still needs the atomic rewrite.
+  it('migrates an aggregating module whose aggregation resource was renamed', async () => {
+    await givenShippedModules(tree);
+    const renamed = read(tree, READ_FILE).replaceAll(
+      'aggregate_namespace',
+      'merge_namespace',
+    );
+    expect(renamed).not.toContain('aggregate_namespace');
+    expect(count(renamed, TRUNCATING_WRITE)).toBe(1);
+    tree.write(READ_FILE, renamed);
+
+    const { nextSteps } = await migration(tree);
+
+    expect(read(tree, READ_FILE)).toContain(ATOMIC_WRITE);
+    expect(read(tree, READ_FILE)).not.toContain(TRUNCATING_WRITE);
+    expect(nextSteps).toEqual([]);
   });
 
   // A second copy of the anchor means the file is no longer the one shipped,

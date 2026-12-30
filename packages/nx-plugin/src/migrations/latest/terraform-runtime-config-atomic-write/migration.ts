@@ -80,11 +80,13 @@ export const OS_IMPORT = /^import os$/m;
 const count = (haystack: string, needle: string): number =>
   haystack.split(needle).length - 1;
 
-const divergedNextStep = (filePath: string): string =>
-  `${filePath}: its namespace aggregation no longer holds exactly one \`${TRUNCATING_WRITE}\`, so it was left unchanged. Write the merged JSON to a sibling temp file and \`os.replace\` that over the namespace file — the sibling module aggregating the same file truncates it before writing, so a reader can otherwise catch it empty and the apply fails decoding it.`;
+const divergedNextStep = (filePath: string, hasOsImport: boolean): string =>
+  `${filePath}: its namespace aggregation no longer holds exactly one \`${TRUNCATING_WRITE}\`, so it was left unchanged. ${
+    hasOsImport ? '' : 'Add `import os` to that script first. '
+  }Write the merged JSON to a sibling temp file and \`os.replace\` that over the namespace file — a sibling module aggregates the same file, so a reader can otherwise catch it empty and the apply fails decoding it.`;
 
 const missingOsImportNextStep = (filePath: string): string =>
-  `${filePath}: its namespace aggregation has no \`import os\`, which the atomic write needs, so it was left unchanged. Add \`import os\` to that script, then replace \`${TRUNCATING_WRITE}\` with a write to a sibling temp file that \`os.replace\` renames over the namespace file — the sibling module aggregating the same file truncates it before writing, so a reader can otherwise catch it empty and the apply fails decoding it.`;
+  `${filePath}: its namespace aggregation has no \`import os\`, which the atomic write needs, so it was left unchanged. Add \`import os\` to that script, then replace \`${TRUNCATING_WRITE}\` with a write to a sibling temp file that \`os.replace\` renames over the namespace file — a sibling module aggregates the same file, so a reader can otherwise catch it empty and the apply fails decoding it.`;
 
 export default async function migration(
   tree: Tree,
@@ -113,9 +115,10 @@ export default async function migration(
     // All or nothing: a second copy of the anchor would leave a truncating
     // write behind, so such a file is reported rather than half-rewritten.
     // This runs before the `import os` check, so a file that no longer holds
-    // the shipped write is reported as diverged whatever its imports are.
+    // the shipped write is reported as diverged whatever its imports are, and
+    // the message asks for the import when the script has none.
     if (count(contents, TRUNCATING_WRITE) !== 1) {
-      nextSteps.push(divergedNextStep(filePath));
+      nextSteps.push(divergedNextStep(filePath, OS_IMPORT.test(contents)));
       continue;
     }
 
