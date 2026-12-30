@@ -113,6 +113,23 @@ describe('py-agent-langchain-ag-ui-clone-per-run migration', () => {
     expect(tree.read(MAIN, 'utf-8')).toBe(expected);
   });
 
+  it('should keep a comment inside the run call', async () => {
+    await generateAgent();
+    seed(
+      CLONED,
+      SHARED.replace('input_data', 'input_data  # validated above\n'),
+    );
+
+    const result = await migration(tree);
+
+    const migrated = tree.read(MAIN, 'utf-8');
+    expect(migrated).toContain('input_data  # validated above\n');
+    expect(migrated.replace(/\s/g, '')).toContain(
+      'get_agui_agent().clone().run(',
+    );
+    expect(result.nextSteps).toEqual([]);
+  });
+
   it.each([{ protocol: 'AG-UI' }, { generator: 'py#strands-agent' }])(
     'should match an agent recorded with %o',
     async (recorded) => {

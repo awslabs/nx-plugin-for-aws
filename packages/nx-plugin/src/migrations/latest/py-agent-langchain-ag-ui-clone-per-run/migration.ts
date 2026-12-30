@@ -50,7 +50,9 @@ const cloneAgentPerRun = async (
       const applied = await applyGritQL(
         tree,
         mainPath,
-        python(`\`${agent}.run($args)\` => \`${agent}.clone().run($args)\``),
+        python(
+          `\`$agent.run($args)\` where { $agent <: \`${agent}\`, $agent => \`${agent}.clone()\` }`,
+        ),
       );
       rewritten ||= applied;
     }
