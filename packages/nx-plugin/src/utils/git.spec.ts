@@ -56,6 +56,31 @@ describe('git utils', () => {
       expect(includedFiles).not.toContain('ignored.txt');
       expect(includedFiles).not.toContain('committed-but-will-be-deleted.ts');
     });
+
+    it('should include tracked files with Unicode filenames', () => {
+      runGit(['config', 'core.quotePath', 'true'], tmpDir);
+      tree.write('tracked-日本語.ts', "const foo = 'bar';");
+
+      flushChanges(tree.root, tree.listChanges());
+
+      runGit(['add', '.'], tmpDir);
+      runGit(['commit', '-m', 'test', '--no-verify'], tmpDir);
+
+      const includedFiles = getGitIncludedFiles(tree);
+
+      expect(includedFiles).toContain('tracked-日本語.ts');
+    });
+
+    it('should include untracked files with Unicode filenames', () => {
+      runGit(['config', 'core.quotePath', 'true'], tmpDir);
+      tree.write('untracked-中文.ts', "const bar = 'baz';");
+
+      flushChanges(tree.root, tree.listChanges());
+
+      const includedFiles = getGitIncludedFiles(tree);
+
+      expect(includedFiles).toContain('untracked-中文.ts');
+    });
   });
 
   describe('updateGitIgnore', () => {

@@ -27,6 +27,7 @@ import {
   warnArchitectureSwitchIsPartial,
   warnIfArchitectureNeedsEmulation,
 } from '../../utils/container-constructs/container-constructs.js';
+import { addContainerEmulateTarget } from '../../utils/container-constructs/container-emulate.js';
 import type { ContainerMetadata } from '../../utils/container-constructs/container-metadata.js';
 import { resolveContainers } from '../../utils/containers.js';
 import {
@@ -65,6 +66,7 @@ import {
   sharedConstructsGenerator,
 } from '../../utils/shared-constructs.js';
 import type { IacMetadata } from '../../utils/shared-constructs-constants.js';
+import { SHARED_EMULATOR_SCRIPTS_DEPENDENCIES } from '../../utils/shared-emulator-scripts.js';
 import { BASE_IMAGES } from '../../utils/versions.js';
 import type { PyContainerGeneratorSchema } from './schema';
 
@@ -81,6 +83,7 @@ export const DEPENDENCIES = declareDependencies<PyContainerMetadata>()({
     ...ownedElsewhere(FS_DEPENDENCIES),
     ...ownedElsewhere(DOCKER_DEPENDENCIES),
     ...ownedElsewhere(SHARED_CONSTRUCTS_DEPENDENCIES),
+    ...ownedElsewhere(SHARED_EMULATOR_SCRIPTS_DEPENDENCIES),
   ],
   py: [{ name: 'fastapi' }, { name: 'uvicorn' }],
 });
@@ -258,6 +261,16 @@ export const pyContainerGenerator = async (
   // `nx dev <project>` starts this service alongside the project's other
   // components.
   addComponentTargetToProjectTarget(project.targets, `${targetPrefix}-serve`);
+
+  // `<name>-emulate` runs the same server as `<name>-serve`, against AWS
+  // Emulator on this machine rather than a deployed account, and the
+  // project-level `emulate` starts every service in the project the way `dev`
+  // does. Added after `<name>-serve` is final, since the command comes from it.
+  await addContainerEmulateTarget(
+    tree,
+    { project, targets: project.targets, targetPrefix },
+    DEPENDENCIES,
+  );
 
   // Written before the metadata calls, which re-read the project, so the port
   // assignPort reserved in metadata.ports is kept.
