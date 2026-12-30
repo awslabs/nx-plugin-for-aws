@@ -19,6 +19,14 @@ const MAIN = 'packages/agents/proj_agents/agent/main.py';
 const CLONED = 'get_agui_agent().clone().run(input_data)';
 const SHARED = 'get_agui_agent().run(input_data)';
 const LIFESPAN = 'request.app.state.agui_agent.run(input_data)';
+const PING = '@app.get("/ping")';
+
+const replayRoute = (run: string) => `@app.post("/replay")
+async def replay(input_data: RunAgentInput):
+    return [event async for event in ${run}]
+
+
+`;
 
 describe('py-agent-langchain-ag-ui-clone-per-run migration', () => {
   let tree: Tree;
@@ -133,6 +141,28 @@ describe('py-agent-langchain-ag-ui-clone-per-run migration', () => {
 
     expect(tree.read(MAIN, 'utf-8')).toBe(migrated);
     expect(result.nextSteps).toEqual([]);
+  });
+
+  it('should clone the run a partly cloned agent still shares', async () => {
+    await generateAgent();
+    const expected = seed(PING, `${replayRoute(CLONED)}${PING}`);
+    seed(replayRoute(CLONED), replayRoute(SHARED));
+
+    const result = await migration(tree);
+
+    expect(tree.read(MAIN, 'utf-8')).toBe(expected);
+    expect(result.nextSteps).toEqual([]);
+  });
+
+  it('should report a partly cloned agent it cannot finish', async () => {
+    await generateAgent();
+    seed('return LangGraphAgent(', 'return CustomAgent(');
+    const seeded = seed(PING, `${replayRoute(SHARED)}${PING}`);
+
+    const result = await migration(tree);
+
+    expect(tree.read(MAIN, 'utf-8')).toBe(seeded);
+    expect(result.nextSteps).toEqual([expect.stringContaining(MAIN)]);
   });
 
   it.each([

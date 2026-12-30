@@ -40,28 +40,31 @@ const cloneAgentPerRun = async (
 ): Promise<string | undefined> => {
   if (!tree.exists(mainPath)) return undefined;
 
-  // cloned
-  const clones = SHARED_AGENTS.map((agent) => `\`${agent}.clone()\``);
-  if (await matchesAny(tree, mainPath, clones)) return undefined;
-
-  // diverged
-  const runs = SHARED_AGENTS.map((agent) => `\`${agent}.run($args)\``);
-  if (
-    !(await matchesAny(tree, mainPath, ['`LangGraphAgent($args)`'])) ||
-    !(await matchesAny(tree, mainPath, runs))
-  ) {
-    return `${mainPath} no longer matches the shape the py#agent generator wrote, so it was left alone. If its requests share one \`LangGraphAgent\`, call \`.clone()\` on it for each request and run the copy, as in \`get_agui_agent().clone().run(input_data)\`, so that overlapping runs do not overwrite each other's run state.`;
-  }
-
   // rewrite
-  for (const agent of SHARED_AGENTS) {
-    await applyGritQL(
-      tree,
-      mainPath,
-      python(`\`${agent}.run($args)\` => \`${agent}.clone().run($args)\``),
-    );
+  let rewritten = false;
+  if (await matchesAny(tree, mainPath, ['`LangGraphAgent($args)`'])) {
+    for (const agent of SHARED_AGENTS) {
+      const applied = await applyGritQL(
+        tree,
+        mainPath,
+        python(`\`${agent}.run($args)\` => \`${agent}.clone().run($args)\``),
+      );
+      rewritten ||= applied;
+    }
   }
-  return undefined;
+  if (rewritten) return undefined;
+
+  // cloned
+  const runs = SHARED_AGENTS.map((agent) => `\`${agent}.run($args)\``);
+  const clones = SHARED_AGENTS.map((agent) => `\`${agent}.clone()\``);
+  if (
+    !(await matchesAny(tree, mainPath, runs)) &&
+    (await matchesAny(tree, mainPath, clones))
+  ) {
+    return undefined;
+  }
+
+  return `${mainPath} no longer matches the shape the py#agent generator wrote, so it was left alone. If its requests share one \`LangGraphAgent\`, call \`.clone()\` on it for each request and run the copy, as in \`get_agui_agent().clone().run(input_data)\`, so that overlapping runs do not overwrite each other's run state.`;
 };
 
 export default async function migration(
