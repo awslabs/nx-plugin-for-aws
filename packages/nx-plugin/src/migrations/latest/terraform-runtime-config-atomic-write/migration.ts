@@ -29,8 +29,10 @@ import {
  * The Python sits inside a shell-quoted Terraform heredoc, so GritQL cannot
  * parse it and the edit is textual, anchored on the whole write statement. A
  * module whose aggregation no longer holds exactly that one line is left
- * untouched and reported via `nextSteps`, as is one from before v1.0.0-rc.19,
- * whose script has no `import os` for the rename to use.
+ * untouched and reported via `nextSteps`, as is one whose script has no
+ * `import os` for the rename to use. A module from before v0.109.1 has no
+ * aggregation script at all, so it writes no namespace file and is skipped
+ * without a report.
  *
  * How to write a migration:
  * - https://nx.dev/docs/kb/migration-generators
@@ -61,6 +63,13 @@ export const ATOMIC_WRITE = [
 const ATOMIC_WRITE_MARKER = 'os.replace(tmp_file, output_file)';
 
 /**
+ * Either marker means the module aggregates the namespace file. Before
+ * v0.109.1 the `read` module held neither: it only read the file, so it has
+ * nothing to write atomically.
+ */
+const AGGREGATION_MARKERS = ['aggregate_namespace', 'write_text('];
+
+/**
  * The import the atomic write needs. The aggregation script only gained it in
  * v1.0.0-rc.19, when the entry paths moved from inline interpolation into a
  * provisioner `environment` block read with `os.environ`.
@@ -75,7 +84,7 @@ const divergedNextStep = (filePath: string): string =>
   `${filePath}: its namespace aggregation no longer holds exactly one \`${TRUNCATING_WRITE}\`, so it was left unchanged. Write the merged JSON to a sibling temp file and \`os.replace\` that over the namespace file — the sibling module aggregating the same file truncates it before writing, so a reader can otherwise catch it empty and the apply fails decoding it.`;
 
 const missingOsImportNextStep = (filePath: string): string =>
-  `${filePath}: its namespace aggregation predates v1.0.0-rc.19 and has no \`import os\`, which the atomic write needs, so it was left unchanged. It also still interpolates the entry paths into the script rather than reading them from a provisioner \`environment\` block, so re-running the generator that vended this module is the way to pick up the current one. Otherwise add \`import os\` by hand, and write the merged JSON to a sibling temp file that \`os.replace\` renames over the namespace file.`;
+  `${filePath}: its namespace aggregation has no \`import os\`, which the atomic write needs, so it was left unchanged. Add \`import os\` to that script, then replace \`${TRUNCATING_WRITE}\` with a write to a sibling temp file that \`os.replace\` renames over the namespace file — the sibling module aggregating the same file truncates it before writing, so a reader can otherwise catch it empty and the apply fails decoding it.`;
 
 export default async function migration(
   tree: Tree,
@@ -95,19 +104,26 @@ export default async function migration(
       continue; // Already migrated, so a re-run is a no-op.
     }
 
-    // The atomic write calls `os.getpid()` and `os.replace`, so a script from
-    // before v1.0.0-rc.19 — which never imports `os` — would raise NameError
-    // on every apply. Such a module diverges from the current one in other
-    // ways too, so it is reported rather than patched.
-    if (!OS_IMPORT.test(contents)) {
-      nextSteps.push(missingOsImportNextStep(filePath));
+    if (!AGGREGATION_MARKERS.some((marker) => contents.includes(marker))) {
+      // Before v0.109.1 this module only read the namespace file, so it never
+      // truncates one and there is nothing for the user to do either.
       continue;
     }
 
     // All or nothing: a second copy of the anchor would leave a truncating
     // write behind, so such a file is reported rather than half-rewritten.
+    // This runs before the `import os` check, so a file that no longer holds
+    // the shipped write is reported as diverged whatever its imports are.
     if (count(contents, TRUNCATING_WRITE) !== 1) {
       nextSteps.push(divergedNextStep(filePath));
+      continue;
+    }
+
+    // The atomic write calls `os.getpid()` and `os.replace`, so rewriting a
+    // script that does not bind `os` — as every aggregation before
+    // v1.0.0-rc.19 does not — would raise NameError on every apply.
+    if (!OS_IMPORT.test(contents)) {
+      nextSteps.push(missingOsImportNextStep(filePath));
       continue;
     }
 

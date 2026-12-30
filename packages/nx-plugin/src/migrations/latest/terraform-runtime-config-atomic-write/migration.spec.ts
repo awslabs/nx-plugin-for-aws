@@ -52,6 +52,23 @@ const V0_123_1_RUNTIME_CONFIG_DIR = join(
   'terraform-runtime-config-v0.123.1',
 );
 
+/**
+ * The `read` module as v0.108.0 shipped it: before v0.109.1 it had no
+ * aggregation script at all, just a `data "local_file"` and the two outputs,
+ * and `appconfig-deployment` did not exist yet. Such a module never writes the
+ * namespace file, so there is nothing for this migration to fix. 102 releases
+ * vend this shape.
+ */
+const V0_108_0_RUNTIME_CONFIG_DIR = join(
+  import.meta.dirname,
+  '..',
+  '..',
+  '..',
+  '..',
+  '__fixtures__',
+  'terraform-runtime-config-v0.108.0',
+);
+
 const [READ_FILE, APPCONFIG_DEPLOYMENT_FILE] = AGGREGATING_MODULES;
 
 const declaration = declareDependencies()({
@@ -95,6 +112,22 @@ const givenPre831Modules = async (tree: Tree): Promise<void> => {
     RUNTIME_CONFIG_DIR,
     terraformProviderVersions(),
   );
+  await formatFilesInSubtree(tree);
+};
+
+/**
+ * A pre-v0.109.1 workspace: a `read` module with no aggregation script, and no
+ * `appconfig-deployment` module at all.
+ */
+const givenPreAggregationModules = async (tree: Tree): Promise<void> => {
+  await withTerraformRuntimeConfig(tree);
+  generateFiles(
+    tree,
+    join(V0_108_0_RUNTIME_CONFIG_DIR, 'read'),
+    `${RUNTIME_CONFIG_DIR}/read`,
+    terraformProviderVersions(),
+  );
+  tree.delete(`${RUNTIME_CONFIG_DIR}/appconfig-deployment`);
   await formatFilesInSubtree(tree);
 };
 
@@ -198,6 +231,11 @@ describe('terraform-runtime-config-atomic-write migration', () => {
     ]);
     for (const step of nextSteps) {
       expect(step).toContain('import os');
+      // The work is a hand edit: re-running the generator cannot replace these
+      // files, because the Terraform branch of `sharedConstructsGenerator` is
+      // gated on the shared library not existing yet.
+      expect(step).not.toContain('re-run');
+      expect(step).not.toContain('generator');
     }
   });
 
@@ -218,6 +256,22 @@ describe('terraform-runtime-config-atomic-write migration', () => {
     expect(nextSteps).toEqual([expect.stringContaining(READ_FILE)]);
   });
 
+  // Before v0.109.1 the `read` module held no aggregation script, so it never
+  // wrote the namespace file and has no truncating write to fix. Reporting it
+  // would ask the user for work that does not exist.
+  it('says nothing about a module that never aggregated the namespace file', async () => {
+    await givenPreAggregationModules(tree);
+    const before = read(tree, READ_FILE);
+    expect(before).not.toContain('aggregate_namespace');
+    expect(before).not.toContain('write_text(');
+    expect(tree.exists(APPCONFIG_DEPLOYMENT_FILE)).toBe(false);
+
+    const { nextSteps } = await migration(tree);
+
+    expect(read(tree, READ_FILE)).toEqual(before);
+    expect(nextSteps).toEqual([]);
+  });
+
   it('leaves an edited aggregation alone, reports it, and migrates the other module', async () => {
     await givenShippedModules(tree);
     const edited = read(tree, READ_FILE).replace(
@@ -230,7 +284,32 @@ describe('terraform-runtime-config-atomic-write migration', () => {
 
     expect(read(tree, READ_FILE)).toEqual(edited);
     expect(read(tree, APPCONFIG_DEPLOYMENT_FILE)).toContain(ATOMIC_WRITE);
-    expect(nextSteps).toEqual([expect.stringContaining(READ_FILE)]);
+    expect(nextSteps).toEqual([
+      expect.stringContaining('no longer holds exactly one'),
+    ]);
+    expect(nextSteps[0]).toContain(READ_FILE);
+  });
+
+  // An aggregating module whose write line was edited away holds no anchor and,
+  // in this cohort, no `import os` either. The anchor is what the replacement
+  // needs, so the diverged message is the accurate one.
+  it('reports an edited pre-v1.0.0-rc.19 aggregation as diverged rather than as missing import os', async () => {
+    await givenPre831Modules(tree);
+    const edited = read(tree, READ_FILE).replace(
+      TRUNCATING_WRITE,
+      'output_file.write_text(json.dumps(merged, indent=4))',
+    );
+    tree.write(READ_FILE, edited);
+
+    const { nextSteps } = await migration(tree);
+
+    expect(read(tree, READ_FILE)).toEqual(edited);
+    expect(nextSteps).toEqual([
+      expect.stringContaining('no longer holds exactly one'),
+      expect.stringContaining('import os'),
+    ]);
+    expect(nextSteps[0]).toContain(READ_FILE);
+    expect(nextSteps[1]).toContain(APPCONFIG_DEPLOYMENT_FILE);
   });
 
   // A second copy of the anchor means the file is no longer the one shipped,
