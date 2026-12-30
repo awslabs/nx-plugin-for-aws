@@ -127,6 +127,22 @@ curl http://localhost:<port>/health
 
 Il server ha anche una route di esempio che sostituisci con le tue route. `GET /echo?message=<x>` restituisce `{"message":"<x>"}`. Il parametro `message` è obbligatorio e può essere lungo al massimo 1024 caratteri. Una richiesta senza di esso, o con un valore più lungo, ottiene lo stato 422.
 
+### Eseguire contro AWS Emulator
+
+Il target `<name>-serve` imposta `LOCAL_DEV=true`. Una volta che connetti il tuo servizio a una <Link path="guides/py-dynamodb">tabella DynamoDB</Link>, il client fornito legge quella variabile e comunica con il container DynamoDB locale che la connessione avvia, quindi il percorso del codice che il tuo servizio distribuito prende non viene mai esercitato. Il target `<name>-emulate` esegue lo stesso server con `LOCAL_DEV` non impostato, contro [AWS Emulator](https://docs.aws.amazon.com/emulator/latest/userguide/what-is-service.html) sulla tua macchina:
+
+<NxCommands commands={['run your-project:container-emulate']} />
+
+Avvia l'emulatore (o si collega a uno già in esecuzione), crea l'applicazione AWS AppConfig in cui risiede la tua <Link path="guides/runtime-config">configurazione runtime</Link>, ed esegue il comando `<name>-serve` sopra contro di esso. Il tuo servizio quindi legge la sua configurazione, e la tabella che quella configurazione nomina, dall'emulatore, quindi prende lo stesso percorso del codice che prende quando distribuito senza nulla distribuito prima.
+
+Una connessione a un <Link path="guides/py-rdb">database</Link> è l'eccezione. L'emulatore serve l'API Amazon RDS ma non esegue alcun motore di database, quindi un servizio che si connette al cluster che la sua configurazione runtime nomina non trova nulla in ascolto lì. Esegui un servizio connesso a rdb con `<name>-serve`, che avvia il container del database locale.
+
+Per avviare ogni componente nel progetto che ha un target `emulate`, usa il target `emulate` a livello di progetto:
+
+<NxCommands commands={['emulate your-project']} />
+
+L'emulatore deve essere installato prima. Vedi la guida <Link path="guides/aws-emulator">AWS Emulator</Link> per questo, e per cosa l'emulatore non fa.
+
 ## Costruire e Scansionare l'Immagine
 
 Il target `<name>-docker` costruisce un'immagine del tuo servizio per l'architettura CPU nell'opzione `architecture`, `linux/arm64` o `linux/amd64`. Esegue prima il target bundle corrispondente, `bundle-arm` o `bundle-x86`, che scrive il tuo codice e le sue dipendenze per quell'architettura in `dist/<project root>/bundle-arm` o `dist/<project root>/bundle-x86`. Il target aggregato `bundle` dipende da esso. Il target `<name>-docker` quindi copia quella cartella, il `Dockerfile` e il `.dockerignore` in `dist/<project root>/docker/<name>`, e costruisce l'immagine con quella cartella come contesto di build (i file che la build dell'immagine può leggere). Utilizza il motore di container con cui è configurato il tuo workspace, `docker` o [Finch](https://runfinch.com/). Il target viene eseguito come parte del target aggregato `docker`, che costruisce ogni immagine nel progetto.
