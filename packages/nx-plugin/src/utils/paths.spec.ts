@@ -53,6 +53,15 @@ describe('paths utils', () => {
         '../../../',
       );
     });
+    it('should return empty string for the root project directory "."', () => {
+      expect(getRelativePathToRootByDirectory('.')).toBe('');
+    });
+    it('should not count a leading "./" as a level', () => {
+      expect(getRelativePathToRootByDirectory('./apps/project')).toBe('../../');
+    });
+    it('should count Windows-style separators', () => {
+      expect(getRelativePathToRootByDirectory('apps\\project')).toBe('../../');
+    });
     it('should handle directories with trailing slash', () => {
       expect(getRelativePathToRootByDirectory('apps/nested/project/')).toBe(
         '../../../',

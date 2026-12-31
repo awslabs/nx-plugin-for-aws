@@ -321,6 +321,41 @@ describe('nx-generator generator', () => {
       );
     });
 
+    it('should import utils relative to a directory with a leading ./', async () => {
+      await tsNxGeneratorGenerator(tree, {
+        project: NxPluginForAwsProjectJson.name,
+        name: 'nested#test',
+        directory: './nested',
+        description: 'Some description',
+      });
+
+      const generator = tree.read(
+        'packages/nx-plugin/src/nested/generator.ts',
+        'utf-8',
+      );
+      expect(generator).toContain(`from '../utils/nx';`);
+      const spec = tree.read(
+        'packages/nx-plugin/src/nested/generator.spec.ts',
+        'utf-8',
+      );
+      expect(spec).toContain(`from '../utils/test';`);
+    });
+
+    it('should import utils relative to the source root when the directory is .', async () => {
+      await tsNxGeneratorGenerator(tree, {
+        project: NxPluginForAwsProjectJson.name,
+        name: 'root#test',
+        directory: '.',
+        description: 'Some description',
+      });
+
+      const generator = tree.read(
+        'packages/nx-plugin/src/generator.ts',
+        'utf-8',
+      );
+      expect(generator).toContain(`from './utils/nx';`);
+    });
+
     it('should add a ts# generator to the ts sdk', async () => {
       tree.write(
         'packages/nx-plugin/src/sdk/ts.ts',
