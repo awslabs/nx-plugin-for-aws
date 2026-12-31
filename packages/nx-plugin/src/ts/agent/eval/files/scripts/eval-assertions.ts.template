@@ -1,0 +1,51 @@
+// promptfoo assertions on the tools <%- agentNameClassName %> called, set with `config.tool`.
+import type { AssertionValueFunctionContext, GradingResult } from 'promptfoo';
+import type { ToolCall } from './eval-provider<% if (esm) { %>.js<% } %>';
+
+const toolCalls = (context: AssertionValueFunctionContext): ToolCall[] =>
+  (context.providerResponse?.metadata?.toolCalls as ToolCall[] | undefined) ?? [];
+
+const describeCalls = (calls: ToolCall[]) =>
+  calls.map(({ name, error }) => (error ? `${name} (failed: ${error})` : name)).join(', ') ||
+  'none';
+
+const toolName = (context: AssertionValueFunctionContext): string => {
+  const tool = context.config?.tool;
+  if (typeof tool !== 'string' || !tool) {
+    throw new Error('expected config.tool to name a tool');
+  }
+  return tool;
+};
+
+// Calls that errored do not count as the agent having used the tool.
+export const toolCalled = (
+  _output: string,
+  context: AssertionValueFunctionContext,
+): GradingResult => {
+  const tool = toolName(context);
+  const calls = toolCalls(context);
+  const pass = calls.some((c) => c.name === tool && !c.error);
+  return {
+    pass,
+    score: pass ? 1 : 0,
+    reason: pass
+      ? `called ${tool}`
+      : `expected tool "${tool}" to be called (called: ${describeCalls(calls)})`,
+  };
+};
+
+export const toolNotCalled = (
+  _output: string,
+  context: AssertionValueFunctionContext,
+): GradingResult => {
+  const tool = toolName(context);
+  const calls = toolCalls(context);
+  const pass = !calls.some((c) => c.name === tool);
+  return {
+    pass,
+    score: pass ? 1 : 0,
+    reason: pass
+      ? `did not call ${tool}`
+      : `expected tool "${tool}" not to be called (called: ${describeCalls(calls)})`,
+  };
+};

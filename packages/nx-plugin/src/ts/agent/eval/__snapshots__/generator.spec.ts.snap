@@ -1,0 +1,244 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`ts#agent#eval generator > should add the promptfoo config, cases, provider and target for the default agent > cases.yaml 1`] = `
+"# Assertions: https://www.promptfoo.dev/docs/configuration/expected-outputs/
+- description: multiplies with its spellbook
+  vars:
+    prompt: Please multiply 6 by 7
+  assert:
+    - type: regex
+      value: '\\b42\\b'
+    - type: javascript
+      value: file://../../scripts/agent/eval-assertions.ts:toolCalled
+      config:
+        tool: Multiply
+    - type: llm-rubric
+      value: Gives 42 as the answer and refers to its spellbook
+- description: answers without its spellbook when no maths is needed
+  vars:
+    prompt: What is the capital of France?
+  assert:
+    - type: icontains
+      value: Paris
+    - type: javascript
+      value: file://../../scripts/agent/eval-assertions.ts:toolNotCalled
+      config:
+        tool: Multiply
+"
+`;
+
+exports[`ts#agent#eval generator > should add the promptfoo config, cases, provider and target for the default agent > eval-assertions.ts 1`] = `
+"// promptfoo assertions on the tools TestProjectAgent called, set with \`config.tool\`.
+import type { AssertionValueFunctionContext, GradingResult } from 'promptfoo';
+import type { ToolCall } from './eval-provider.js';
+
+const toolCalls = (context: AssertionValueFunctionContext): ToolCall[] =>
+  (context.providerResponse?.metadata?.toolCalls as ToolCall[] | undefined) ??
+  [];
+
+const describeCalls = (calls: ToolCall[]) =>
+  calls
+    .map(({ name, error }) => (error ? \`\${name} (failed: \${error})\` : name))
+    .join(', ') || 'none';
+
+const toolName = (context: AssertionValueFunctionContext): string => {
+  const tool = context.config?.tool;
+  if (typeof tool !== 'string' || !tool) {
+    throw new Error('expected config.tool to name a tool');
+  }
+  return tool;
+};
+
+// Calls that errored do not count as the agent having used the tool.
+export const toolCalled = (
+  _output: string,
+  context: AssertionValueFunctionContext,
+): GradingResult => {
+  const tool = toolName(context);
+  const calls = toolCalls(context);
+  const pass = calls.some((c) => c.name === tool && !c.error);
+  return {
+    pass,
+    score: pass ? 1 : 0,
+    reason: pass
+      ? \`called \${tool}\`
+      : \`expected tool "\${tool}" to be called (called: \${describeCalls(calls)})\`,
+  };
+};
+
+export const toolNotCalled = (
+  _output: string,
+  context: AssertionValueFunctionContext,
+): GradingResult => {
+  const tool = toolName(context);
+  const calls = toolCalls(context);
+  const pass = !calls.some((c) => c.name === tool);
+  return {
+    pass,
+    score: pass ? 1 : 0,
+    reason: pass
+      ? \`did not call \${tool}\`
+      : \`expected tool "\${tool}" not to be called (called: \${describeCalls(calls)})\`,
+  };
+};
+"
+`;
+
+exports[`ts#agent#eval generator > should add the promptfoo config, cases, provider and target for the default agent > eval-provider.ts 1`] = `
+"// promptfoo provider for TestProjectAgent. Runs each prompt against the agent
+// in-process and returns its response, with the tools it called in \`metadata.toolCalls\`.
+import { randomUUID } from 'node:crypto';
+import { AfterToolCallEvent } from '@strands-agents/sdk';
+import type { ApiProvider, ProviderResponse } from 'promptfoo';
+import { runWithSessionId } from '@proj/agent-connection';
+import { getAgent } from '../../src/agent/agent.js';
+
+export interface ToolCall {
+  name: string;
+  error?: string;
+}
+
+const envMs = (name: string, fallback: number): number => {
+  const raw = process.env[name];
+  if (!raw) {
+    return fallback;
+  }
+  const value = Number(raw);
+  if (Number.isFinite(value) && value >= 0) {
+    return value;
+  }
+  console.warn(
+    \`Ignoring \${name}="\${raw}" as it is not a number of milliseconds, using \${fallback}\`,
+  );
+  return fallback;
+};
+
+const TIMEOUT_MS = envMs('EVAL_TIMEOUT_MS', 60_000);
+// Connected servers started by Nx may not be listening yet, so connection
+// errors are retried until this long after startup.
+const STARTUP_TIMEOUT_MS = envMs('EVAL_STARTUP_TIMEOUT_MS', 30_000);
+const startedAt = Date.now();
+const inStartupWindow = () => Date.now() - startedAt <= STARTUP_TIMEOUT_MS;
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+const isConnectionError = (err: unknown): boolean => {
+  for (let e: any = err, depth = 0; e && depth < 5; e = e.cause, depth++) {
+    if (
+      e.code === 'ECONNREFUSED' ||
+      /fetch failed|ECONNREFUSED/.test(String(e.message))
+    ) {
+      return true;
+    }
+  }
+  return false;
+};
+
+const withStartupHint = (err: unknown, message: string): string =>
+  isConnectionError(err)
+    ? \`\${message} (a connected server was not ready within \${STARTUP_TIMEOUT_MS}ms, set EVAL_STARTUP_TIMEOUT_MS to wait longer)\`
+    : message;
+
+// AgentCore session ids must be at least 33 characters.
+const newSessionId = () => randomUUID().replaceAll('-', '').padEnd(33, '0');
+
+const invoke = (prompt: string, cancelSignal: AbortSignal) =>
+  runWithSessionId(newSessionId(), async () => {
+    const agent = await getAgent();
+    const toolCalls: ToolCall[] = [];
+    agent.addHook(AfterToolCallEvent, async (event) => {
+      // Tools such as A2A connect on first call, and their errors become tool results.
+      if (
+        event.result.status === 'error' &&
+        isConnectionError(event.error) &&
+        inStartupWindow()
+      ) {
+        await sleep(1_000);
+        event.retry = true;
+        return;
+      }
+      toolCalls.push({
+        name: event.toolUse.name,
+        error:
+          event.result.status === 'error'
+            ? withStartupHint(
+                event.error,
+                event.error?.message ?? 'tool returned an error',
+              )
+            : undefined,
+      });
+    });
+    let response = '';
+    for await (const event of agent.stream(prompt, { cancelSignal })) {
+      if (
+        event.type === 'modelStreamUpdateEvent' &&
+        event.event.type === 'modelContentBlockDeltaEvent' &&
+        event.event.delta.type === 'textDelta'
+      ) {
+        response += event.event.delta.text;
+      } else if (event.type === 'modelMessageEvent') {
+        response += '\\n';
+      }
+    }
+    return { response: response.trim(), toolCalls };
+  });
+
+// Fails after TIMEOUT_MS and cancels the agent so it stops calling the model and tools.
+const withTimeout = async <T>(
+  run: (cancelSignal: AbortSignal) => Promise<T>,
+): Promise<T> => {
+  const controller = new AbortController();
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      run(controller.signal),
+      new Promise<T>((_, reject) => {
+        timer = setTimeout(() => {
+          controller.abort();
+          reject(new Error(\`Timed out after \${TIMEOUT_MS}ms\`));
+        }, TIMEOUT_MS);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+};
+
+export default class TestProjectAgentProvider implements ApiProvider {
+  id = () => 'TestProjectAgent';
+
+  async callApi(prompt: string): Promise<ProviderResponse> {
+    for (;;) {
+      try {
+        const { response, toolCalls } = await withTimeout((cancelSignal) =>
+          invoke(prompt, cancelSignal),
+        );
+        return { output: response, metadata: { toolCalls } };
+      } catch (err) {
+        if (!isConnectionError(err) || !inStartupWindow()) {
+          return { error: withStartupHint(err, (err as Error).message) };
+        }
+        await sleep(1_000);
+      }
+    }
+  }
+}
+"
+`;
+
+exports[`ts#agent#eval generator > should add the promptfoo config, cases, provider and target for the default agent > promptfooconfig.yaml 1`] = `
+"# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+description: TestProjectAgent evals
+prompts:
+  - '{{prompt}}'
+providers:
+  - file://../../scripts/agent/eval-provider.ts
+defaultTest:
+  options:
+    # The model that grades llm-rubric assertions.
+    provider: bedrock:converse:global.anthropic.claude-sonnet-5-5
+evaluateOptions:
+  # Raise to run cases in parallel.
+  maxConcurrency: 1
+tests: file://cases.yaml
+"
+`;
