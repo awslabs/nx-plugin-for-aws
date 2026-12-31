@@ -331,11 +331,35 @@ export const parseFile = (
 
   // After the hashbang, consume the next comment which follows.
   // This could either be all lines of a block comment, or all consecutive line comments until a non line-comment is seen
+  const headerStart = i;
   const headerLines = [];
   let withinBlockComment = false;
   let withinLineCommentSeries = false;
   for (; i < lines.length; i++) {
     const trimmedLine = lines[i].trim();
+    if (
+      syntax.block &&
+      !withinLineCommentSeries &&
+      (withinBlockComment || trimmedLine.startsWith(syntax.block.start))
+    ) {
+      // A block comment which closes before the end of its line is followed by code on that line,
+      // so it isn't a header. Treat the file as having no header rather than consuming code as one.
+      // Known limitation: the close is matched anywhere in the line, so Ruby's `=end` (which only closes a
+      // block at the start of a line) is also found inside text such as `see =endpoint` in a `=begin` block.
+      // That file is then treated as having no header and gets a second one, but no code is lost.
+      const closeIndex = trimmedLine.indexOf(
+        syntax.block.end,
+        withinBlockComment ? 0 : syntax.block.start.length,
+      );
+      if (
+        closeIndex !== -1 &&
+        closeIndex + syntax.block.end.length < trimmedLine.length
+      ) {
+        headerLines.length = 0;
+        i = headerStart;
+        break;
+      }
+    }
     if (
       syntax.block &&
       trimmedLine.endsWith(syntax.block.end) &&
