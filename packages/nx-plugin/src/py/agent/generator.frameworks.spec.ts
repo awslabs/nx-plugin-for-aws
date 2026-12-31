@@ -534,7 +534,7 @@ dev-dependencies = []
         '@cache\ndef get_agui_agent() -> LangGraphAgent:',
       );
       expect(mainContent).toContain('graph=get_cached_agent(),');
-      expect(mainContent).toContain('get_agui_agent().run(input_data)');
+      expect(mainContent).toContain('get_agui_agent().clone().run(input_data)');
 
       // That build runs inside the handler's blanket `except`, which encodes
       // the failure into a RUN_ERROR event and would otherwise swallow it. The
@@ -631,6 +631,14 @@ dev-dependencies = []
         'handle_invoke(get_cached_agent(), input, session_id)',
       );
       expect(mainContent).toContain('astream');
+      // "messages" mode also streams each ToolMessage, so only the model's
+      // reply is sent back rather than the raw tool output.
+      expect(mainContent).toContain(
+        'from langchain_core.messages import AIMessage',
+      );
+      expect(mainContent).toContain(
+        'if not isinstance(message_chunk, AIMessage):',
+      );
       expect(mainContent).toContain('/invocations');
       // No Strands streaming shape leaked in.
       expect(mainContent).not.toContain('stream_async');

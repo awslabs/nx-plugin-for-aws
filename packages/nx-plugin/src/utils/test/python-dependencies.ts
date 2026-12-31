@@ -53,6 +53,9 @@ export const PY_AGENT_GUARDRAIL_VERIFIER_DEPENDENCIES: string[] = [
   `ruff${PY_VERSIONS.ruff}`,
 ];
 
+export const PY_AGENT_S3_CHECKPOINT_SAVER_VERIFIER_DEPENDENCIES: string[] =
+  withPyVersions(PY_AGENT_DEPENDENCIES, ['boto3', 'langchain', 'langgraph']);
+
 /**
  * The packages the lazily built agents import, at the versions the generator
  * vends: a LangChain agent module with its S3 checkpointer, and the Strands
@@ -71,4 +74,18 @@ export const PY_AGENT_LAZY_BUILD_VERIFIER_DEPENDENCIES: string[] =
     'langgraph',
     'langgraph-checkpoint-sqlite',
     'strands-agents',
+  ]);
+
+export const PY_AGENT_LANGCHAIN_AG_UI_VERIFIER_DEPENDENCIES: string[] =
+  withPyVersions(PY_AGENT_DEPENDENCIES, [
+    'ag-ui-langgraph',
+    'ag-ui-protocol',
+    'aiosqlite',
+    'aws-lambda-powertools',
+    'boto3',
+    'fastapi',
+    'langchain',
+    'langchain-aws',
+    'langgraph',
+    'langgraph-checkpoint-sqlite',
   ]);
