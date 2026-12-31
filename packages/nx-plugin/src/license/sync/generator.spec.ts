@@ -819,6 +819,62 @@ describe('licenseSyncGenerator', () => {
     );
   });
 
+  it.each([
+    {
+      name: 'a comment on the first line',
+      file: 'test.ts',
+      content: `/* @refresh reload */ import x from 'y';\nexport const a = x;\n`,
+      format: { lineStart: '// ' },
+      header: '// New Header\n',
+    },
+    {
+      name: 'a multi-line comment',
+      file: 'test.ts',
+      content: `/**\n * Docs\n */ export const a = 1;\nexport const b = 2;\n`,
+      format: { lineStart: '// ' },
+      header: '// New Header\n',
+    },
+    {
+      name: 'a python docstring',
+      file: 'test.py',
+      content: `"""Docs."""  # noqa: D400\nimport os\nx = 1\n`,
+      format: { lineStart: '# ' },
+      header: '# New Header\n',
+    },
+    {
+      name: 'the default block format',
+      file: 'test.ts',
+      content: `/* @refresh reload */ import x from 'y';\nexport const a = x;\n`,
+      format: { blockStart: '/**', lineStart: ' * ', blockEnd: ' */' },
+      header: '/**\n * New Header\n */\n',
+    },
+  ])(
+    'should keep code which follows a leading block comment on the same line ($name)',
+    async ({ file, content, format, header }) => {
+      await addLicenseConfig({
+        header: {
+          content: {
+            lines: ['New Header'],
+          },
+          format: {
+            [`**/*.${file.split('.').pop()}`]: format,
+          },
+        },
+      });
+
+      tree.write(file, content);
+
+      await licenseSyncGenerator(tree);
+
+      const expected = `${header}${content}`;
+      expect(tree.read(file, 'utf-8')).toBe(expected);
+
+      // A second sync leaves the file alone
+      await licenseSyncGenerator(tree);
+      expect(tree.read(file, 'utf-8')).toBe(expected);
+    },
+  );
+
   it("should error when multiple block comments would be rendered and we couldn't therefore replace the header again", async () => {
     await addLicenseConfig({
       header: {
