@@ -58,10 +58,34 @@ interface SaverResults {
   turns: { seen: string[][]; final: string[] };
 }
 
+interface DeleteSuccess {
+  stored: number;
+  remaining: number;
+  logs: string[];
+}
+
+interface DeletePartialFailure {
+  error: string | null;
+  failedRemains: boolean;
+  deletedOthers: boolean;
+  requested: number;
+  logs: string[];
+}
+
+interface DeleteRequestFailure {
+  error: string | null;
+  remaining: number;
+}
+
 interface ModeResults {
   reference: SaverResults;
   s3: SaverResults;
   filteredWrites: string[];
+  deleteSuccess: DeleteSuccess;
+  deletePartialCheckpoints: DeletePartialFailure;
+  deletePartialWrites: DeletePartialFailure;
+  deletePartialFullBatch: DeletePartialFailure;
+  deleteRequestFailure: DeleteRequestFailure;
 }
 
 interface Results {
@@ -174,6 +198,41 @@ describe('generated S3CheckpointSaver', { timeout: 600_000 }, () => {
         'three',
         'reply',
       ]);
+    });
+
+    it('should delete every stored object when S3 reports no errors', () => {
+      const { stored, remaining, logs } = results[mode].deleteSuccess;
+
+      expect(stored).toBeGreaterThan(0);
+      expect(remaining).toBe(0);
+      expect(logs).toContain(`Deleted ${stored} objects for thread_id=thread`);
+    });
+
+    it.each([
+      ['checkpoints', 'deletePartialCheckpoints'],
+      ['writes', 'deletePartialWrites'],
+      ['a full DeleteObjects batch', 'deletePartialFullBatch'],
+    ] as const)(
+      'should raise when S3 reports a per-object error while deleting %s',
+      (_case, key) => {
+        const result = results[mode][key];
+
+        expect(result.error).toMatch(
+          /Failed to delete \d+ of \d+ objects: InternalError/,
+        );
+        expect(result.failedRemains).toBe(true);
+        expect(result.deletedOthers).toBe(true);
+        expect(result.logs.some((line) => line.startsWith('Deleted '))).toBe(
+          false,
+        );
+      },
+    );
+
+    it('should still raise when DeleteObjects fails at the request level', () => {
+      const { error, remaining } = results[mode].deleteRequestFailure;
+
+      expect(error).toMatch(/Failed to delete thread data/);
+      expect(remaining).toBeGreaterThan(0);
     });
   });
 });

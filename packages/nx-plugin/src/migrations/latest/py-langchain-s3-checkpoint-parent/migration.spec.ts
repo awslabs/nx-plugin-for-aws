@@ -12,6 +12,7 @@ import {
 import { pyAgentGenerator } from '../../../py/agent/generator.js';
 import { formatFilesInSubtree } from '../../../utils/format.js';
 import { createTreeUsingTsSolutionSetup } from '../../../utils/test.js';
+import deleteErrorsMigration from '../py-langchain-s3-checkpoint-delete-errors/migration.js';
 import migration from './migration.js';
 
 const CORE_DIR = 'packages/common/agent_connection/proj_agent_connection/core';
@@ -74,6 +75,7 @@ describe('py-langchain-s3-checkpoint-parent migration', () => {
     const { nextSteps } = await migration(tree);
 
     expect(nextSteps).toEqual([]);
+    expect((await deleteErrorsMigration(tree)).nextSteps).toEqual([]);
     expect(readSaver(tree)).toEqual(generated);
   });
 
@@ -89,6 +91,7 @@ describe('py-langchain-s3-checkpoint-parent migration', () => {
     const { nextSteps } = await migration(tree);
 
     expect(nextSteps).toEqual([]);
+    expect((await deleteErrorsMigration(tree)).nextSteps).toEqual([]);
     expect(readSaver(tree)).toEqual(edited(generated));
   });
 

@@ -6,6 +6,7 @@ import asyncio
 import importlib
 import io
 import json
+import logging
 import sys
 from typing import Annotated, Any, TypedDict
 
@@ -30,6 +31,8 @@ class FakeS3:
     def __init__(self) -> None:
         self.objects: dict[str, bytes] = {}
         self.listed: list[str] = []
+        self.fail_keys: set[str] = set()
+        self.delete_error = False
 
     def put_object(self, Bucket: str, Key: str, Body: str, ContentType: str) -> None:
         self.objects[Key] = Body.encode()
@@ -45,6 +48,23 @@ class FakeS3:
     def paginate(self, Bucket: str, Prefix: str) -> list[dict[str, Any]]:
         self.listed.append(Prefix)
         return [{"Contents": [{"Key": key} for key in sorted(self.objects) if key.startswith(Prefix)]}]
+
+    def delete_objects(self, Bucket: str, Delete: dict[str, Any]) -> dict[str, Any]:
+        if self.delete_error:
+            raise ClientError({"Error": {"Code": "InternalError", "Message": "Simulated error"}}, "DeleteObjects")
+        deleted = []
+        errors = []
+        for obj in Delete["Objects"]:
+            key = obj["Key"]
+            if key in self.fail_keys:
+                errors.append({"Key": key, "Code": "InternalError", "Message": "Simulated error"})
+                continue
+            self.objects.pop(key, None)
+            deleted.append({"Key": key})
+        response: dict[str, Any] = {"Deleted": deleted}
+        if errors:
+            response["Errors"] = errors
+        return response
 
 
 def config_for(checkpoint_ns: str, checkpoint_id: str | None = None) -> dict[str, Any]:
@@ -156,6 +176,86 @@ def read_released_checkpoint() -> dict[str, Any]:
     return {"loaded": loaded, "next": describe(saver.get_tuple(config_for("")))}
 
 
+class ListHandler(logging.Handler):
+    def __init__(self, logs: list[str]) -> None:
+        super().__init__()
+        self.logs = logs
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.logs.append(record.getMessage())
+
+
+def capture_saver_logs() -> tuple[logging.Logger, logging.Handler, list[str]]:
+    logs: list[str] = []
+    handler = ListHandler(logs)
+    logger = logging.getLogger(S3CheckpointSaver.__module__)
+    logger.addHandler(handler)
+    logger.setLevel(logging.INFO)
+    return logger, handler, logs
+
+
+async def delete_thread(saver: Any, use_async: bool) -> None:
+    if use_async:
+        await saver.adelete_thread(THREAD)
+    else:
+        saver.delete_thread(THREAD)
+
+
+async def delete_success(use_async: bool) -> dict[str, Any]:
+    client = FakeS3()
+    saver = S3CheckpointSaver("bucket", s3_client=client)
+    await seed(saver, use_async)
+    stored = len(client.objects)
+    logger, handler, logs = capture_saver_logs()
+    try:
+        await delete_thread(saver, use_async)
+    finally:
+        logger.removeHandler(handler)
+    return {"stored": stored, "remaining": len(client.objects), "logs": logs}
+
+
+async def delete_partial_failure(use_async: bool, prefix: str, count: int | None = None) -> dict[str, Any]:
+    client = FakeS3()
+    saver = S3CheckpointSaver("bucket", s3_client=client)
+    if count is None:
+        await seed(saver, use_async)
+        keys = sorted(key for key in client.objects if key.startswith(prefix))
+    else:
+        keys = [f"{prefix}{i:04d}.json" for i in range(count)]
+        for key in keys:
+            client.objects[key] = b"{}"
+    fail_key = keys[-1] if count is not None else keys[0]
+    client.fail_keys.add(fail_key)
+    logger, handler, logs = capture_saver_logs()
+    error = None
+    try:
+        await delete_thread(saver, use_async)
+    except RuntimeError as e:
+        error = str(e)
+    finally:
+        logger.removeHandler(handler)
+    return {
+        "error": error,
+        "failedRemains": fail_key in client.objects,
+        "deletedOthers": all(key == fail_key or key not in client.objects for key in keys),
+        "requested": len(keys),
+        "logs": logs,
+    }
+
+
+async def delete_request_failure(use_async: bool) -> dict[str, Any]:
+    client = FakeS3()
+    saver = S3CheckpointSaver("bucket", s3_client=client)
+    await seed(saver, use_async)
+    client.delete_error = True
+    error = None
+    try:
+        await delete_thread(saver, use_async)
+    except RuntimeError as e:
+        error = str(e)
+    return {"error": error, "remaining": len(client.objects)}
+
+
 async def read_filtered_writes(use_async: bool) -> list[str]:
     client = FakeS3()
     saver = S3CheckpointSaver("bucket", s3_client=client)
@@ -172,7 +272,18 @@ async def read_filtered_writes(use_async: bool) -> list[str]:
 async def main() -> None:
     results: dict[str, Any] = {"released": read_released_checkpoint()}
     for mode, use_async in (("sync", False), ("async", True)):
-        results[mode] = {"filteredWrites": await read_filtered_writes(use_async)}
+        results[mode] = {
+            "filteredWrites": await read_filtered_writes(use_async),
+            "deleteSuccess": await delete_success(use_async),
+            "deletePartialCheckpoints": await delete_partial_failure(
+                use_async, f"checkpoints/checkpoints/{THREAD}/"
+            ),
+            "deletePartialWrites": await delete_partial_failure(use_async, f"checkpoints/writes/{THREAD}/"),
+            "deletePartialFullBatch": await delete_partial_failure(
+                use_async, f"checkpoints/checkpoints/{THREAD}/__default__/", 1001
+            ),
+            "deleteRequestFailure": await delete_request_failure(use_async),
+        }
         for name, create in (
             ("reference", InMemorySaver),
             ("s3", lambda: S3CheckpointSaver("bucket", s3_client=FakeS3())),
