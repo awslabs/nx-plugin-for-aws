@@ -304,6 +304,21 @@ class S3CheckpointSaver(BaseCheckpointSaver[str]):
         except ClientError as e:
             raise RuntimeError(f"Failed to store writes: {e}") from e
 
+    def _delete_objects(self, objects_to_delete: builtins.list[dict[str, str]]) -> int:
+        response = self.s3_client.delete_objects(
+            Bucket=self.bucket_name, Delete={"Objects": objects_to_delete}
+        )
+        errors = response.get("Errors") or []
+        if errors:
+            codes = ", ".join(
+                sorted({str(error.get("Code") or "Unknown") for error in errors})
+            )
+            raise RuntimeError(
+                f"Failed to delete {len(errors)} of {len(objects_to_delete)} objects: {codes}"
+            )
+        deleted = response.get("Deleted")
+        return len(deleted) if deleted is not None else len(objects_to_delete)
+
     def delete_thread(self, thread_id: str) -> None:
         thread_id = str(thread_id)
         prefixes = [
@@ -317,14 +332,10 @@ class S3CheckpointSaver(BaseCheckpointSaver[str]):
                 for obj in self._iter_objects(prefix):
                     objects_to_delete.append({"Key": obj["Key"]})
                     if len(objects_to_delete) >= 1000:
-                        self.s3_client.delete_objects(
-                            Bucket=self.bucket_name, Delete={"Objects": objects_to_delete}
-                        )
-                        deleted_count += len(objects_to_delete)
+                        deleted_count += self._delete_objects(objects_to_delete)
                         objects_to_delete = []
                 if objects_to_delete:
-                    self.s3_client.delete_objects(Bucket=self.bucket_name, Delete={"Objects": objects_to_delete})
-                    deleted_count += len(objects_to_delete)
+                    deleted_count += self._delete_objects(objects_to_delete)
         except ClientError as e:
             raise RuntimeError(f"Failed to delete thread data: {e}") from e
 
